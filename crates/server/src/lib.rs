@@ -1,61 +1,148 @@
-//! HTTP 伺服器與靜態資源
+//! HTTP 伺服器、登入、本地儲存與靜態資源
 
-use std::net::SocketAddr;
+mod assets;
+mod audit;
+mod auth;
+mod clock;
+pub mod config;
+mod crypto;
+mod error;
+mod guard;
+mod net;
+mod state;
+mod storage;
+
+use std::{io::Write, time::Duration};
 
 use axum::{
     Json, Router,
-    http::{StatusCode, Uri, header},
-    response::{IntoResponse, Response},
-    routing::get,
+    extract::DefaultBodyLimit,
+    middleware,
+    routing::{get, post},
 };
-use pgmote_shared::{ApiError, HealthResponse};
-use rust_embed::RustEmbed;
+use pgmote_shared::HealthResponse;
 
-/// 內嵌的前端建置產物
-#[derive(RustEmbed)]
-#[folder = "../frontend/dist"]
-struct Assets;
-
-/// 伺服器啟動設定
-#[derive(Debug, Clone)]
-pub struct Config {
-    pub bind: SocketAddr,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self { bind: SocketAddr::from(([127, 0, 0, 1], 8432)) }
-    }
-}
-
-/// 組出完整的路由
-pub fn app() -> Router {
-    let api = Router::new().route("/health", get(health)).fallback(api_not_found);
-
-    Router::new().nest("/api", api).fallback(static_asset)
-}
+use crate::{auth::Auth, config::Config, error::ApiErr, net::ClientAddr, state::AppState, storage::Store};
 
 async fn health() -> Json<HealthResponse> {
     Json(HealthResponse { status: "ok".into(), version: env!("CARGO_PKG_VERSION").into() })
 }
 
-async fn api_not_found() -> Response {
-    let error = ApiError { code: "not_found".into(), message: "找不到這個 API".into() };
-
-    (StatusCode::NOT_FOUND, Json(error)).into_response()
+async fn api_not_found() -> ApiErr {
+    ApiErr::not_found()
 }
 
-/// 送出內嵌檔案，前端路由的路徑改送首頁
-async fn static_asset(uri: Uri) -> Response {
-    let path = uri.path().trim_start_matches('/');
-    let is_file = path.rsplit('/').next().is_some_and(|name| name.contains('.'));
-    let path = if is_file { path } else { "index.html" };
+/// 組出完整的路由
+fn app(state: AppState) -> Router {
+    let api = Router::new()
+        .route("/health", get(health))
+        .route("/auth/state", get(auth::state_handler))
+        .route("/auth/setup", post(auth::setup))
+        .route("/auth/login", post(auth::login))
+        .route("/auth/logout", post(auth::logout))
+        .route("/auth/password", post(auth::change_password))
+        .route("/audit", get(audit::list))
+        .fallback(api_not_found);
 
-    match Assets::get(path) {
-        Some(file) => {
-            let mime = mime_guess::from_path(path).first_or_octet_stream();
-            ([(header::CONTENT_TYPE, mime.as_ref().to_owned())], file.data).into_response()
+    Router::new()
+        .nest("/api", api)
+        .fallback(assets::static_asset)
+        .layer(DefaultBodyLimit::max(state.config.request_body_limit))
+        .layer(middleware::from_fn_with_state(state.clone(), guard::guard))
+        .with_state(state)
+}
+
+fn has_admin(store: &Store) -> Result<bool, String> {
+    store
+        .call_blocking(|conn| conn.query_row("SELECT count(*) FROM admin", [], |row| row.get::<_, i64>(0)))
+        .map(|count| count > 0)
+        .map_err(|e| format!("讀不到本地儲存：{e}"))
+}
+
+/// 程序內的定時工作
+fn spawn_background(state: AppState) {
+    let sweeper = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            let expired = sweeper.auth().sweep(&sweeper.config);
+            sweeper.sessions_ended(&expired);
         }
-        None => StatusCode::NOT_FOUND.into_response(),
+    });
+
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(24 * 3600));
+        loop {
+            tick.tick().await;
+            audit::purge(&state.store, state.config.audit_retention_days).await;
+        }
+    });
+}
+
+/// 啟動伺服器
+pub async fn run(config: Config) -> Result<(), String> {
+    config::refuse_root()?;
+    let store = Store::open(&config.data_dir)?;
+    let auth = Auth::new(has_admin(&store)?);
+    let acceptor = net::tls_acceptor(&config)?;
+
+    let listener =
+        tokio::net::TcpListener::bind(config.bind).await.map_err(|e| format!("無法監聽 {}：{e}", config.bind))?;
+    let scheme = if acceptor.is_some() { "https" } else { "http" };
+    println!("pgMote 監聽於 {scheme}://{}", config.bind);
+    if let Some(code) = auth.setup_code() {
+        let grouped = code.as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>();
+        println!("尚未設定管理員。請開啟上方網址，輸入這組一次性設定碼：\n\n    {}\n", grouped.join("-"));
     }
+
+    let state = AppState::new(config, store, auth, assets::inline_script_hashes());
+    spawn_background(state.clone());
+
+    let incoming = net::Incoming::spawn(listener, acceptor).map_err(|e| e.to_string())?;
+    axum::serve(incoming, app(state).into_make_service_with_connect_info::<ClientAddr>())
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 刪除管理員資料與所有已存密文
+pub fn reset_admin(config: &Config) -> Result<(), String> {
+    config::refuse_root()?;
+    let store = Store::open(&config.data_dir)?;
+
+    println!("這個動作會：");
+    println!("  - 刪除管理員密碼，下次啟動重新走首次設定");
+    println!("  - 清除所有已儲存的連線密碼與用戶端私鑰，這些連線改為每次輸入密碼");
+    println!("連線設定的其他內容與稽核紀錄會保留。請先停止執行中的 pgMote。");
+    print!("輸入 yes 確認：");
+    std::io::stdout().flush().map_err(|e| e.to_string())?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer).map_err(|e| e.to_string())?;
+    if answer.trim() != "yes" {
+        println!("已取消。");
+        return Ok(());
+    }
+
+    store
+        .call_blocking(|conn| {
+            let tx = conn.transaction()?;
+            tx.execute("DELETE FROM admin", [])?;
+            tx.execute(
+                "UPDATE connections
+                 SET password_mode = CASE password_mode WHEN 'stored' THEN 'prompt' ELSE password_mode END,
+                     password_enc = NULL,
+                     ssl_client_cert = CASE WHEN ssl_client_key_enc IS NULL THEN ssl_client_cert END,
+                     ssl_client_key_enc = NULL",
+                [],
+            )?;
+            audit::insert(&tx, "auth.reset", true, "local", None, None)?;
+            tx.commit()
+        })
+        .map_err(|e| format!("重設失敗：{e}"))?;
+
+    println!("已重設。下次啟動會顯示新的設定碼。");
+    Ok(())
 }

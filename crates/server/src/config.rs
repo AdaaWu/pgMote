@@ -1,0 +1,201 @@
+//! 設定載入與啟動前檢查
+
+use std::{
+    env, fs,
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    time::Duration,
+};
+
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TlsMode {
+    Off,
+    Files,
+    SelfSigned,
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub bind: SocketAddr,
+    pub allowed_hosts: Vec<String>,
+    pub session_idle: Duration,
+    pub session_absolute: Duration,
+    pub audit_retention_days: u32,
+    pub request_body_limit: usize,
+    pub cell_limit: usize,
+    pub max_query_tabs: usize,
+    pub tls_mode: TlsMode,
+    pub tls_cert_file: PathBuf,
+    pub tls_key_file: PathBuf,
+    pub data_dir: PathBuf,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct RawConfig {
+    bind: String,
+    allowed_hosts: Vec<String>,
+    session_idle_minutes: u64,
+    session_absolute_hours: u64,
+    audit_retention_days: u32,
+    request_body_limit: String,
+    cell_limit: String,
+    max_query_tabs: usize,
+    tls: RawTls,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct RawTls {
+    mode: TlsMode,
+    cert_file: String,
+    key_file: String,
+}
+
+impl Default for RawConfig {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1:8432".into(),
+            allowed_hosts: Vec::new(),
+            session_idle_minutes: 30,
+            session_absolute_hours: 12,
+            audit_retention_days: 180,
+            request_body_limit: "2MiB".into(),
+            cell_limit: "1MiB".into(),
+            max_query_tabs: 10,
+            tls: RawTls::default(),
+        }
+    }
+}
+
+impl Default for RawTls {
+    fn default() -> Self {
+        Self { mode: TlsMode::Off, cert_file: String::new(), key_file: String::new() }
+    }
+}
+
+/// 各平台的預設資料目錄
+fn default_data_dir() -> Result<PathBuf, String> {
+    let home = || env::var_os("HOME").map(PathBuf::from).ok_or("找不到家目錄，請設定 PGMOTE_DATA_DIR");
+
+    if cfg!(target_os = "macos") {
+        Ok(home()?.join("Library/Application Support/pgmote"))
+    } else if cfg!(windows) {
+        let appdata = env::var_os("APPDATA").ok_or("找不到 APPDATA，請設定 PGMOTE_DATA_DIR")?;
+        Ok(PathBuf::from(appdata).join("pgmote"))
+    } else {
+        match env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            Some(dir) => Ok(PathBuf::from(dir).join("pgmote")),
+            None => Ok(home()?.join(".local/share/pgmote")),
+        }
+    }
+}
+
+/// 解析 `2MiB` 這類大小
+fn parse_size(key: &str, text: &str) -> Result<usize, String> {
+    let text = text.trim();
+    let split = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let multiplier: usize = match unit.trim() {
+        "" | "B" => 1,
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        other => return Err(format!("{key} 的單位 {other:?} 不支援，可用 B、KiB、MiB、GiB")),
+    };
+    let number: usize = number.parse().map_err(|_| format!("{key} 不是合法的大小：{text:?}"))?;
+    let value = number.checked_mul(multiplier).ok_or(format!("{key} 太大"))?;
+    if value == 0 {
+        return Err(format!("{key} 必須是正數"));
+    }
+    Ok(value)
+}
+
+impl Config {
+    /// 讀設定檔與環境變數並檢查，任何一項不過就回傳原因
+    pub fn load() -> Result<Self, String> {
+        let data_dir = match env::var_os("PGMOTE_DATA_DIR").filter(|v| !v.is_empty()) {
+            Some(dir) => PathBuf::from(dir),
+            None => default_data_dir()?,
+        };
+        let explicit = env::var_os("PGMOTE_CONFIG").filter(|v| !v.is_empty()).map(PathBuf::from);
+        let path = explicit.clone().unwrap_or_else(|| data_dir.join("pgmote.toml"));
+
+        let raw = match fs::read_to_string(&path) {
+            Ok(text) => {
+                toml::from_str::<RawConfig>(&text).map_err(|e| format!("設定檔 {} 有誤：{e}", path.display()))?
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && explicit.is_none() => RawConfig::default(),
+            Err(e) => return Err(format!("讀不到設定檔 {}：{e}", path.display())),
+        };
+
+        Self::from_raw(raw, data_dir)
+    }
+
+    fn from_raw(raw: RawConfig, data_dir: PathBuf) -> Result<Self, String> {
+        let bind: SocketAddr = raw.bind.parse().map_err(|_| format!("bind 不是合法的位址：{:?}", raw.bind))?;
+
+        if !bind.ip().is_loopback() && raw.tls.mode == TlsMode::Off {
+            return Err(format!("bind 為 {bind} 會對外監聽，必須啟用 TLS：請把 [tls] mode 設為 files 或 self_signed"));
+        }
+        if raw.tls.mode == TlsMode::Files && (raw.tls.cert_file.is_empty() || raw.tls.key_file.is_empty()) {
+            return Err("tls.mode 為 files 時必須設定 cert_file 與 key_file".into());
+        }
+        if raw.audit_retention_days < 30 {
+            return Err("audit_retention_days 最小為 30".into());
+        }
+        if raw.session_idle_minutes == 0 || raw.session_absolute_hours == 0 || raw.max_query_tabs == 0 {
+            return Err("session_idle_minutes、session_absolute_hours、max_query_tabs 必須是正數".into());
+        }
+        let allowed_hosts = raw.allowed_hosts.iter().map(|h| h.trim().to_ascii_lowercase()).collect::<Vec<_>>();
+        if allowed_hosts.iter().any(|h| h.is_empty() || h.contains(['/', ' ', ':'])) {
+            return Err("allowed_hosts 只能填主機名稱，不含通訊協定與埠號".into());
+        }
+
+        Ok(Self {
+            bind,
+            allowed_hosts,
+            session_idle: Duration::from_secs(raw.session_idle_minutes * 60),
+            session_absolute: Duration::from_secs(raw.session_absolute_hours * 3600),
+            audit_retention_days: raw.audit_retention_days,
+            request_body_limit: parse_size("request_body_limit", &raw.request_body_limit)?,
+            cell_limit: parse_size("cell_limit", &raw.cell_limit)?,
+            max_query_tabs: raw.max_query_tabs,
+            tls_mode: raw.tls.mode,
+            tls_cert_file: PathBuf::from(raw.tls.cert_file),
+            tls_key_file: PathBuf::from(raw.tls.key_file),
+            data_dir,
+        })
+    }
+
+    pub fn tls_enabled(&self) -> bool {
+        self.tls_mode != TlsMode::Off
+    }
+
+    /// 主機名稱是否在允許清單
+    pub fn host_allowed(&self, host: &str) -> bool {
+        let host = host.to_ascii_lowercase();
+        if host == "localhost" || self.allowed_hosts.contains(&host) {
+            return true;
+        }
+        match host.parse::<IpAddr>() {
+            Ok(ip) => ip.is_loopback() || (!self.bind.ip().is_unspecified() && ip == self.bind.ip()),
+            Err(_) => false,
+        }
+    }
+}
+
+/// 以 root 執行時拒絕啟動
+pub fn refuse_root() -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        // SAFETY: geteuid 沒有前置條件，也不會失敗
+        if unsafe { libc::geteuid() } == 0 {
+            return Err("pgMote 不可用 root 執行，請改用一般帳號".into());
+        }
+    }
+    Ok(())
+}

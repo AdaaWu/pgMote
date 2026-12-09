@@ -1,0 +1,118 @@
+//! 稽核紀錄：寫入、查詢、保留期清理
+
+use std::{
+    net::IpAddr,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use axum::{
+    Json,
+    extract::{Query, State},
+};
+use pgmote_shared::{AuditEntry, AuditPage};
+use rusqlite::params;
+use serde::Deserialize;
+
+use crate::{
+    clock,
+    error::{ApiErr, ApiResult},
+    state::AppState,
+    storage::Store,
+};
+
+/// 寫一筆稽核；寫入失敗只記在程序日誌，不中斷原本的操作
+pub async fn record(
+    state: &AppState,
+    event: &'static str,
+    ok: bool,
+    ip: IpAddr,
+    connection_name: Option<String>,
+    target: Option<String>,
+) {
+    let result = state
+        .store
+        .call(move |conn| insert(conn, event, ok, &ip.to_string(), connection_name.as_deref(), target.as_deref()))
+        .await;
+    if let Err(error) = result {
+        eprintln!("稽核紀錄寫入失敗（{event}）：{error}");
+    }
+}
+
+pub fn insert(
+    conn: &rusqlite::Connection,
+    event: &str,
+    ok: bool,
+    client_ip: &str,
+    connection_name: Option<&str>,
+    target: Option<&str>,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO audit_log (occurred_at, event, outcome, client_ip, connection_name, target)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![clock::now(), event, if ok { "ok" } else { "fail" }, client_ip, connection_name, target],
+    )
+    .map(|_| ())
+}
+
+/// 刪除早於保留期的紀錄
+pub async fn purge(store: &Store, retention_days: u32) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let cutoff = clock::format(now.saturating_sub(u64::from(retention_days) * 86_400));
+    let result = store.call(move |conn| conn.execute("DELETE FROM audit_log WHERE occurred_at < ?1", [cutoff])).await;
+    if let Err(error) = result {
+        eprintln!("稽核紀錄清理失敗：{error}");
+    }
+}
+
+#[derive(Deserialize)]
+pub struct AuditQuery {
+    limit: Option<String>,
+    before_id: Option<String>,
+    event: Option<String>,
+}
+
+pub async fn list(State(state): State<AppState>, Query(query): Query<AuditQuery>) -> ApiResult<Json<AuditPage>> {
+    let limit = match query.limit.as_deref() {
+        None => 50,
+        Some(text) => match text.parse::<i64>() {
+            Ok(n) if (1..=200).contains(&n) => n,
+            _ => return Err(ApiErr::field("limit", "必須是 1 到 200 的整數")),
+        },
+    };
+    let before_id = match query.before_id.as_deref() {
+        None => i64::MAX,
+        Some(text) => text.parse::<i64>().map_err(|_| ApiErr::field("before_id", "必須是整數"))?,
+    };
+    let event = query.event.filter(|e| !e.is_empty());
+
+    let mut items = state
+        .store
+        .call(move |conn| {
+            let mut statement = conn.prepare(
+                "SELECT id, occurred_at, event, outcome, client_ip, connection_name, target
+                 FROM audit_log
+                 WHERE id < ?1 AND (?2 IS NULL OR event = ?2)
+                 ORDER BY id DESC
+                 LIMIT ?3",
+            )?;
+            let rows = statement.query_map(params![before_id, event, limit + 1], |row| {
+                Ok(AuditEntry {
+                    id: row.get(0)?,
+                    occurred_at: row.get(1)?,
+                    event: row.get(2)?,
+                    outcome: row.get(3)?,
+                    client_ip: row.get(4)?,
+                    connection_name: row.get(5)?,
+                    target: row.get(6)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .await?;
+
+    let has_more = items.len() as i64 > limit;
+    items.truncate(limit as usize);
+    let next_before_id = if has_more { items.last().map(|entry| entry.id) } else { None };
+
+    Ok(Json(AuditPage { items, next_before_id }))
+}

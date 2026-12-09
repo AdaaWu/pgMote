@@ -1,0 +1,154 @@
+//! 請求管線的各層檢查與回應標頭
+
+use axum::{
+    extract::{ConnectInfo, Request, State},
+    http::{
+        HeaderMap, HeaderName, HeaderValue, Method, StatusCode,
+        header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HOST, ORIGIN},
+    },
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
+
+use crate::{
+    auth::{COOKIE_NAME, ClientIp, CurrentSession, Owner},
+    config::TlsMode,
+    error::ApiErr,
+    net::ClientAddr,
+    state::AppState,
+};
+
+/// 首頁回應帶的樣式 nonce
+#[derive(Clone)]
+pub struct StyleNonce(pub String);
+
+fn header<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Option<&'a str> {
+    headers.get(name).and_then(|value| value.to_str().ok())
+}
+
+/// 從 `主機:埠號` 取出主機名稱
+fn host_name(authority: &str) -> &str {
+    if let Some(rest) = authority.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or(rest);
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port)) if !host.contains(':') && port.bytes().all(|b| b.is_ascii_digit()) => host,
+        _ => authority,
+    }
+}
+
+fn is_public(method: &Method, path: &str) -> bool {
+    if path != "/api" && !path.starts_with("/api/") {
+        return true;
+    }
+    matches!(
+        (method.as_str(), path),
+        ("GET", "/api/health") | ("GET", "/api/auth/state") | ("POST", "/api/auth/setup") | ("POST", "/api/auth/login")
+    )
+}
+
+fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get_all(COOKIE).iter().filter_map(|value| value.to_str().ok()).flat_map(|line| line.split(';')).find_map(
+        |pair| {
+            let (key, value) = pair.trim().split_once('=')?;
+            (key == name).then_some(value)
+        },
+    )
+}
+
+/// 依序檢查內容大小、主機名稱、來源、內容類型、登入狀態
+fn check(state: &AppState, req: &mut Request) -> Result<(), ApiErr> {
+    let headers = req.headers();
+    let method = req.method().clone();
+    let path = req.uri().path().to_owned();
+
+    let length = header(headers, &CONTENT_LENGTH).and_then(|v| v.parse::<usize>().ok());
+    if length.is_some_and(|n| n > state.config.request_body_limit) {
+        return Err(ApiErr::new(StatusCode::PAYLOAD_TOO_LARGE, "body_too_large", "請求內容超過上限"));
+    }
+
+    let host = header(headers, &HOST).unwrap_or("").to_ascii_lowercase();
+    if host.is_empty() || !state.config.host_allowed(host_name(&host)) {
+        return Err(ApiErr::new(StatusCode::FORBIDDEN, "host_not_allowed", "這個主機名稱不在允許清單"));
+    }
+
+    if matches!(method, Method::POST | Method::PUT | Method::DELETE | Method::PATCH) {
+        let rejected = || ApiErr::new(StatusCode::FORBIDDEN, "origin_rejected", "請求來源不被允許");
+        match header(headers, &ORIGIN) {
+            Some(origin) => {
+                let authority = origin.split_once("://").map(|(_, rest)| rest).unwrap_or("").to_ascii_lowercase();
+                if authority.is_empty() || authority != host || !state.config.host_allowed(host_name(&authority)) {
+                    return Err(rejected());
+                }
+            }
+            None => {
+                if header(headers, &HeaderName::from_static("sec-fetch-site")) != Some("same-origin") {
+                    return Err(rejected());
+                }
+            }
+        }
+
+        let content_type = header(headers, &CONTENT_TYPE).unwrap_or("").to_ascii_lowercase();
+        let media = content_type.split(';').next().unwrap_or("").trim();
+        if media != "application/json" {
+            return Err(ApiErr::new(
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_media_type",
+                "內容類型必須是 JSON",
+            ));
+        }
+    }
+
+    let session = cookie_value(headers, COOKIE_NAME).and_then(|token| state.auth().touch(token, &state.config));
+    req.extensions_mut().insert(CurrentSession(session));
+    match session {
+        Some(id) => {
+            req.extensions_mut().insert(Owner(id));
+        }
+        None if !is_public(&method, &path) => return Err(ApiErr::unauthenticated()),
+        None => {}
+    }
+    Ok(())
+}
+
+fn content_security_policy(state: &AppState, nonce: Option<&str>) -> String {
+    let style = match nonce {
+        Some(nonce) => format!("'self' 'nonce-{nonce}'"),
+        None => "'self'".to_owned(),
+    };
+    format!(
+        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'{}; style-src {style}; img-src 'self' data:; \
+         font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        state.script_hashes
+    )
+}
+
+pub async fn guard(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
+    let is_api = req.uri().path().starts_with("/api");
+    if let Some(ConnectInfo(ClientAddr(addr))) = req.extensions().get::<ConnectInfo<ClientAddr>>().copied() {
+        req.extensions_mut().insert(ClientIp(addr.ip()));
+    }
+
+    let mut response = match check(&state, &mut req) {
+        Ok(()) => next.run(req).await,
+        Err(error) => error.into_response(),
+    };
+
+    let nonce = response.extensions().get::<StyleNonce>().cloned();
+    let policy = content_security_policy(&state, nonce.as_ref().map(|n| n.0.as_str()));
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(&policy) {
+        headers.insert(HeaderName::from_static("content-security-policy"), value);
+    }
+    headers.insert(HeaderName::from_static("x-content-type-options"), HeaderValue::from_static("nosniff"));
+    headers.insert(HeaderName::from_static("x-frame-options"), HeaderValue::from_static("DENY"));
+    headers.insert(HeaderName::from_static("referrer-policy"), HeaderValue::from_static("no-referrer"));
+    if is_api {
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
+    if state.config.tls_mode == TlsMode::Files {
+        headers
+            .insert(HeaderName::from_static("strict-transport-security"), HeaderValue::from_static("max-age=31536000"));
+    }
+    response
+}
