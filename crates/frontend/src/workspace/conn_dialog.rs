@@ -1,0 +1,257 @@
+//! 連線設定對話框：新增、編輯、臨時連線、測試
+
+use leptos::{ev, prelude::*, task::spawn_local};
+use pgmote_shared::{ApiError, ConnectionInfo, ConnectionInput, LinkInfo, OpenLinkRequest, TestRequest, TestResult};
+
+use crate::{
+    api,
+    ui::{DiagnosisView, ErrorBox, Modal},
+};
+
+#[derive(Clone)]
+pub enum Mode {
+    New,
+    Temp,
+    Edit(ConnectionInfo),
+}
+
+const SSL_MODES: [(&str, &str); 5] = [
+    ("verify-full", "verify-full：加密，驗證憑證與主機名稱"),
+    ("verify-ca", "verify-ca：加密，只驗證憑證鏈"),
+    ("require", "require：加密，不驗證憑證"),
+    ("prefer", "prefer：伺服器支援才加密"),
+    ("disable", "disable：不加密"),
+];
+
+fn is_local(host: &str) -> bool {
+    host.starts_with('/') || host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+#[component]
+pub fn ConnectionDialog(
+    mode: Mode,
+    #[prop(into)] on_close: Callback<()>,
+    /// 儲存成功；臨時連線時帶回開好的 link
+    #[prop(into)]
+    on_done: Callback<Option<LinkInfo>>,
+) -> impl IntoView {
+    let existing = match &mode {
+        Mode::Edit(info) => Some(info.clone()),
+        _ => None,
+    };
+    let is_temp = matches!(mode, Mode::Temp);
+    let edit_id = existing.as_ref().map(|info| info.id);
+    let had_key = existing.as_ref().is_some_and(|info| info.has_client_cert);
+    let had_password = existing.as_ref().is_some_and(|info| info.password_mode == "stored");
+    let init = |pick: fn(&ConnectionInfo) -> String, fallback: &str| {
+        RwSignal::new(existing.as_ref().map(pick).unwrap_or_else(|| fallback.to_owned()))
+    };
+
+    let name = init(|i| i.name.clone(), "");
+    let host = init(|i| i.host.clone(), "localhost");
+    let port = init(|i| i.port.to_string(), "5432");
+    let database = init(|i| i.database.clone(), "postgres");
+    let username = init(|i| i.username.clone(), "postgres");
+    let password_mode = init(|i| i.password_mode.clone(), if is_temp { "prompt" } else { "stored" });
+    let password = RwSignal::new(String::new());
+    let passfile = init(|i| i.passfile_path.clone().unwrap_or_default(), "");
+    let ssl_mode = init(|i| i.ssl_mode.clone(), "prefer");
+    let root_cert = init(|i| i.ssl_root_cert.clone().unwrap_or_default(), "");
+    let client_cert = init(|i| i.ssl_client_cert.clone().unwrap_or_default(), "");
+    let client_key = RwSignal::new(String::new());
+
+    let error = RwSignal::new(None::<ApiError>);
+    let test_result = RwSignal::new(None::<TestResult>);
+    let busy = RwSignal::new(false);
+
+    let optional = |signal: RwSignal<String>| Some(signal.get_untracked()).filter(|text| !text.trim().is_empty());
+    let build = move || ConnectionInput {
+        name: name.get_untracked(),
+        host: host.get_untracked(),
+        port: port.get_untracked().trim().parse().unwrap_or(0),
+        database: database.get_untracked(),
+        username: username.get_untracked(),
+        password_mode: password_mode.get_untracked(),
+        password: Some(password.get_untracked()).filter(|text| !text.is_empty()),
+        passfile_path: optional(passfile),
+        ssl_mode: ssl_mode.get_untracked(),
+        ssl_root_cert: optional(root_cert),
+        ssl_client_cert: optional(client_cert),
+        ssl_client_key: optional(client_key),
+    };
+
+    let run_test = move |_| {
+        let input = build();
+        if input.password_mode != "passfile" && input.password.is_none() {
+            let message = if had_password {
+                "要測試修改後的內容，請重新輸入密碼"
+            } else {
+                "請先輸入密碼再測試"
+            };
+            error.set(Some(ApiError { code: "need_password".into(), message: message.into(), ..ApiError::default() }));
+            return;
+        }
+        busy.set(true);
+        error.set(None);
+        test_result.set(None);
+        let request = TestRequest { connection_id: None, password: None, params: Some(input) };
+        spawn_local(async move {
+            match api::post::<_, TestResult>("/api/connections/test", &request).await {
+                Ok(result) => test_result.set(Some(result)),
+                Err(e) => error.set(Some(e)),
+            }
+            busy.set(false);
+        });
+    };
+
+    let submit = move |ev: ev::SubmitEvent| {
+        ev.prevent_default();
+        busy.set(true);
+        error.set(None);
+        let input = build();
+        spawn_local(async move {
+            let result = if is_temp {
+                let request = OpenLinkRequest { connection_id: None, password: None, temporary: Some(input) };
+                api::post::<_, LinkInfo>("/api/links", &request).await.map(Some)
+            } else if let Some(id) = edit_id {
+                api::put::<_, ConnectionInfo>(&format!("/api/connections/{id}"), &input).await.map(|_| None)
+            } else {
+                api::post::<_, ConnectionInfo>("/api/connections", &input).await.map(|_| None)
+            };
+            busy.set(false);
+            match result {
+                Ok(link) => on_done.run(link),
+                Err(e) => error.set(Some(e)),
+            }
+        });
+    };
+
+    let title = match &mode {
+        Mode::New => "新增連線",
+        Mode::Temp => "臨時連線",
+        Mode::Edit(_) => "編輯連線",
+    };
+    let downgraded = move || ssl_mode.get() != "verify-full" && !is_local(host.get().trim());
+
+    view! {
+        <Modal title=title on_close=on_close>
+            <form on:submit=submit>
+                <Show when=move || is_temp>
+                    <p class="notice info">"臨時連線不會儲存，帳密只留在記憶體，關閉連線或登出後消失。"</p>
+                </Show>
+                <label>
+                    "名稱"
+                    <input type="text" maxlength="64" required autofocus bind:value=name />
+                </label>
+                <div class="row">
+                    <label>
+                        "主機"
+                        <input type="text" required spellcheck="false" bind:value=host />
+                    </label>
+                    <label class="narrow">
+                        "埠號"
+                        <input type="number" min="1" max="65535" required bind:value=port />
+                    </label>
+                </div>
+                <div class="row">
+                    <label>
+                        "資料庫"
+                        <input type="text" required spellcheck="false" bind:value=database />
+                    </label>
+                    <label>
+                        "使用者"
+                        <input type="text" required spellcheck="false" bind:value=username />
+                    </label>
+                </div>
+                <Show when=move || !is_temp>
+                    <label>
+                        "密碼的處理方式"
+                        <select bind:value=password_mode>
+                            <option value="stored">"加密後儲存"</option>
+                            <option value="prompt">"不儲存，每次連線時輸入"</option>
+                            <option value="passfile">"從密碼檔讀取"</option>
+                        </select>
+                    </label>
+                </Show>
+                <Show when=move || password_mode.get() != "passfile">
+                    <label>
+                        "密碼"
+                        <input type="password" autocomplete="off" maxlength="1024" bind:value=password />
+                        <Show when=move || had_password && password_mode.get() == "stored">
+                            <small>"留空表示沿用已儲存的密碼。"</small>
+                        </Show>
+                        <Show when=move || !is_temp && password_mode.get() == "prompt">
+                            <small>"這裡輸入的密碼只用來測試連線，不會儲存。"</small>
+                        </Show>
+                    </label>
+                </Show>
+                <Show when=move || password_mode.get() == "passfile">
+                    <label>
+                        "密碼檔路徑"
+                        <input type="text" spellcheck="false" placeholder="/home/pgmote/.pgpass" bind:value=passfile />
+                        <small>"pgMote 所在主機上的絕對路徑，格式同 PostgreSQL 的密碼檔。"</small>
+                    </label>
+                </Show>
+                <label>
+                    "TLS 模式"
+                    <select bind:value=ssl_mode>
+                        {SSL_MODES.iter().map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
+                    </select>
+                </label>
+                <Show when=downgraded>
+                    <p class="notice warn">"這個主機不是本機，且沒有完整驗證伺服器憑證：連線可能被竊聽或冒充。"</p>
+                </Show>
+                <details class="advanced">
+                    <summary>"憑證（選填）"</summary>
+                    <label>
+                        "根憑證（PEM）"
+                        <textarea rows="3" spellcheck="false" placeholder="留空則使用內建的公開信任根" bind:value=root_cert></textarea>
+                    </label>
+                    <label>
+                        "用戶端憑證（PEM）"
+                        <textarea rows="3" spellcheck="false" bind:value=client_cert></textarea>
+                    </label>
+                    <label>
+                        "用戶端私鑰（PEM）"
+                        <textarea
+                            rows="3"
+                            spellcheck="false"
+                            placeholder=if had_key { "留空表示沿用已儲存的私鑰" } else { "" }
+                            bind:value=client_key
+                        ></textarea>
+                        <small>"私鑰加密後儲存，之後不會再顯示。"</small>
+                    </label>
+                </details>
+                <ErrorBox error=error />
+                {move || {
+                    test_result
+                        .get()
+                        .map(|result| match result.diagnosis {
+                            Some(diagnosis) => view! { <DiagnosisView diagnosis=diagnosis /> }.into_any(),
+                            None => {
+                                let tls = if result.tls == Some(true) { "已加密" } else { "未加密" };
+                                view! {
+                                    <p class="notice ok">
+                                        "連線成功。PostgreSQL " {result.server_version.unwrap_or_default()} "，" {tls} "。"
+                                    </p>
+                                }
+                                    .into_any()
+                            }
+                        })
+                }}
+                <div class="actions">
+                    <button class="btn" type="button" disabled=move || busy.get() on:click=run_test>
+                        "測試連線"
+                    </button>
+                    <span class="spacer"></span>
+                    <button class="btn" type="button" on:click=move |_| on_close.run(())>
+                        "取消"
+                    </button>
+                    <button class="btn primary" type="submit" disabled=move || busy.get()>
+                        {if is_temp { "連線" } else { "儲存" }}
+                    </button>
+                </div>
+            </form>
+        </Modal>
+    }
+}

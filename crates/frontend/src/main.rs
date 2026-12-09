@@ -1,5 +1,5 @@
-// 錯誤型別與後端共用，前端不在熱路徑上，不另外裝箱
-#![allow(clippy::result_large_err)]
+// 錯誤型別與後端共用、畫面狀態的列舉都不在熱路徑上，不另外裝箱
+#![allow(clippy::result_large_err, clippy::large_enum_variant)]
 
 mod api;
 mod ctx;
@@ -7,6 +7,7 @@ mod grid;
 mod pages;
 mod proto;
 mod ui;
+mod workspace;
 
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{AuthStage, AuthState};

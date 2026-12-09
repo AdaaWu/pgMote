@@ -1,7 +1,7 @@
 //! 呼叫後端 API
 
 use gloo_net::http::{Request, Response};
-use pgmote_shared::ApiError;
+use pgmote_shared::{ApiError, Empty};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::ctx;
@@ -47,6 +47,14 @@ async fn with_body<B: Serialize, T: DeserializeOwned>(
 
 pub async fn post<B: Serialize, T: DeserializeOwned>(url: &str, body: &B) -> ApiResult<T> {
     with_body(Request::post(url), body).await
+}
+
+pub async fn put<B: Serialize, T: DeserializeOwned>(url: &str, body: &B) -> ApiResult<T> {
+    with_body(Request::put(url), body).await
+}
+
+pub async fn delete<T: DeserializeOwned>(url: &str) -> ApiResult<T> {
+    with_body(Request::delete(url), &Empty {}).await
 }
 
 /// 路徑片段的 URL 編碼

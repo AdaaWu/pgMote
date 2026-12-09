@@ -8,6 +8,7 @@ use crate::{
         audit::AuditView,
         auth::{PasswordDialog, logout},
     },
+    workspace::Workspace,
 };
 
 #[component]
@@ -46,10 +47,7 @@ pub fn Shell() -> impl IntoView {
             </header>
             <div class="shell-body">
                 <div class="shell-pane" class:hidden=on_audit>
-                    <section class="page">
-                        <h1>"工作區"</h1>
-                        <p class="muted">"連線管理、物件瀏覽器與 SQL 工作區會出現在這裡。"</p>
-                    </section>
+                    <Workspace />
                 </div>
                 <Show when=on_audit>
                     <div class="shell-pane">

@@ -1,7 +1,8 @@
 //! 共用的小元件
 
 use leptos::prelude::*;
-use pgmote_shared::ApiError;
+use pgmote_shared::{ApiError, Diagnosis};
+use wasm_bindgen::JsCast;
 
 /// 顯示錯誤：訊息、欄位、資料庫原始訊息、下一步
 #[component]
@@ -91,9 +92,22 @@ pub fn local_time(utc: &str) -> String {
 /// 覆蓋層對話框
 #[component]
 pub fn Modal(#[prop(into)] title: String, #[prop(into)] on_close: Callback<()>, children: Children) -> impl IntoView {
+    let modal = NodeRef::<leptos::html::Div>::new();
+    // 開啟後把焦點移進對話框，鍵盤可以直接操作
+    Effect::new(move |_| {
+        let Some(element) = modal.get() else { return };
+        let target = element.query_selector("[autofocus]").ok().flatten().or_else(|| {
+            element.query_selector(".modal-body input, .modal-body select, .modal-body button").ok().flatten()
+        });
+        if let Some(target) = target.and_then(|node| node.dyn_into::<web_sys::HtmlElement>().ok()) {
+            let _ = target.focus();
+        }
+    });
+
     view! {
         <div class="overlay" on:mousedown=move |_| on_close.run(())>
             <div
+                node_ref=modal
                 class="modal"
                 role="dialog"
                 aria-modal="true"
@@ -113,6 +127,71 @@ pub fn Modal(#[prop(into)] title: String, #[prop(into)] on_close: Callback<()>, 
                 </header>
                 <div class="modal-body">{children()}</div>
             </div>
+        </div>
+    }
+}
+
+const STAGES: [(&str, &str); 4] = [("dns", "DNS 解析"), ("tcp", "埠號連通"), ("tls", "TLS"), ("auth", "認證與規則")];
+
+fn stage_index(stage: &str) -> usize {
+    match stage {
+        "dns" => 0,
+        "tcp" => 1,
+        "tls" => 2,
+        _ => 3,
+    }
+}
+
+/// 把文字放進剪貼簿
+pub fn copy_text(text: &str) {
+    let _ = window().navigator().clipboard().write_text(text);
+}
+
+/// 連線診斷：卡在哪一階段、原因、下一步
+#[component]
+pub fn DiagnosisView(diagnosis: Diagnosis) -> impl IntoView {
+    let failed = stage_index(&diagnosis.stage);
+    let rule = diagnosis.suggested_rule.clone();
+    view! {
+        <div class="diagnosis" role="alert">
+            <ol class="stages">
+                {STAGES
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (_, label))| {
+                        let class = match index.cmp(&failed) {
+                            std::cmp::Ordering::Less => "stage passed",
+                            std::cmp::Ordering::Equal => "stage failed",
+                            std::cmp::Ordering::Greater => "stage skipped",
+                        };
+                        view! { <li class=class>{*label}</li> }
+                    })
+                    .collect_view()}
+            </ol>
+            <p class="error-title">{diagnosis.message.clone()}</p>
+            <p class="diagnosis-label">"下一步"</p>
+            <ol class="steps">{diagnosis.steps.iter().map(|step| view! { <li>{step.clone()}</li> }).collect_view()}</ol>
+            {rule
+                .map(|rule| {
+                    let copy = rule.clone();
+                    view! {
+                        <div class="rule-line">
+                            <code>{rule}</code>
+                            <button class="btn small" type="button" on:click=move |_| copy_text(&copy)>
+                                "複製"
+                            </button>
+                        </div>
+                    }
+                })}
+            {diagnosis
+                .server_message
+                .clone()
+                .map(|text| {
+                    view! {
+                        <p class="diagnosis-label">"原始訊息"</p>
+                        <pre class="error-raw">{text}</pre>
+                    }
+                })}
         </div>
     }
 }
