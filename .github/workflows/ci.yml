@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+      - name: 格式檢查
+        run: cargo fmt --all --check
+      - name: 建置前端
+        run: trunk build --release
+        working-directory: crates/frontend
+      - name: Lint
+        run: cargo clippy --workspace --locked -- -D warnings
+      - name: 建置發行檔
+        run: cargo build --release --locked -p pgmote-server
+      - name: 體積檢查
+        run: scripts/check-size.sh target/release/pgmote 30
+
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 相依套件的漏洞、授權、來源檢查
+        uses: EmbarkStudios/cargo-deny-action@v2
