@@ -696,6 +696,8 @@ GET /api/connections
       "ssl_mode": "prefer",
       "has_root_cert": false,
       "has_client_cert": false,
+      "ssl_root_cert": null,
+      "ssl_client_cert": null,
       "created_at": "2026-12-09T08:00:00Z",
       "updated_at": "2026-12-09T08:00:00Z"
     }
@@ -1756,7 +1758,7 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | `rustls`、`tokio-rustls` | 對外監聽的 TLS | `server` |
 | `rcgen` | 產生自簽憑證 | `server` |
 | `tokio-postgres-rustls`、`webpki-roots` | 連到 PostgreSQL 的 TLS 與預設信任根 | `pg-core` |
-| `deadpool-postgres` | catalog 查詢的連線池 | `pg-core` |
+| `rustls`、`zeroize`、`tokio` | TLS 設定、清除記憶體中的密碼、連線與逾時 | `pg-core` |
 | `futures-util` | 處理查詢結果串流 | `pg-core`、`server` |
 | `web-sys`、`wasm-bindgen`、`wasm-bindgen-futures`、`js-sys` | 串流讀取、檔案開啟與下載、編輯器橋接 | `frontend` |
 
@@ -1954,6 +1956,13 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-10 · Claude（5）（2 則）
+
+- 連線設定的回應多回傳兩張憑證的內容，編輯時才能原樣帶回；私鑰與密碼仍不回傳。端點 8、9 的回應同樣多這兩欄。
+  📍 [7 列出連線設定](#7-列出連線設定)
+- 背景查詢的連線池改為自製，不用 `deadpool-postgres`；原因記在 D29。
+  📍 [相依套件](#-相依套件)
 
 ### 2026-12-10 · Claude（4）（2 則）
 
