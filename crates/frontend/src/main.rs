@@ -1,3 +1,6 @@
+mod grid;
+mod proto;
+
 use gloo_net::http::Request;
 use leptos::prelude::*;
 use pgmote_shared::HealthResponse;
@@ -25,5 +28,12 @@ fn App() -> impl IntoView {
 }
 
 fn main() {
+    // 網址帶 #proto-grid 時顯示資料表渲染原型
+    let hash = window().location().hash().unwrap_or_default();
+    if hash == "#proto-grid" {
+        mount_to_body(proto::GridProto);
+        return;
+    }
+
     mount_to_body(App);
 }
