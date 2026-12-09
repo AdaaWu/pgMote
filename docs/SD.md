@@ -1,0 +1,1932 @@
+# pgMote 系統設計書（SD v0.1）
+
+## 重點
+
+- 本檔是 Phase 0 與 P0 的實作規格：模組分工、請求管線、本地儲存、API、驗證規則、驗收條件。
+- P1 之後只先定義 P0 會碰到的接點（存取規則安全套用流程），其餘階段開工前各補一版。
+- 驗收一律人工：照〈驗收條件確認〉逐列操作，不寫自動測試。
+- 待決事項 3 項，都排在 Phase 0 原型定案，見〈待決事項〉。
+- 最大風險是內容安全政策與 Trunk、CodeMirror 的相容性尚未實測。
+
+## 📋 基本資訊
+
+| **項目** | **內容** |
+| --- | --- |
+| **Feature Branch** | `main` |
+| **功能名稱** | pgMote Phase 0 與 P0（最小可用版本） |
+| **設計日期** | 2026-12-09 |
+| **設計者** | Claude（Sunny 分身） |
+| **相關 PRD** | `Spec.md`（SPEC v0.4）、`docs/SECURITY.md`、`docs/DECISIONS.md` |
+
+### 名詞
+
+| 名詞 | 定義 |
+| --- | --- |
+| 連線設定（connection） | 存在本地儲存的一筆 PostgreSQL 連線資料 |
+| link | 一條已開啟並驗證過的伺服器連線，持有帳密於記憶體，依資料庫各建一個連線池 |
+| tab | SQL 工作區的一個分頁，綁一條專屬資料庫連線 |
+| 登入狀態（session） | 管理員登入後的瀏覽器工作階段，以 cookie 識別 |
+| 資料金鑰（DEK） | 加密連線密碼用的 32 位元組金鑰 |
+| 包裝金鑰（KEK） | 由管理員密碼衍生、用來加密資料金鑰的金鑰 |
+
+## 📐 系統流程與架構圖
+
+### 模組關聯
+
+```mermaid
+flowchart LR
+    B[瀏覽器<br/>Leptos CSR + CodeMirror 6] -- HTTP / NDJSON --> S[server]
+    S --> C[pg-core]
+    S --> O[pg-ops]
+    S --> DB[(SQLite 本地儲存)]
+    C -- tokio-postgres --> PG[(PostgreSQL)]
+    O -- tokio-postgres --> PG
+    O -- 檔案讀寫，P1 起 --> HBA[存取規則檔]
+    SH[shared] -.型別.-> B
+    SH -.型別.-> S
+```
+
+| crate | 職責 | 不做的事 |
+| --- | --- | --- |
+| `shared` | API 的請求與回應型別、錯誤碼 | 不含任何 I/O |
+| `server` | 設定載入、HTTP 路由、請求管線、登入、本地儲存、稽核、link 與 tab 的生命週期、內嵌前端 | 不直接寫 catalog 查詢 |
+| `pg-core` | 連線建立、catalog 查詢、SQL 定義產生、查詢執行與取消、識別字引號 | 不碰 HTTP 與本地儲存 |
+| `pg-ops` | 存取規則解析與遮蔽偵測、安全套用、連線診斷、精靈的語句產生 | 不碰 HTTP 與本地儲存 |
+| `frontend` | 畫面、路由、快捷鍵、編輯器橋接、結果表格、檔案開啟與匯出 | 不保存任何密碼 |
+
+`server` 內部模組：
+
+| 模組 | 職責 |
+| --- | --- |
+| `config` | 讀設定檔與環境變數，啟動前檢查 |
+| `storage` | SQLite 開檔、建表、遷移、各表存取 |
+| `guard` | 請求管線的各層檢查與回應標頭 |
+| `auth` | 設定碼、密碼雜湊、登入狀態、失敗節流、金鑰包裝 |
+| `audit` | 稽核紀錄寫入、查詢、保留期清理 |
+| `connections` | 連線設定的增修刪查與密碼加解密 |
+| `links` | link 的開啟、連線池、關閉 |
+| `tabs` | tab 的專屬連線、執行、取消、交易控制 |
+| `browser` | 物件瀏覽器的端點 |
+| `hba` | 存取規則檢視與精靈的端點 |
+| `assets` | 內嵌前端檔案與首頁的政策標頭 |
+
+### 請求處理管線
+
+每個請求依序通過以下各層，任何一層拒絕就直接回應。
+
+```mermaid
+flowchart TD
+    A[收到請求] --> B{內容大小 ≤ 上限?}
+    B -- 否 --> B1[413 body_too_large]
+    B -- 是 --> C{Host 的主機名稱<br/>在允許清單?}
+    C -- 否 --> C1[403 host_not_allowed]
+    C -- 是 --> D{方法是 POST PUT DELETE?}
+    D -- 否 --> G
+    D -- 是 --> E{來源檢查通過?}
+    E -- 否 --> E1[403 origin_rejected]
+    E -- 是 --> F{Content-Type 是<br/>application/json?}
+    F -- 否 --> F1[415 unsupported_media_type]
+    F -- 是 --> G{路徑在公開清單?}
+    G -- 是 --> J[處理器]
+    G -- 否 --> H{cookie 對得到<br/>未逾時的登入狀態?}
+    H -- 否 --> H1[401 unauthenticated]
+    H -- 是 --> I[更新最後活動時間] --> J
+    J --> K[加上安全標頭後回應]
+```
+
+| 層 | 規則 |
+| --- | --- |
+| 內容大小 | 上限取設定值 `request_body_limit`，預設 2 MiB |
+| 主機名稱 | 只比對主機名稱、不比對埠號。允許清單 = `localhost`、`127.0.0.1`、`::1`、監聽位址（非萬用位址時）、設定值 `allowed_hosts` |
+| 來源檢查 | `Origin` 存在時：主機名稱在允許清單，且主機與埠號等於 `Host`。`Origin` 不存在時：`Sec-Fetch-Site` 必須是 `same-origin`。兩者都不存在就拒絕 |
+| 公開清單 | 靜態檔、`GET /api/health`、`GET /api/auth/state`、`POST /api/auth/setup`、`POST /api/auth/login` |
+| 用戶端位址 | 只取 TCP 對端位址，不採信任何轉送標頭 |
+
+所有回應都加的標頭：
+
+| 標頭 | 值 |
+| --- | --- |
+| `Content-Security-Policy` | `default-src 'none'; script-src 'self' 'wasm-unsafe-eval' <首頁行內腳本的 sha256>; style-src 'self' 'nonce-<每次回應產生>'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'` |
+| `X-Content-Type-Options` | `nosniff` |
+| `X-Frame-Options` | `DENY` |
+| `Referrer-Policy` | `no-referrer` |
+| `Cache-Control` | `/api` 底下一律 `no-store` |
+| `Strict-Transport-Security` | 只在 TLS 模式為 `files` 時送出，`max-age=31536000` |
+
+- 首頁行內腳本的雜湊：啟動時掃描內嵌的首頁，對每段行內腳本算 sha256 後放進政策。
+- 樣式 nonce：每次送出首頁時產生 16 位元組亂數，寫進政策與首頁的 `meta[name=csp-nonce]`，編輯器橋接用它注入樣式。
+
+### 首次設定與登入
+
+```mermaid
+flowchart TD
+    A[程序啟動] --> B{本地儲存有管理員?}
+    B -- 否 --> C[產生設定碼<br/>印在終端機，只存記憶體]
+    B -- 是 --> L[等待登入]
+    C --> D[POST /api/auth/setup]
+    D --> E{該位址被鎖定?}
+    E -- 是 --> E1[429 locked]
+    E -- 否 --> F{設定碼相符?<br/>常數時間比對}
+    F -- 否 --> F1[記一次失敗<br/>401 invalid_setup_code]
+    F -- 是 --> G{密碼符合規則?}
+    G -- 否 --> G1[422 validation_failed]
+    G -- 是 --> H[雜湊密碼<br/>產生 DEK 並用 KEK 包裝<br/>寫入管理員資料]
+    H --> I[作廢設定碼<br/>建立登入狀態並設 cookie<br/>寫稽核] --> J[201]
+    L --> M[POST /api/auth/login]
+    M --> N{該位址被鎖定?}
+    N -- 是 --> N1[429 locked]
+    N -- 否 --> O[等待遞增延遲] --> P{密碼雜湊相符?}
+    P -- 否 --> P1[記一次失敗並寫稽核<br/>401 invalid_credentials]
+    P -- 是 --> Q[衍生 KEK 解開 DEK 放進記憶體<br/>清除密碼與 KEK<br/>失敗計數歸零]
+    Q --> R[建立登入狀態並設 cookie<br/>寫稽核] --> S[200]
+```
+
+| 項目 | 規格 |
+| --- | --- |
+| 設定碼 | 20 位元組亂數，Base32 顯示為 32 字元；每次啟動且尚無管理員時重新產生 |
+| 密碼雜湊 | argon2id，m = 64 MiB、t = 3、p = 1，鹽 16 位元組，存 PHC 字串 |
+| KEK 衍生 | argon2id，同上參數，另一組 16 位元組鹽，輸出 32 位元組 |
+| DEK 包裝 | XChaCha20-Poly1305，24 位元組亂數 nonce，關聯資料 `pgmote:dek` |
+| 雜湊並行數 | 同時只跑 1 個 argon2 運算，其餘排隊 |
+| cookie | 名稱 `pgmote_session`；`HttpOnly`、`SameSite=Strict`、`Path=/`；TLS 啟用時加 `Secure` |
+| 登入狀態識別 | 32 位元組亂數，cookie 放 base64url；伺服器只存它的 sha256 |
+| 逾時 | 閒置 30 分鐘、絕對 12 小時，兩者可設定 |
+| 同時登入狀態數 | 上限 5，超過時作廢最舊的一個 |
+
+登入與設定碼的失敗節流（兩者共用計數）：
+
+| 條件 | 行為 |
+| --- | --- |
+| 同一位址連續失敗第 n 次（n ≤ 4） | 下一次嘗試先等待 0.5 × 2^(n-1) 秒 |
+| 同一位址連續失敗滿 5 次 | 鎖定該位址 5 分鐘；鎖定期滿後每再失敗一次，鎖定時間加倍，上限 1 小時 |
+| 所有位址 10 分鐘內合計失敗滿 20 次 | 鎖定所有非本機位址 10 分鐘 |
+| 成功 | 該位址計數歸零 |
+| 鎖定中 | 不驗密碼，直接回 429 並帶剩餘秒數 |
+
+### 金鑰與登入狀態
+
+```mermaid
+stateDiagram-v2
+    [*] --> 未設定: 無管理員
+    未設定 --> 已解鎖: 設定成功
+    [*] --> 已上鎖: 有管理員
+    已上鎖 --> 已解鎖: 登入成功
+    已解鎖 --> 已解鎖: 另一個瀏覽器登入
+    已解鎖 --> 已上鎖: 最後一個登入狀態結束
+    已解鎖 --> 已上鎖: 變更密碼
+```
+
+| 事件 | 動作 |
+| --- | --- |
+| 登入狀態結束（登出、逾時、被作廢） | 關閉它擁有的所有 tab 與 link |
+| 最後一個登入狀態結束 | 記憶體中的 DEK 清零 |
+| 變更密碼 | 重算密碼雜湊、用新 KEK 重新包裝 DEK、作廢全部登入狀態（含目前這個） |
+
+### 開啟連線與連線診斷
+
+開啟 link 與測試連線共用同一套診斷，差別只在成功後是否保留連線。
+
+```mermaid
+flowchart TD
+    A[取得連線參數與密碼] --> B{主機是 socket 目錄?}
+    B -- 是 --> F
+    B -- 否 --> C{DNS 解析成功?}
+    C -- 否 --> C1[階段 dns]
+    C -- 是 --> D{TCP 5 秒內連上?}
+    D -- 被拒絕 --> D1[階段 tcp<br/>原因 tcp_refused]
+    D -- 逾時 --> D2[階段 tcp<br/>原因 tcp_timeout]
+    D -- 是 --> E{TLS 交握符合 ssl_mode?}
+    E -- 否 --> E1[階段 tls]
+    E -- 是 --> F{啟動與認證成功?}
+    F -- 否 --> G[依 SQLSTATE 與訊息分類]
+    F -- 是 --> H[回報成功與伺服器版本]
+```
+
+密碼來源：
+
+| `password_mode` | 來源 |
+| --- | --- |
+| `stored` | 用 DEK 解開本地儲存的密文 |
+| `prompt` | 取請求帶的密碼，只放在 link 的記憶體 |
+| `passfile` | 讀設定的密碼檔，照 PostgreSQL 密碼檔格式比對主機、埠號、資料庫、使用者 |
+
+認證階段的分類：
+
+| 條件 | 階段 | 原因碼 | 給使用者的下一步 |
+| --- | --- | --- | --- |
+| SQLSTATE `28P01` | `auth` | `password_wrong` | 重新輸入密碼 |
+| SQLSTATE `28000`，訊息含 `no pg_hba.conf entry` | `hba` | `hba_no_entry` | 顯示建議加入的規則 |
+| SQLSTATE `28000`，訊息含 `does not exist` | `auth` | `role_missing` | 檢查使用者名稱 |
+| SQLSTATE `28000`，其他 | `auth` | `auth_rejected` | 顯示原始訊息與存取規則通用排查步驟 |
+| SQLSTATE `3D000` | `database` | `database_missing` | 檢查資料庫名稱 |
+| SQLSTATE `53300` | `server` | `too_many_connections` | 稍後再試或調高連線上限 |
+| 其他 | `server` | `unknown` | 顯示原始訊息 |
+
+其他階段的提示：
+
+| 原因碼 | 提示 |
+| --- | --- |
+| `dns_failed` | 檢查主機名稱拼字與 DNS 設定 |
+| `tcp_refused` | 伺服器未啟動、埠號錯誤，或監聽位址只開本機 |
+| `tcp_timeout` | 主機防火牆或雲端安全群組阻擋該埠號 |
+| `tls_not_supported` | 伺服器未啟用 TLS；改用較低的 ssl_mode 會顯示降級警告 |
+| `tls_cert_invalid` | 憑證鏈或主機名稱驗證失敗；匯入正確的根憑證 |
+
+建議規則的組法：從 `no pg_hba.conf entry` 訊息取出主機、使用者、資料庫、是否加密，組成 `hostssl|host  <資料庫>  <使用者>  <位址>/32|128  scram-sha-256`。訊息無法解析時只給通用排查步驟。
+
+### 查詢執行
+
+```mermaid
+flowchart TD
+    A[POST /api/tabs/tid/execute] --> B{tab 存在且屬於此登入狀態?}
+    B -- 否 --> B1[404 not_found]
+    B -- 是 --> C{tab 正在執行?}
+    C -- 是 --> C1[409 tab_busy]
+    C -- 否 --> D[分類語句並寫稽核]
+    D --> E{自動提交關閉<br/>且交易狀態為 idle?}
+    E -- 是 --> E2[先送 BEGIN] --> F
+    E -- 否 --> F[以簡單查詢協定送出整段 SQL]
+    F --> G[開始串流回應 200]
+    G --> H{收到的訊息}
+    H -- 欄位描述 --> H1[送 columns] --> H
+    H -- 資料列 --> I{已顯示列數 < 列數上限?}
+    I -- 是 --> I1[裁切超長儲存格後送 row] --> H
+    I -- 否 --> I2[不送，捨棄計數加一] --> H
+    H -- 語句完成 --> H2[送 done] --> H
+    H -- 錯誤 --> H3[送 error] --> J
+    H -- 全部結束 --> J[探測交易狀態]
+    J --> K[送 end，釋放 tab]
+```
+
+| 項目 | 規格 |
+| --- | --- |
+| 回應格式 | `application/x-ndjson`，一行一個 JSON 物件 |
+| 取值方式 | 簡單查詢協定，所有值以字串傳回，NULL 以 `null` 表示 |
+| 列數上限 | 每個語句各自計算；取偏好設定 `row_limit`，預設 1000 |
+| 超過列數上限 | 繼續讀完但不傳給瀏覽器，不取消語句；`done` 回報捨棄列數 |
+| 儲存格上限 | 取設定值 `cell_limit`，預設 1 MiB；超過就裁切並在該列標記欄位序號 |
+| 取消 | 另一個請求用該連線的取消憑證送出取消；被取消的語句在串流中以 `error`（SQLSTATE `57014`）結束 |
+| 交易狀態探測 | 執行結束後送一句 `SELECT now() <> statement_timestamp()`：回 SQLSTATE `25P02` 為 `failed`、真為 `in_tx`、假為 `idle` |
+| 連線中斷 | 送 `error`（碼 `connection_lost`）後關閉該 tab |
+| 瀏覽器斷線 | 伺服器對該語句送出取消，並釋放 tab |
+
+稽核用的語句分類：
+
+- 掃過註解、字串、錢字號引號後，以分號切出每個語句，取開頭的兩個關鍵字。
+- 第一個關鍵字是 `CREATE`、`ALTER`、`DROP`、`TRUNCATE`、`DELETE`、`GRANT`、`REVOKE`、`REASSIGN` 時寫一筆稽核，內容只有這兩個關鍵字、連線名稱、資料庫名稱。
+- 不記錄 SQL 全文與結果。
+
+### 存取規則檢視
+
+```mermaid
+flowchart TD
+    A[GET /api/links/lid/hba] --> B[查詢伺服器的規則檢視]
+    B --> C{結果}
+    C -- SQLSTATE 42501 --> C1[403 hba_permission_denied<br/>附授權語句提示]
+    C -- 其他錯誤 --> C2[502 pg_error]
+    C -- 成功 --> D[逐列轉成規則結構]
+    D --> E[執行遮蔽偵測]
+    E --> F[200：規則清單、每條的遮蔽來源、伺服器回報的錯誤]
+```
+
+- 資料來源只用伺服器的規則檢視，不讀檔，僅 SQL 模式也能用。
+- 遮蔽判定：前面某條規則的連線類型、資料庫、使用者、位址範圍都涵蓋後面那條，後面那條標為被遮蔽。
+
+### 存取規則安全套用
+
+Phase 0 原型的流程，P1 才接上 API。
+
+```mermaid
+flowchart TD
+    A[新的規則檔內容] --> B{預檢語法通過?}
+    B -- 否 --> B1[失敗：未寫入]
+    B -- 是 --> C{與現有內容相同?}
+    C -- 是 --> C1[結束：未變更]
+    C -- 否 --> D[寫備份檔<br/>權限僅擁有者可讀寫]
+    D --> E[原地覆寫規則檔並落盤]
+    E --> F{伺服器回報檔案有錯?}
+    F -- 是 --> R1[還原] --> F1[失敗：檔案被拒]
+    F -- 否 --> G{重載成功?}
+    G -- 否 --> R2[還原] --> G1[失敗：重載失敗]
+    G -- 是 --> H{新連線驗證成功?}
+    H -- 否 --> R3[還原並用保留連線再重載] --> H1[失敗：驗證失敗]
+    H -- 是 --> I[成功：回傳備份檔位置]
+```
+
+| 項目 | 規格 |
+| --- | --- |
+| 保留連線 | 套用開始前建立，全程不關，還原與再次重載都用它 |
+| 寫入方式 | 原地覆寫後落盤，保留檔案的擁有者、權限、掛載關係 |
+| 備份檔名 | `<原檔名>.pgmote-<毫秒時間戳>.bak`，與原檔同目錄 |
+| 驗證 | 開新連線，確認設定載入時間晚於重載要求時間；每 100 毫秒一次，最多 50 次 |
+| 還原失敗 | 回報備份檔位置，由使用者手動還原 |
+| 檔案位置 | 只用伺服器回報的規則檔位置，不接受使用者輸入路徑 |
+
+### 使用者與網段精靈
+
+```mermaid
+flowchart TD
+    A[填寫使用者、權限、來源網段、認證方式] --> B[POST wizard/preview]
+    B --> C{驗證通過?}
+    C -- 否 --> C1[422 validation_failed]
+    C -- 是 --> D[產生語句與規則行<br/>檢查監聽位址]
+    D --> E[顯示語句、規則行、規則檔位置、警告]
+    E --> F[使用者確認] --> G[POST wizard/apply]
+    G --> H[在目標資料庫的單一交易內執行語句]
+    H --> I{成功?}
+    I -- 否 --> I1[復原交易<br/>502 pg_error]
+    I -- 是 --> J[寫稽核<br/>200：規則行與重載語句供手動貼上]
+```
+
+| 項目 | 規格 |
+| --- | --- |
+| 密碼 | 伺服器端先算成 SCRAM-SHA-256 驗證碼再放進語句；預覽中以 `'***'` 顯示 |
+| 識別字 | 一律加雙引號並跳脫 |
+| 權限組合 `readonly` | 資料庫 `CONNECT`、指定 schema 的 `USAGE`、現有與未來資料表的 `SELECT` |
+| 權限組合 `readwrite` | `readonly` 加上資料表的 `INSERT` `UPDATE` `DELETE`、序列的 `USAGE` `SELECT` |
+| 權限組合 `all` | 資料庫的 `ALL PRIVILEGES` 加上指定 schema 的 `ALL` |
+| 警告 `listen_local_only` | 來源網段不是本機，且伺服器的監聽位址只含本機 |
+| 警告 `cidr_any` | 來源網段為 `0.0.0.0/0` 或 `::/0` |
+| 警告 `weak_method` | 認證方式為 `md5` |
+| 警告 `role_exists` | 使用者已存在；語句改為只變更密碼與補授權 |
+
+### 系統關聯
+
+| **外部系統／專案** | **類型** | **互動／相依內容** | **失敗處理** |
+| --- | --- | --- | --- |
+| PostgreSQL（官方維護中的大版本） | 資料庫協定 | 連線、catalog 查詢、執行 SQL、取消、重載設定 | 依〈開啟連線與連線診斷〉分類後回報 |
+| 主機上的存取規則檔 | 檔案系統（P1 起） | 讀取、備份、覆寫 | 依〈存取規則安全套用〉還原 |
+
+無第三方 API、無其他專案相依。
+
+## 💾 資料庫規劃
+
+本地儲存為單一 SQLite 檔 `pgmote.db`，位於資料目錄。
+
+| 項目 | 規格 |
+| --- | --- |
+| 資料目錄 | 預設：Linux `$XDG_DATA_HOME/pgmote`（未設定時 `~/.local/share/pgmote`）、macOS `~/Library/Application Support/pgmote`、Windows `%APPDATA%\pgmote` |
+| 權限 | 目錄 `0700`、檔案 `0600`；啟動時發現權限較寬就收緊並在終端機警告 |
+| 開檔設定 | WAL 模式、`foreign_keys = ON`、`busy_timeout = 5000` |
+| 存取方式 | 單一連線加互斥鎖，在阻塞執行緒池執行 |
+| 結構版本 | 存在 `PRAGMA user_version`；啟動時依序套用尚未執行的遷移，全部在一個交易內 |
+| 時間欄位 | UTC，RFC 3339 字串 |
+
+### admin
+
+固定只有一列。
+
+| **欄位** | **型別** | **說明** |
+| --- | --- | --- |
+| id | INTEGER | 主鍵，限制值為 1 |
+| password_hash | TEXT | argon2id 的 PHC 字串 |
+| kdf_salt | BLOB | KEK 衍生用的鹽，16 位元組 |
+| wrapped_dek | BLOB | nonce 24 位元組接密文與驗證碼 48 位元組 |
+| created_at | TEXT | 建立時間 |
+| password_changed_at | TEXT | 最近一次變更密碼的時間 |
+
+### connections
+
+| **欄位** | **型別** | **說明** |
+| --- | --- | --- |
+| id | INTEGER | 主鍵，自動遞增 |
+| name | TEXT | 顯示名稱，唯一 |
+| host | TEXT | 主機名稱、IP，或以 `/` 開頭的 socket 目錄 |
+| port | INTEGER | 埠號 |
+| database | TEXT | 預設連入的資料庫 |
+| username | TEXT | 使用者名稱 |
+| password_mode | TEXT | `stored`、`prompt`、`passfile` |
+| password_enc | BLOB | 可空；nonce 接密文，僅 `stored` 有值 |
+| passfile_path | TEXT | 可空；僅 `passfile` 有值 |
+| ssl_mode | TEXT | `disable`、`prefer`、`require`、`verify-ca`、`verify-full` |
+| ssl_root_cert | TEXT | 可空；根憑證 PEM 內容 |
+| ssl_client_cert | TEXT | 可空；用戶端憑證 PEM 內容 |
+| ssl_client_key_enc | BLOB | 可空；用戶端私鑰 PEM 的密文 |
+| created_at | TEXT | 建立時間 |
+| updated_at | TEXT | 最近修改時間 |
+
+- 加密：XChaCha20-Poly1305，每次加密用新的 24 位元組亂數 nonce。
+- 關聯資料：`pgmote:conn:<id>:password` 與 `pgmote:conn:<id>:client_key`，密文搬到別列就解不開。
+- 新增流程：同一個交易內先寫入不含密文的列取得 id，再加密並更新。
+- 不儲存的臨時連線不進這張表，只存在 link 的記憶體。
+
+### audit_log
+
+| **欄位** | **型別** | **說明** |
+| --- | --- | --- |
+| id | INTEGER | 主鍵，自動遞增且不重用 |
+| occurred_at | TEXT | 發生時間 |
+| event | TEXT | 事件碼，見下表 |
+| outcome | TEXT | `ok` 或 `fail` |
+| client_ip | TEXT | 用戶端位址 |
+| connection_name | TEXT | 可空；涉及的連線名稱 |
+| target | TEXT | 可空；涉及的對象，內容依事件而定 |
+
+| 事件碼 | 寫入時機 | `target` 內容 |
+| --- | --- | --- |
+| `auth.setup` | 設定管理員成功或失敗 | 無 |
+| `auth.login` | 登入成功或失敗 | 無 |
+| `auth.logout` | 登出 | 無 |
+| `auth.locked` | 位址被鎖定 | 鎖定秒數 |
+| `auth.password_changed` | 變更密碼成功或失敗 | 無 |
+| `connection.created` | 新增連線設定 | 無 |
+| `connection.updated` | 修改連線設定 | 被修改的欄位名稱，不含值 |
+| `connection.deleted` | 刪除連線設定 | 無 |
+| `link.opened` | 開啟 link 成功或失敗 | 失敗時為原因碼 |
+| `sql.statement` | 執行結構變更或刪除類語句 | 開頭兩個關鍵字與資料庫名稱 |
+| `wizard.applied` | 精靈執行語句成功或失敗 | 建立的使用者名稱與資料庫名稱 |
+
+- 只可新增：更新一律被觸發器擋下；刪除只允許發生時間早於 30 天前的列。
+- 保留期：設定值 `audit_retention_days`，預設 180、最小 30；清理由〈背景工作〉執行。
+- 任何欄位都不寫入密碼、設定碼、SQL 全文、查詢結果。
+
+### preferences
+
+| **欄位** | **型別** | **說明** |
+| --- | --- | --- |
+| key | TEXT | 主鍵，只接受下表的鍵 |
+| value | TEXT | 值 |
+
+| 鍵 | 允許值 | 預設 |
+| --- | --- | --- |
+| `theme` | `system`、`light`、`dark` | `system` |
+| `row_limit` | 100 到 100000 的整數 | 1000 |
+
+### 索引規劃
+
+- `connections`：`UNIQUE (name)`
+- `audit_log`：`INDEX (occurred_at)`、`INDEX (event, id)`
+
+### 設計決策
+
+- **軟刪除**：不用。連線設定刪除即實體刪除，稽核紀錄另留一筆。
+- **資料保留策略**：只有稽核紀錄有保留期，其餘資料保留到使用者刪除。
+
+## 🔌 API 端點
+
+### 共通規則
+
+| 項目 | 規格 |
+| --- | --- |
+| 前綴 | `/api` |
+| 請求內容 | JSON，`Content-Type: application/json` |
+| 成功回應 | 單一物件直接回傳；清單包在 `items` |
+| 錯誤回應 | 所有非 2xx 共用下方形狀；`fields` 只在 422 出現 |
+| 時間 | UTC，RFC 3339 |
+| 識別碼 | 連線設定為整數；link 與 tab 為 16 位元組亂數的 base64url 字串 |
+| 擁有權 | link 與 tab 屬於建立它的登入狀態，其他登入狀態存取一律回 404 |
+| 密碼類欄位 | 任何回應都不含密碼、私鑰、密文 |
+
+錯誤回應：
+
+```json
+{ "code": "unauthenticated", "message": "請先登入" }
+```
+
+驗證失敗（422）：
+
+```json
+{
+  "code": "validation_failed",
+  "message": "欄位內容不正確",
+  "fields": [ { "field": "port", "message": "埠號必須在 1 到 65535 之間" } ]
+}
+```
+
+共用錯誤碼：
+
+| 狀態碼 | `code` | 時機 |
+| --- | --- | --- |
+| 401 | `unauthenticated` | 沒有有效的登入狀態 |
+| 403 | `host_not_allowed` | 主機名稱不在允許清單 |
+| 403 | `origin_rejected` | 來源檢查未通過 |
+| 404 | `not_found` | 路徑或資源不存在 |
+| 409 | `conflict` | 名稱重複等狀態衝突 |
+| 413 | `body_too_large` | 請求內容超過上限 |
+| 415 | `unsupported_media_type` | 內容類型不是 JSON |
+| 422 | `validation_failed` | 欄位驗證失敗 |
+| 423 | `vault_locked` | 需要 DEK 但記憶體中沒有 |
+| 429 | `locked` | 登入被鎖定 |
+| 429 | `limit_reached` | link 或 tab 數量達上限 |
+| 502 | `pg_connect_failed` | 連不上 PostgreSQL，附診斷結果 |
+| 502 | `pg_error` | PostgreSQL 回報錯誤，附 SQLSTATE 與訊息 |
+| 500 | `internal` | 未預期的錯誤；訊息固定，細節只寫日誌 |
+
+### 端點清單
+
+| # | **HTTP 方法** | **Endpoint** | **功能** | **驗收條件** |
+| --- | --- | --- | --- | --- |
+| 1 | GET | `/api/health` | 健康檢查（既有） | 1.1 |
+| 2 | GET | `/api/auth/state` | 查詢登入階段 | 2.1 |
+| 3 | POST | `/api/auth/setup` | 首次設定管理員 | 2.2–2.4 |
+| 4 | POST | `/api/auth/login` | 登入 | 2.5–2.8 |
+| 5 | POST | `/api/auth/logout` | 登出 | 2.9 |
+| 6 | POST | `/api/auth/password` | 變更密碼 | 2.10 |
+| 7 | GET | `/api/connections` | 列出連線設定 | 4.1 |
+| 8 | POST | `/api/connections` | 新增連線設定 | 4.1–4.3 |
+| 9 | PUT | `/api/connections/{id}` | 修改連線設定 | 4.4 |
+| 10 | DELETE | `/api/connections/{id}` | 刪除連線設定 | 4.5 |
+| 11 | POST | `/api/connections/test` | 測試連線與診斷 | 5.1–5.6 |
+| 12 | POST | `/api/links` | 開啟 link | 4.6–4.8 |
+| 13 | GET | `/api/links` | 列出已開啟的 link | 4.6 |
+| 14 | DELETE | `/api/links/{lid}` | 關閉 link | 4.9 |
+| 15 | GET | `/api/links/{lid}/databases` | 列出資料庫 | 6.1 |
+| 16 | GET | `/api/links/{lid}/roles` | 列出角色 | 6.1 |
+| 17 | GET | `/api/links/{lid}/db/{db}/schemas` | 列出 schema | 6.1 |
+| 18 | GET | `/api/links/{lid}/db/{db}/schemas/{oid}/objects` | 列出 schema 內的物件 | 6.1 |
+| 19 | GET | `/api/links/{lid}/db/{db}/tables/{oid}/indexes` | 列出資料表的索引 | 6.1 |
+| 20 | GET | `/api/links/{lid}/db/{db}/objects/{kind}/{oid}/definition` | 取得 SQL 定義 | 6.2 |
+| 21 | GET | `/api/links/{lid}/db/{db}/objects/{kind}/{oid}/dependencies` | 取得相依關係 | 6.3 |
+| 22 | GET | `/api/links/{lid}/db/{db}/search` | 搜尋物件 | 6.4–6.5 |
+| 23 | POST | `/api/links/{lid}/tabs` | 開啟 tab | 7.1 |
+| 24 | DELETE | `/api/tabs/{tid}` | 關閉 tab | 7.2 |
+| 25 | POST | `/api/tabs/{tid}/execute` | 執行 SQL | 7.3–7.8 |
+| 26 | POST | `/api/tabs/{tid}/cancel` | 取消執行中的語句 | 7.9 |
+| 27 | POST | `/api/tabs/{tid}/tx` | 提交或復原交易 | 7.10 |
+| 28 | PUT | `/api/tabs/{tid}/autocommit` | 切換自動提交 | 7.11 |
+| 29 | GET | `/api/links/{lid}/hba` | 存取規則唯讀檢視 | 8.1–8.3 |
+| 30 | POST | `/api/links/{lid}/wizard/preview` | 精靈預覽 | 9.1–9.3 |
+| 31 | POST | `/api/links/{lid}/wizard/apply` | 精靈執行語句 | 9.4–9.5 |
+| 32 | GET | `/api/audit` | 查詢稽核紀錄 | 10.1–10.3 |
+| 33 | GET | `/api/preferences` | 讀取偏好設定 | 11.1 |
+| 34 | PUT | `/api/preferences` | 更新偏好設定 | 11.1 |
+
+路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一。
+
+### 詳細設計
+
+#### 1 健康檢查
+
+```
+GET /api/health
+```
+
+**Response (200)**：
+
+```json
+{ "status": "ok", "version": "0.0.1" }
+```
+
+**狀態碼**：`200`
+
+#### 2 查詢登入階段
+
+```
+GET /api/auth/state
+```
+
+**Response (200)**：`state` 為 `setup_required`、`login_required`、`authenticated` 之一。
+
+```json
+{ "state": "login_required" }
+```
+
+**狀態碼**：`200`
+
+#### 3 首次設定管理員
+
+```
+POST /api/auth/setup
+```
+
+**Request**：
+
+```json
+{ "setup_code": "K7QW2M9XZP4T6RJ8N3VB5HYD1CFA0GEL", "password": "correct horse battery staple" }
+```
+
+**Response (201)**：同時設定登入 cookie。
+
+```json
+{ "state": "authenticated" }
+```
+
+**Response (429)**：
+
+```json
+{ "code": "locked", "message": "嘗試次數過多，請稍後再試", "retry_after_secs": 300 }
+```
+
+**狀態碼**：`201`／`401 invalid_setup_code`／`409 conflict`（已有管理員）／`422`／`429 locked`
+
+#### 4 登入
+
+```
+POST /api/auth/login
+```
+
+**Request**：
+
+```json
+{ "password": "correct horse battery staple" }
+```
+
+**Response (200)**：同時設定登入 cookie。
+
+```json
+{ "state": "authenticated" }
+```
+
+**狀態碼**：`200`／`401 invalid_credentials`／`409 conflict`（尚無管理員）／`429 locked`（形狀同端點 3）
+
+#### 5 登出
+
+```
+POST /api/auth/logout
+```
+
+**Request**：
+
+```json
+{}
+```
+
+**Response (200)**：同時清除登入 cookie。
+
+```json
+{ "state": "login_required" }
+```
+
+**狀態碼**：`200`／`401`
+
+#### 6 變更密碼
+
+```
+POST /api/auth/password
+```
+
+**Request**：
+
+```json
+{ "current_password": "correct horse battery staple", "new_password": "another long passphrase 2026" }
+```
+
+**Response (200)**：全部登入狀態已作廢，同時清除 cookie。
+
+```json
+{ "state": "login_required" }
+```
+
+**狀態碼**：`200`／`401 invalid_credentials`（目前密碼錯誤，計入失敗節流）／`422`／`429 locked`
+
+#### 7 列出連線設定
+
+```
+GET /api/connections
+```
+
+**Response (200)**：
+
+```json
+{
+  "items": [
+    {
+      "id": 3,
+      "name": "本機開發",
+      "host": "localhost",
+      "port": 5432,
+      "database": "postgres",
+      "username": "postgres",
+      "password_mode": "stored",
+      "passfile_path": null,
+      "ssl_mode": "prefer",
+      "has_root_cert": false,
+      "has_client_cert": false,
+      "created_at": "2026-12-09T08:00:00Z",
+      "updated_at": "2026-12-09T08:00:00Z"
+    }
+  ]
+}
+```
+
+**狀態碼**：`200`／`401`
+
+#### 8 新增連線設定
+
+```
+POST /api/connections
+```
+
+**Request**（儲存密碼）：
+
+```json
+{
+  "name": "正式機",
+  "host": "db.example.com",
+  "port": 5432,
+  "database": "app",
+  "username": "app_admin",
+  "password_mode": "stored",
+  "password": "s3cret-value",
+  "passfile_path": null,
+  "ssl_mode": "verify-full",
+  "ssl_root_cert": "-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----\n",
+  "ssl_client_cert": null,
+  "ssl_client_key": null
+}
+```
+
+**Request**（密碼檔）：
+
+```json
+{
+  "name": "測試機",
+  "host": "10.0.0.5",
+  "port": 5432,
+  "database": "postgres",
+  "username": "postgres",
+  "password_mode": "passfile",
+  "password": null,
+  "passfile_path": "/home/pgmote/.pgpass",
+  "ssl_mode": "require",
+  "ssl_root_cert": null,
+  "ssl_client_cert": null,
+  "ssl_client_key": null
+}
+```
+
+**Response (201)**：形狀同端點 7 的單一項目。
+
+```json
+{
+  "id": 4,
+  "name": "正式機",
+  "host": "db.example.com",
+  "port": 5432,
+  "database": "app",
+  "username": "app_admin",
+  "password_mode": "stored",
+  "passfile_path": null,
+  "ssl_mode": "verify-full",
+  "has_root_cert": true,
+  "has_client_cert": false,
+  "created_at": "2026-12-09T08:10:00Z",
+  "updated_at": "2026-12-09T08:10:00Z"
+}
+```
+
+**狀態碼**：`201`／`401`／`409 conflict`（名稱重複）／`422`
+
+#### 9 修改連線設定
+
+```
+PUT /api/connections/{id}
+```
+
+**Request**：欄位同端點 8。`password` 與 `ssl_client_key` 傳 `null` 表示沿用原值；改變 `password_mode` 時清除不再適用的密文。
+
+```json
+{
+  "name": "正式機",
+  "host": "db.example.com",
+  "port": 6432,
+  "database": "app",
+  "username": "app_admin",
+  "password_mode": "stored",
+  "password": null,
+  "passfile_path": null,
+  "ssl_mode": "verify-full",
+  "ssl_root_cert": "-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----\n",
+  "ssl_client_cert": null,
+  "ssl_client_key": null
+}
+```
+
+**Response (200)**：形狀同端點 8 的回應，`port` 為 `6432`、`updated_at` 為修改時間。
+
+```json
+{
+  "id": 4,
+  "name": "正式機",
+  "host": "db.example.com",
+  "port": 6432,
+  "database": "app",
+  "username": "app_admin",
+  "password_mode": "stored",
+  "passfile_path": null,
+  "ssl_mode": "verify-full",
+  "has_root_cert": true,
+  "has_client_cert": false,
+  "created_at": "2026-12-09T08:10:00Z",
+  "updated_at": "2026-12-09T09:00:00Z"
+}
+```
+
+已開啟的 link 不受修改影響，下次開啟才用新設定。
+
+**狀態碼**：`200`／`401`／`404`／`409 conflict`／`422`
+
+#### 10 刪除連線設定
+
+```
+DELETE /api/connections/{id}
+```
+
+**Response (200)**：同時關閉由它開啟的 link 與其 tab。
+
+```json
+{ "id": 4 }
+```
+
+**狀態碼**：`200`／`401`／`404`
+
+#### 11 測試連線與診斷
+
+```
+POST /api/connections/test
+```
+
+**Request**（測試已存的連線設定；`password` 只在 `prompt` 模式需要）：
+
+```json
+{ "connection_id": 4, "password": null, "params": null }
+```
+
+**Request**（測試尚未儲存的內容；`params` 欄位同端點 8 去掉 `name`）：
+
+```json
+{
+  "connection_id": null,
+  "password": null,
+  "params": {
+    "host": "db.example.com",
+    "port": 5432,
+    "database": "app",
+    "username": "alice",
+    "password_mode": "prompt",
+    "password": "s3cret-value",
+    "passfile_path": null,
+    "ssl_mode": "require",
+    "ssl_root_cert": null,
+    "ssl_client_cert": null,
+    "ssl_client_key": null
+  }
+}
+```
+
+**Response (200)**（連線成功）：
+
+```json
+{ "ok": true, "server_version": "17.2", "tls": true, "diagnosis": null }
+```
+
+**Response (200)**（連線失敗；`suggested_rule` 只在原因碼為 `hba_no_entry` 且訊息可解析時有值）：
+
+```json
+{
+  "ok": false,
+  "server_version": null,
+  "tls": null,
+  "diagnosis": {
+    "stage": "hba",
+    "cause": "hba_no_entry",
+    "message": "伺服器的存取規則沒有允許這個來源",
+    "server_message": "no pg_hba.conf entry for host \"203.0.113.7\", user \"alice\", database \"app\", SSL encryption",
+    "steps": [
+      "在伺服器的存取規則檔加入下方規則",
+      "執行 SELECT pg_reload_conf(); 重新載入設定"
+    ],
+    "suggested_rule": "hostssl  app  alice  203.0.113.7/32  scram-sha-256"
+  }
+}
+```
+
+**狀態碼**：`200`／`401`／`404`（`connection_id` 不存在）／`422`／`423 vault_locked`
+
+#### 12 開啟 link
+
+```
+POST /api/links
+```
+
+**Request**（由連線設定開啟）：
+
+```json
+{ "connection_id": 4, "password": null, "temporary": null }
+```
+
+**Request**（臨時連線；`temporary` 欄位同端點 8，`password_mode` 固定為 `prompt`）：
+
+```json
+{
+  "connection_id": null,
+  "password": null,
+  "temporary": {
+    "name": "臨時：db2",
+    "host": "db2.example.com",
+    "port": 5432,
+    "database": "postgres",
+    "username": "postgres",
+    "password_mode": "prompt",
+    "password": "s3cret-value",
+    "passfile_path": null,
+    "ssl_mode": "verify-full",
+    "ssl_root_cert": null,
+    "ssl_client_cert": null,
+    "ssl_client_key": null
+  }
+}
+```
+
+**Response (201)**：
+
+```json
+{
+  "id": "Zq3v8Jm1Tn0aB5cD7eF9gA",
+  "connection_id": 4,
+  "name": "正式機",
+  "host": "db.example.com",
+  "port": 5432,
+  "database": "app",
+  "username": "app_admin",
+  "server_version": "17.2",
+  "tls": true,
+  "ssl_downgraded": false,
+  "opened_at": "2026-12-09T08:20:00Z"
+}
+```
+
+**Response (502)**：`diagnosis` 形狀同端點 11。
+
+```json
+{
+  "code": "pg_connect_failed",
+  "message": "連不上資料庫",
+  "diagnosis": {
+    "stage": "tcp",
+    "cause": "tcp_timeout",
+    "message": "連線逾時，埠號可能被防火牆阻擋",
+    "server_message": null,
+    "steps": [ "確認主機防火牆或雲端安全群組已開放 5432 埠" ],
+    "suggested_rule": null
+  }
+}
+```
+
+- `ssl_downgraded`：`ssl_mode` 低於 `verify-full` 且主機不是本機位址或 socket 目錄時為 `true`，前端據此顯示降級警告。
+- 每個登入狀態最多 10 個 link。
+- 每個 link 的每個資料庫各有一個連線池，上限 2 條連線，閒置 5 分鐘回收。
+
+**狀態碼**：`201`／`401`／`404`／`422`／`423 vault_locked`／`429 limit_reached`／`502 pg_connect_failed`
+
+#### 13 列出已開啟的 link
+
+```
+GET /api/links
+```
+
+**Response (200)**：
+
+```json
+{
+  "items": [
+    {
+      "id": "Zq3v8Jm1Tn0aB5cD7eF9gA",
+      "connection_id": 4,
+      "name": "正式機",
+      "host": "db.example.com",
+      "port": 5432,
+      "database": "app",
+      "username": "app_admin",
+      "server_version": "17.2",
+      "tls": true,
+      "ssl_downgraded": false,
+      "opened_at": "2026-12-09T08:20:00Z"
+    }
+  ]
+}
+```
+
+**狀態碼**：`200`／`401`
+
+#### 14 關閉 link
+
+```
+DELETE /api/links/{lid}
+```
+
+**Response (200)**：同時關閉它的所有 tab 與連線池。
+
+```json
+{ "id": "Zq3v8Jm1Tn0aB5cD7eF9gA" }
+```
+
+**狀態碼**：`200`／`401`／`404`
+
+#### 15 列出資料庫
+
+```
+GET /api/links/{lid}/databases
+```
+
+**Response (200)**：列出全部資料庫，含樣板資料庫；`can_connect` 為目前使用者是否有連入權限。
+
+```json
+{
+  "items": [
+    { "oid": 16384, "name": "app", "owner": "app_admin", "encoding": "UTF8", "is_template": false, "can_connect": true },
+    { "oid": 5, "name": "postgres", "owner": "postgres", "encoding": "UTF8", "is_template": false, "can_connect": true }
+  ]
+}
+```
+
+**狀態碼**：`200`／`401`／`404`／`502 pg_error`
+
+`502 pg_error` 的形狀（端點 15 到 31 共用）：
+
+```json
+{ "code": "pg_error", "message": "資料庫回報錯誤", "sqlstate": "42501", "server_message": "permission denied for table pg_authid" }
+```
+
+#### 16 列出角色
+
+```
+GET /api/links/{lid}/roles
+```
+
+**Response (200)**：
+
+```json
+{
+  "items": [
+    { "oid": 10, "name": "postgres", "can_login": true, "is_superuser": true },
+    { "oid": 16390, "name": "app_readonly", "can_login": false, "is_superuser": false }
+  ]
+}
+```
+
+**狀態碼**：`200`／`401`／`404`／`502 pg_error`
+
+#### 17 列出 schema
+
+```
+GET /api/links/{lid}/db/{db}/schemas
+```
+
+**Response (200)**：系統 schema 的 `is_system` 為 `true`，前端預設收合。
+
+```json
+{
+  "items": [
+    { "oid": 2200, "name": "public", "owner": "pg_database_owner", "is_system": false },
+    { "oid": 11, "name": "pg_catalog", "owner": "postgres", "is_system": true }
+  ]
+}
+```
+
+**狀態碼**：`200`／`401`／`404`／`502 pg_connect_failed`／`502 pg_error`
+
+#### 18 列出 schema 內的物件
+
+```
+GET /api/links/{lid}/db/{db}/schemas/{oid}/objects?kind=table
+```
+
+**Request**：`kind` 必填，為 `table`、`view`、`function` 之一。
+
+**Response (200)**（`kind=table` 或 `view`）：
+
+```json
+{
+  "items": [
+    { "oid": 16401, "kind": "table", "name": "orders", "owner": "app_admin", "signature": null, "estimated_rows": 120000 }
+  ]
+}
+```
+
+**Response (200)**（`kind=function`；`signature` 為參數型別清單，用來區分多載）：
+
+```json
+{
+  "items": [
+    { "oid": 16450, "kind": "function", "name": "order_total", "owner": "app_admin", "signature": "integer, date", "estimated_rows": null }
+  ]
+}
+```
+
+**狀態碼**：`200`／`401`／`404`／`422`／`502 pg_error`
+
+#### 19 列出資料表的索引
+
+```
+GET /api/links/{lid}/db/{db}/tables/{oid}/indexes
+```
+
+**Response (200)**：
+
+```json
+{
+  "items": [
+    { "oid": 16410, "name": "orders_pkey", "is_primary": true, "is_unique": true, "is_valid": true, "method": "btree", "columns": "id" }
+  ]
+}
+```
+
+**狀態碼**：`200`／`401`／`404`／`502 pg_error`
+
+#### 20 取得 SQL 定義
+
+```
+GET /api/links/{lid}/db/{db}/objects/{kind}/{oid}/definition
+```
+
+**Response (200)**：`sql` 是可直接執行的建立語句。
+
+```json
+{
+  "kind": "table",
+  "oid": 16401,
+  "qualified_name": "public.orders",
+  "sql": "CREATE TABLE public.orders (\n    id bigint NOT NULL,\n    placed_at timestamp with time zone NOT NULL DEFAULT now(),\n    CONSTRAINT orders_pkey PRIMARY KEY (id)\n);\n"
+}
+```
+
+| `kind` | 產生方式 |
+| --- | --- |
+| `view`、`function`、`index` | 用伺服器內建的定義函式取得 |
+| `table` | 由 catalog 組出欄位、預設值、約束，後接註解與擁有者語句 |
+| `schema`、`database`、`role` | 由 catalog 組出建立語句；角色不輸出密碼 |
+
+**狀態碼**：`200`／`401`／`404`（含物件已不存在）／`502 pg_error`
+
+#### 21 取得相依關係
+
+```
+GET /api/links/{lid}/db/{db}/objects/{kind}/{oid}/dependencies
+```
+
+**Response (200)**：`depends_on` 是它依賴的物件，`dependents` 是依賴它的物件。
+
+```json
+{
+  "depends_on": [
+    { "kind": "schema", "oid": 2200, "qualified_name": "public", "type": "normal" }
+  ],
+  "dependents": [
+    { "kind": "index", "oid": 16410, "qualified_name": "public.orders_pkey", "type": "auto" },
+    { "kind": "view", "oid": 16420, "qualified_name": "public.recent_orders", "type": "normal" }
+  ]
+}
+```
+
+`type` 為 `normal`、`auto`、`internal` 之一。七種 `kind` 以外的相依物件不列出。
+
+**狀態碼**：`200`／`401`／`404`／`502 pg_error`
+
+#### 22 搜尋物件
+
+```
+GET /api/links/{lid}/db/{db}/search?q=ord&limit=50
+```
+
+**Request**：
+
+- `q`：必填，1 到 100 字元，不分大小寫的部分比對；以參數帶入查詢。
+- `limit`：可選，預設 50、最多 200。
+
+**Response (200)**：`truncated` 表示符合的物件多於 `limit`。
+
+```json
+{
+  "items": [
+    { "kind": "table", "oid": 16401, "schema": "public", "name": "orders" },
+    { "kind": "index", "oid": 16410, "schema": "public", "name": "orders_pkey" },
+    { "kind": "function", "oid": 16450, "schema": "public", "name": "order_total" }
+  ],
+  "truncated": false
+}
+```
+
+搜尋範圍為該資料庫的 schema、資料表、檢視、索引、函式；排序為完全相符、開頭相符、其餘，再依名稱。
+
+**狀態碼**：`200`／`401`／`404`／`422`／`502 pg_error`
+
+#### 23 開啟 tab
+
+```
+POST /api/links/{lid}/tabs
+```
+
+**Request**：
+
+```json
+{ "database": "app" }
+```
+
+**Response (201)**：
+
+```json
+{ "id": "p9Kx2LmQ4rT6vW8yZ0aBcD", "link_id": "Zq3v8Jm1Tn0aB5cD7eF9gA", "database": "app", "autocommit": true, "tx": "idle" }
+```
+
+每個登入狀態的 tab 上限取設定值 `max_query_tabs`，預設 10。
+
+**狀態碼**：`201`／`401`／`404`／`422`／`429 limit_reached`／`502 pg_connect_failed`
+
+#### 24 關閉 tab
+
+```
+DELETE /api/tabs/{tid}
+```
+
+**Response (200)**：執行中的語句先取消；未提交的交易隨連線關閉而復原。
+
+```json
+{ "id": "p9Kx2LmQ4rT6vW8yZ0aBcD" }
+```
+
+**狀態碼**：`200`／`401`／`404`
+
+#### 25 執行 SQL
+
+```
+POST /api/tabs/{tid}/execute
+```
+
+**Request**：
+
+```json
+{ "sql": "SELECT id, note FROM orders LIMIT 2; UPDATE orders SET note = NULL WHERE id = 0;" }
+```
+
+**Response (200)**：`Content-Type: application/x-ndjson`。
+
+```
+{"t":"columns","names":["id","note"]}
+{"t":"row","v":["1","first"],"cut":[]}
+{"t":"row","v":["2",null],"cut":[]}
+{"t":"done","affected":2,"shown":2,"discarded":0}
+{"t":"done","affected":0,"shown":0,"discarded":0}
+{"t":"end","elapsed_ms":12,"tx":"idle"}
+```
+
+**Response (200)**（語句出錯；錯誤之後的語句不執行）：
+
+```
+{"t":"error","code":"pg_error","sqlstate":"42P01","message":"relation \"ordrs\" does not exist","detail":null,"hint":null,"position":15}
+{"t":"end","elapsed_ms":3,"tx":"idle"}
+```
+
+| 訊息 `t` | 欄位 |
+| --- | --- |
+| `columns` | `names`：欄位名稱，每個結果集一次 |
+| `row` | `v`：各欄的字串值或 `null`；`cut`：被裁切的欄位序號（從 0 起算） |
+| `done` | `affected`：伺服器回報的列數；`shown`：已傳出的列數；`discarded`：超過上限被捨棄的列數 |
+| `error` | `code`：`pg_error` 或 `connection_lost`；`sqlstate`、`message`、`detail`、`hint`、`position`（字元位置，從 1 起算） |
+| `end` | `elapsed_ms`：整段執行時間；`tx`：`idle`、`in_tx`、`failed`。固定是最後一行 |
+
+**狀態碼**：`200`／`401`／`404`／`409 tab_busy`／`422`
+
+#### 26 取消執行中的語句
+
+```
+POST /api/tabs/{tid}/cancel
+```
+
+**Request**：
+
+```json
+{}
+```
+
+**Response (200)**：`sent` 為 `false` 表示當下沒有執行中的語句。
+
+```json
+{ "sent": true }
+```
+
+**狀態碼**：`200`／`401`／`404`
+
+#### 27 提交或復原交易
+
+```
+POST /api/tabs/{tid}/tx
+```
+
+**Request**：`action` 為 `commit` 或 `rollback`。
+
+```json
+{ "action": "commit" }
+```
+
+**Response (200)**：
+
+```json
+{ "tx": "idle" }
+```
+
+**狀態碼**：`200`／`401`／`404`／`409 tab_busy`／`409 conflict`（交易狀態為 `idle`）／`422`／`502 pg_error`
+
+#### 28 切換自動提交
+
+```
+PUT /api/tabs/{tid}/autocommit
+```
+
+**Request**：
+
+```json
+{ "enabled": false }
+```
+
+**Response (200)**：
+
+```json
+{ "autocommit": false, "tx": "idle" }
+```
+
+交易狀態不是 `idle` 時不可切換。
+
+**狀態碼**：`200`／`401`／`404`／`409 tab_busy`／`409 conflict`（交易進行中）／`422`
+
+#### 29 存取規則唯讀檢視
+
+```
+GET /api/links/{lid}/hba
+```
+
+**Response (200)**：依檔案順序排列。`shadowed_by` 是遮蔽它的規則行號；`error` 是伺服器回報的該行錯誤。
+
+```json
+{
+  "items": [
+    {
+      "line": 95,
+      "type": "host",
+      "databases": ["all"],
+      "users": ["all"],
+      "address": "0.0.0.0/0",
+      "method": "scram-sha-256",
+      "options": [],
+      "error": null,
+      "shadowed_by": null
+    },
+    {
+      "line": 96,
+      "type": "host",
+      "databases": ["app"],
+      "users": ["alice"],
+      "address": "203.0.113.0/24",
+      "method": "md5",
+      "options": [],
+      "error": null,
+      "shadowed_by": 95
+    }
+  ]
+}
+```
+
+**Response (403)**：
+
+```json
+{
+  "code": "hba_permission_denied",
+  "message": "目前的帳號沒有讀取存取規則的權限",
+  "hint": "改用 superuser 連線，或請 superuser 授予此帳號讀取存取規則檢視的權限"
+}
+```
+
+**狀態碼**：`200`／`401`／`403 hba_permission_denied`／`404`／`502 pg_error`
+
+#### 30 精靈預覽
+
+```
+POST /api/links/{lid}/wizard/preview
+```
+
+**Request**：
+
+```json
+{
+  "username": "alice",
+  "password": "a-long-generated-password",
+  "database": "app",
+  "privilege": "readwrite",
+  "schemas": ["public"],
+  "source_cidr": "203.0.113.0/24",
+  "require_ssl": true,
+  "method": "scram-sha-256"
+}
+```
+
+**Response (200)**：
+
+```json
+{
+  "statements": [
+    "CREATE ROLE \"alice\" LOGIN PASSWORD '***';",
+    "GRANT CONNECT ON DATABASE \"app\" TO \"alice\";",
+    "GRANT USAGE ON SCHEMA \"public\" TO \"alice\";",
+    "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA \"public\" TO \"alice\";",
+    "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA \"public\" TO \"alice\";",
+    "ALTER DEFAULT PRIVILEGES IN SCHEMA \"public\" GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO \"alice\";",
+    "ALTER DEFAULT PRIVILEGES IN SCHEMA \"public\" GRANT USAGE, SELECT ON SEQUENCES TO \"alice\";"
+  ],
+  "hba_line": "hostssl  app  alice  203.0.113.0/24  scram-sha-256",
+  "hba_file": "/var/lib/postgresql/data/pg_hba.conf",
+  "reload_sql": "SELECT pg_reload_conf();",
+  "warnings": [
+    { "code": "listen_local_only", "message": "伺服器目前只監聽本機位址，需修改監聽位址並重啟才能從這個網段連入" }
+  ]
+}
+```
+
+`hba_file` 在帳號無權讀取該設定時為 `null`。
+
+**狀態碼**：`200`／`401`／`404`／`422`／`502 pg_error`
+
+#### 31 精靈執行語句
+
+```
+POST /api/links/{lid}/wizard/apply
+```
+
+**Request**：欄位同端點 30；伺服器重新產生語句，不接受用戶端傳入的語句。
+
+```json
+{
+  "username": "alice",
+  "password": "a-long-generated-password",
+  "database": "app",
+  "privilege": "readwrite",
+  "schemas": ["public"],
+  "source_cidr": "203.0.113.0/24",
+  "require_ssl": true,
+  "method": "scram-sha-256"
+}
+```
+
+**Response (200)**：
+
+```json
+{
+  "executed": 7,
+  "hba_line": "hostssl  app  alice  203.0.113.0/24  scram-sha-256",
+  "hba_file": "/var/lib/postgresql/data/pg_hba.conf",
+  "reload_sql": "SELECT pg_reload_conf();"
+}
+```
+
+**狀態碼**：`200`／`401`／`404`／`422`／`502 pg_error`（交易已復原）
+
+#### 32 查詢稽核紀錄
+
+```
+GET /api/audit?limit=50&before_id=1200&event=auth.login
+```
+
+**Request**：
+
+- `limit`：可選，預設 50、最多 200。
+- `before_id`：可選；只回傳 id 小於它的紀錄，用於往前翻頁。
+- `event`：可選；事件碼完全比對。
+
+**Response (200)**：由新到舊。`next_before_id` 為 `null` 表示沒有更舊的紀錄。
+
+```json
+{
+  "items": [
+    {
+      "id": 1199,
+      "occurred_at": "2026-12-09T08:20:00Z",
+      "event": "auth.login",
+      "outcome": "fail",
+      "client_ip": "192.168.1.20",
+      "connection_name": null,
+      "target": null
+    }
+  ],
+  "next_before_id": 1199
+}
+```
+
+**狀態碼**：`200`／`401`／`422`
+
+#### 33 讀取偏好設定
+
+```
+GET /api/preferences
+```
+
+**Response (200)**：
+
+```json
+{ "theme": "system", "row_limit": 1000 }
+```
+
+**狀態碼**：`200`／`401`
+
+#### 34 更新偏好設定
+
+```
+PUT /api/preferences
+```
+
+**Request**：
+
+```json
+{ "theme": "dark", "row_limit": 5000 }
+```
+
+**Response (200)**：
+
+```json
+{ "theme": "dark", "row_limit": 5000 }
+```
+
+**狀態碼**：`200`／`401`／`422`
+
+## 📌 驗證規則
+
+| **欄位** | **規則** | **驗收條件** |
+| --- | --- | --- |
+| `setup_code` | 必填；去掉空白與連字號、轉大寫後比對 | 2.3 |
+| `password`、`new_password`（管理員） | 必填；12 到 128 字元；不可全為同一字元 | 2.4 |
+| `name`（連線） | 必填；去頭尾空白後 1 到 64 字元；不重複 | 4.2 |
+| `host` | 必填；1 到 255 字元；不含空白與控制字元 | 4.3 |
+| `port` | 必填；1 到 65535 的整數 | 4.3 |
+| `database`、`username` | 必填；1 到 63 位元組；不含 NUL | 4.3 |
+| `password_mode` | 必填；`stored`、`prompt`、`passfile` 之一 | 4.3 |
+| `password`（連線） | `stored` 模式新增時必填；最多 1024 字元；`passfile` 模式必須為 `null` | 4.3 |
+| `passfile_path` | `passfile` 模式必填；絕對路徑；其他模式必須為 `null` | 4.3 |
+| `ssl_mode` | 必填；五個允許值之一 | 4.3 |
+| `ssl_root_cert`、`ssl_client_cert` | 可空；可解析的 PEM 憑證；最多 64 KiB | 4.3 |
+| `ssl_client_key` | 可空；可解析的 PEM 私鑰；與 `ssl_client_cert` 必須同時有或同時沒有 | 4.3 |
+| `connection_id` 與 `params`／`temporary` | 恰好提供其中一個 | 5.6 |
+| `sql` | 必填；去空白後不為空；長度受請求內容上限限制 | 7.8 |
+| `action`（交易） | 必填；`commit` 或 `rollback` | 7.10 |
+| `kind`（物件清單） | 必填；`table`、`view`、`function` 之一 | 6.1 |
+| `q`（搜尋） | 必填；1 到 100 字元 | 6.5 |
+| `limit` | 可選；1 到 200 的整數 | 6.5 |
+| `username`（精靈） | 必填；1 到 63 位元組；不含 NUL；不以 `pg_` 開頭 | 9.3 |
+| `password`（精靈） | 必填；12 到 128 字元 | 9.3 |
+| `privilege` | 必填；`readonly`、`readwrite`、`all` 之一 | 9.3 |
+| `schemas` | 必填；1 到 50 個；每個都必須存在於目標資料庫 | 9.3 |
+| `source_cidr` | 必填；合法的 IPv4 或 IPv6 CIDR，主機位元必須為 0 | 9.3 |
+| `method` | 必填；`scram-sha-256` 或 `md5` | 9.3 |
+| `theme` | 必填；`system`、`light`、`dark` 之一 | 11.1 |
+| `row_limit` | 必填；100 到 100000 的整數 | 11.1 |
+
+## 🎨 前端設計
+
+### 頁面
+
+| 路徑 | 畫面 | 進入條件 |
+| --- | --- | --- |
+| `/setup` | 輸入設定碼與管理員密碼 | 登入階段為 `setup_required` |
+| `/login` | 輸入管理員密碼 | 登入階段為 `login_required` |
+| `/` | 工作區 | 登入階段為 `authenticated` |
+| `/audit` | 稽核紀錄 | 同上 |
+
+啟動時先查登入階段再導向；任何 API 回 401 就導向 `/login`。
+
+### 工作區版面
+
+| 區塊 | 內容 |
+| --- | --- |
+| 左側欄 | 連線設定清單；已開啟的 link 展開成物件樹（資料庫、schema、資料表、檢視、索引、函式、角色） |
+| 主區分頁 | SQL 分頁、物件定義分頁、存取規則分頁、精靈分頁 |
+| SQL 分頁 | 上方編輯器、工具列（執行、取消、提交、復原、自動提交、列數上限）、下方結果區與訊息區 |
+| 狀態列 | 目前 link、資料庫、交易狀態、執行時間、TLS 降級警告 |
+| 指令面板 | 覆蓋層；輸入文字同時搜尋物件、連線設定、動作 |
+
+### 互動規則
+
+| 項目 | 規格 |
+| --- | --- |
+| 資料庫內容顯示 | 一律以文字節點輸出，不以 HTML 插入 |
+| 樣式 | 只用樣式表類別與逐屬性的樣式綁定，不寫行內樣式字串 |
+| 樹狀節點 | 展開時才向後端取子節點；結果快取到使用者按重新整理 |
+| 危險操作 | 刪除連線設定、精靈執行語句，執行前顯示將發生的事並要求確認 |
+| 錯誤顯示 | 顯示訊息、原因、可點擊的下一步；`pg_error` 另附 SQLSTATE 與原始訊息 |
+| 執行游標所在語句 | 無選取時取游標所在語句，有選取時取選取範圍；語句邊界由編輯器的語法樹判定 |
+| 結果表格 | 固定列高的虛擬捲動；NULL 以不同樣式顯示；被裁切的儲存格加標記 |
+| 匯出 | 由瀏覽器把已顯示的列組成 CSV 或 JSON 下載；有捨棄列時先提示結果不完整 |
+| 開啟與儲存 SQL 檔 | 用瀏覽器的檔案選擇與下載，不經過伺服器 |
+| 主題 | `system` 跟隨系統設定；切換後立即套用並寫回偏好設定 |
+
+### 快捷鍵
+
+| 按鍵（macOS 用 Cmd 取代 Ctrl） | 動作 |
+| --- | --- |
+| Ctrl+K | 開啟指令面板 |
+| Ctrl+Enter | 執行游標所在語句或選取範圍 |
+| Ctrl+Shift+Enter | 執行整個分頁 |
+| Esc（執行中） | 取消執行 |
+| Ctrl+Alt+T | 新增 SQL 分頁 |
+| Ctrl+Alt+W | 關閉目前分頁 |
+| Ctrl+Alt+左右方向鍵 | 切換分頁 |
+| Ctrl+O | 開啟 SQL 檔 |
+| Ctrl+S | 儲存 SQL 檔 |
+
+### 編輯器橋接
+
+- 打包檔與一份記錄版本及 sha256 的清單檔一起放進 repo，由首頁以同源腳本載入。
+- 打包檔對外只提供：建立、銷毀、取得全文、設定全文、取得選取或游標所在語句、設定主題、註冊執行回呼。
+- 建立時帶入首頁的樣式 nonce。
+
+## 🔧 背景工作
+
+無佇列。以下為程序內的定時工作。
+
+| **名稱** | **用途** | **Trigger** |
+| --- | --- | --- |
+| 登入狀態清理 | 作廢逾時的登入狀態並關閉其 link 與 tab | 每 60 秒 |
+| 連線池回收 | 關閉閒置超過 5 分鐘的連線池連線 | 每 60 秒 |
+| 稽核保留期清理 | 刪除早於保留期的稽核紀錄 | 啟動時與每 24 小時 |
+| 節流紀錄清理 | 移除已過期的失敗計數與鎖定 | 每 60 秒 |
+
+## 🔔 Command
+
+| **Command 名稱** | **說明** | **執行時機** |
+| --- | --- | --- |
+| `pgmote` | 啟動伺服器 | 日常執行 |
+| `pgmote --version` | 印出版本 | 手動 |
+| `pgmote reset-admin` | 刪除管理員資料與所有已存密文，連線設定的密碼模式改為 `prompt`；下次啟動重新走首次設定 | 忘記管理員密碼時，於主機上手動執行 |
+
+`reset-admin` 執行前在終端機列出影響並要求輸入 `yes` 確認，完成後寫一筆稽核。
+
+## 🔑 記憶體狀態
+
+Redis：無。以下狀態只存在程序記憶體，重啟後全部消失。
+
+| **名稱** | **內容** | **存活時間** |
+| --- | --- | --- |
+| 設定碼 | 首次設定用的一次性碼 | 到設定成功或程序結束 |
+| 登入狀態表 | 識別碼的 sha256、建立時間、最後活動時間、用戶端位址 | 閒置 30 分鐘或絕對 12 小時 |
+| DEK | 解開後的資料金鑰，清除時清零 | 到最後一個登入狀態結束 |
+| 節流表 | 各位址的連續失敗次數、鎖定到期時間、全域失敗時間窗 | 鎖定期滿且 1 小時內無新失敗 |
+| link 表 | 連線參數、密碼、各資料庫的連線池 | 到關閉或所屬登入狀態結束 |
+| tab 表 | 專屬連線、取消憑證、自動提交旗標、交易狀態、執行中旗標 | 到關閉或所屬 link 結束 |
+
+## 🧰 Config
+
+設定檔為資料目錄下的 `pgmote.toml`，不存在時全部用預設值。
+
+```toml
+# 監聽位址
+bind = "127.0.0.1:8432"
+# 額外允許的主機名稱
+allowed_hosts = []
+# 逾時（分鐘、小時）
+session_idle_minutes = 30
+session_absolute_hours = 12
+# 稽核保留天數，最小 30
+audit_retention_days = 180
+# 資源上限
+request_body_limit = "2MiB"
+cell_limit = "1MiB"
+max_query_tabs = 10
+
+[tls]
+# off、files、self_signed
+mode = "off"
+cert_file = ""
+key_file = ""
+```
+
+環境變數：
+
+```bash
+PGMOTE_DATA_DIR=/var/lib/pgmote   # 覆寫資料目錄
+PGMOTE_CONFIG=/etc/pgmote.toml    # 覆寫設定檔位置
+```
+
+啟動前檢查，任何一項不過就印出原因並以非零狀態結束：
+
+| 檢查 | 條件 |
+| --- | --- |
+| 對外監聽需 TLS | `bind` 的位址不是本機位址時，`tls.mode` 不可為 `off` |
+| 憑證檔 | `tls.mode = "files"` 時兩個檔案都必須存在且可解析 |
+| 未知的鍵 | 設定檔出現未定義的鍵 |
+| 數值範圍 | `audit_retention_days` ≥ 30；各上限為正數 |
+| 執行身分 | 以 root 執行時拒絕啟動 |
+
+`tls.mode = "self_signed"`：首次啟動時產生金鑰與憑證存進資料目錄（權限 `0600`），主體別名含 `localhost`、監聽位址、`allowed_hosts`；啟動時在終端機印出憑證的 sha256 指紋。
+
+## 📦 相依套件
+
+P0 新增的相依套件，原因記在決策紀錄 D24。
+
+| 套件 | 用途 | 使用的 crate |
+| --- | --- | --- |
+| `rusqlite`（內建 SQLite） | 本地儲存 | `server` |
+| `argon2` | 密碼雜湊與 KEK 衍生 | `server` |
+| `chacha20poly1305` | DEK 包裝與密文加解密 | `server` |
+| `rand` | 設定碼、識別碼、nonce、鹽 | `server` |
+| `zeroize` | 清除記憶體中的密碼與金鑰 | `server` |
+| `subtle` | 常數時間比對 | `server` |
+| `sha2` | 識別碼雜湊、行內腳本雜湊 | `server` |
+| `base64` | 識別碼與政策雜湊的編碼 | `server` |
+| `toml` | 讀設定檔 | `server` |
+| `rustls`、`tokio-rustls` | 對外監聽的 TLS | `server` |
+| `rcgen` | 產生自簽憑證 | `server` |
+| `tokio-postgres-rustls`、`webpki-roots` | 連到 PostgreSQL 的 TLS 與預設信任根 | `pg-core` |
+| `deadpool-postgres` | catalog 查詢的連線池 | `pg-core` |
+| `futures-util` | 處理查詢結果串流 | `pg-core`、`server` |
+| `web-sys`、`wasm-bindgen` | 串流讀取、檔案開啟與下載、編輯器橋接 | `frontend` |
+
+## 📋 驗收條件確認
+
+人工驗收：照輸入操作，對照預期輸出。API 類用 `curl` 或瀏覽器開發者工具確認狀態碼。
+
+### 1 骨架與啟動
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 1.1 | 預設設定啟動後 `GET /api/health` | 200；終端機顯示監聽 `127.0.0.1:8432` |
+| 1.2 | 瀏覽器開首頁 | 載入前端；開發者工具無內容安全政策違規訊息 |
+| 1.3 | `bind = "0.0.0.0:8432"`、`tls.mode = "off"` 啟動 | 拒絕啟動並印出原因 |
+| 1.4 | `tls.mode = "self_signed"` 對外監聽啟動 | 啟動成功；印出憑證指紋；HTTPS 可連 |
+| 1.5 | 以 root 啟動 | 拒絕啟動 |
+| 1.6 | 檢查資料目錄與本地儲存檔權限 | `0700` 與 `0600` |
+| 1.7 | 發行建置後跑體積檢查 | 執行檔 ≤ 30 MB |
+
+### 2 登入
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 2.1 | 全新資料目錄啟動，查登入階段 | `setup_required`；終端機印出設定碼 |
+| 2.2 | 正確設定碼加 12 字元密碼 | 201；cookie 帶 `HttpOnly` 與 `SameSite=Strict`；階段變 `authenticated` |
+| 2.3 | 錯誤設定碼 | 401 `invalid_setup_code` |
+| 2.4 | 正確設定碼加 11 字元密碼 | 422；管理員未建立 |
+| 2.5 | 正確密碼登入 | 200；階段為 `authenticated` |
+| 2.6 | 錯誤密碼連續 4 次 | 每次 401；回應時間逐次變長（約 0.5、1、2、4 秒） |
+| 2.7 | 錯誤密碼第 5 次之後再試 | 429 `locked`，帶 `retry_after_secs` |
+| 2.8 | 鎖定中輸入正確密碼 | 429；不登入 |
+| 2.9 | 登出後用舊 cookie 呼叫 API | 401 |
+| 2.10 | 變更密碼後用舊 cookie 呼叫；再用新密碼登入並開啟原有 `stored` 連線 | 舊 cookie 得 401；新密碼登入成功；連線仍可開啟 |
+| 2.11 | 閒置逾時設為 1 分鐘，登入後等 2 分鐘 | API 回 401；該登入狀態的 link 已關閉 |
+| 2.12 | 重啟程序後查登入階段 | `login_required`；登入前開啟 `stored` 連線不可行 |
+| 2.13 | `pgmote reset-admin` 並確認 | 階段回到 `setup_required`；連線設定仍在，密碼模式變 `prompt` |
+
+### 3 瀏覽器端防護
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 3.1 | `Host: evil.example` 的請求 | 403 `host_not_allowed` |
+| 3.2 | 已登入，`Origin: http://evil.example` 的 POST | 403 `origin_rejected` |
+| 3.3 | 已登入，不帶 `Origin` 與 `Sec-Fetch-Site` 的 POST | 403 `origin_rejected` |
+| 3.4 | 已登入，`Content-Type: text/plain` 的 POST | 415 |
+| 3.5 | 超過 2 MiB 的請求內容 | 413 |
+| 3.6 | 檢查任一回應的標頭 | 含〈請求處理管線〉列出的安全標頭 |
+| 3.7 | 資料表某格存 `<script>alert(1)</script>`，查詢後檢視結果 | 以文字顯示，腳本不執行 |
+| 3.8 | 用另一個網頁的框架嵌入 pgMote | 瀏覽器拒絕顯示 |
+| 3.9 | 未登入呼叫 `GET /api/connections` | 401 |
+
+### 4 連線管理
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 4.1 | 新增 `stored` 連線後列出 | 201；清單含該筆；回應不含密碼 |
+| 4.2 | 用相同名稱再新增 | 409 `conflict` |
+| 4.3 | 埠號 0、埠號 65536、`passfile` 模式缺路徑、只給用戶端憑證不給私鑰 | 各回 422 並指出欄位 |
+| 4.4 | 修改埠號且 `password` 傳 `null` | 200；原密碼仍可用來開啟 |
+| 4.5 | 刪除一個已開啟 link 的連線設定 | 200；該 link 與 tab 已關閉 |
+| 4.6 | 開啟 `stored` 連線 | 201；回傳伺服器版本；列出 link 時看得到 |
+| 4.7 | 開啟 `prompt` 連線但不帶密碼 | 422 |
+| 4.8 | 開啟臨時連線後查連線設定清單 | link 建立；清單沒有新增項目 |
+| 4.9 | 關閉 link 後用它的識別碼呼叫 | 404 |
+| 4.10 | 用工具直接打開本地儲存檔看 `connections` | 找不到明文密碼 |
+| 4.11 | 對遠端主機用 `ssl_mode = "prefer"` 開啟 | `ssl_downgraded` 為 `true`；狀態列顯示警告 |
+| 4.12 | 開第 11 個 link | 429 `limit_reached` |
+
+### 5 連線診斷
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 5.1 | 不存在的主機名稱 | 階段 `dns` |
+| 5.2 | 主機存在但埠號沒有服務 | 階段 `tcp`、原因 `tcp_refused` |
+| 5.3 | 錯誤密碼 | 階段 `auth`、原因 `password_wrong` |
+| 5.4 | 來源未列在存取規則 | 階段 `hba`、原因 `hba_no_entry`；`suggested_rule` 含正確的資料庫、使用者、位址 |
+| 5.5 | 不存在的資料庫 | 階段 `database`、原因 `database_missing` |
+| 5.6 | 同時給 `connection_id` 與 `params` | 422 |
+
+### 6 物件瀏覽器
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 6.1 | 逐層展開樹 | 七種物件都列得出來，與 `psql` 的 `\l` `\dn` `\dt` `\dv` `\di` `\df` `\du` 一致 |
+| 6.2 | 取資料表、檢視、函式、索引的定義，在空資料庫執行 | 語句執行成功，建出結構相同的物件 |
+| 6.3 | 取被檢視引用的資料表的相依關係 | `dependents` 含該檢視 |
+| 6.4 | 搜尋 `ord` | 列出名稱含 `ord` 的物件，完全相符排最前 |
+| 6.5 | 搜尋字串為 `'; DROP TABLE x; --`、空字串、101 字元 | 第一個回 200 且無副作用；後兩個回 422 |
+| 6.6 | 名稱含雙引號與大寫的資料表，取定義 | 識別字正確加引號，語句可執行 |
+
+### 7 SQL 工作區
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 7.1 | 開兩個 tab，各自建同名暫存表 | 互不影響 |
+| 7.2 | 交易中關閉 tab 再開新 tab 查詢 | 未提交的變更不存在 |
+| 7.3 | 執行回傳 10 列的查詢 | 顯示 10 列、欄位名稱、執行時間 |
+| 7.4 | 列數上限 1000，執行回傳 1001 列的查詢 | 顯示 1000 列；`discarded` 為 1；畫面提示結果不完整 |
+| 7.5 | 一次送兩個語句 | 兩個結果各自顯示 |
+| 7.6 | 查詢不存在的資料表 | 顯示 SQLSTATE `42P01`、訊息、錯誤位置 |
+| 7.7 | 同一 tab 執行中再送執行 | 409 `tab_busy` |
+| 7.8 | 送空白 SQL | 422 |
+| 7.9 | 執行 `SELECT pg_sleep(60)` 後取消 | 數秒內結束，顯示 SQLSTATE `57014` |
+| 7.10 | 關閉自動提交，執行 UPDATE，再復原 | 交易狀態依序為 `in_tx`、`idle`；資料未變 |
+| 7.11 | 交易進行中切換自動提交 | 409 `conflict` |
+| 7.12 | 游標放在三個語句的第二個，按 Ctrl+Enter | 只執行第二個語句 |
+| 7.13 | 匯出結果為 CSV 與 JSON | 檔案內容與畫面一致；含逗號、引號、換行的值正確跳脫 |
+| 7.14 | 開啟本機 SQL 檔、修改、儲存 | 內容載入編輯器；下載的檔案含修改 |
+| 7.15 | 含單格 2 MiB 文字的查詢 | 該格被裁切並有標記 |
+| 7.16 | 開第 11 個 tab | 429 `limit_reached` |
+
+### 8 存取規則檢視
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 8.1 | 以 superuser 開啟檢視 | 規則依檔案順序列出 |
+| 8.2 | 規則檔中後一條被前一條涵蓋 | 後一條標示被遮蔽，並指出遮蔽它的行號 |
+| 8.3 | 以一般帳號開啟檢視 | 403 `hba_permission_denied`，附提示 |
+
+### 9 使用者與網段精靈
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 9.1 | 預覽 `readwrite`、網段 `203.0.113.0/24` | 語句與規則行正確；密碼顯示為 `'***'` |
+| 9.2 | 伺服器只監聽本機時預覽外部網段 | `warnings` 含 `listen_local_only` |
+| 9.3 | 使用者名稱 `pg_x`、網段 `203.0.113.5/24`、認證方式 `trust`、不存在的 schema | 各回 422 並指出欄位 |
+| 9.4 | 執行後用新帳號從本機連線並讀寫資料表 | 讀寫成功；伺服器上儲存的是 SCRAM 驗證碼 |
+| 9.5 | 使用者名稱含雙引號執行 | 建出名稱完全相同的角色，無其他副作用 |
+
+### 10 稽核
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 10.1 | 做完登入失敗、登入成功、新增連線、執行 `DROP TABLE` 後查稽核 | 四筆都在，由新到舊；`DROP TABLE` 那筆只有關鍵字與資料庫名稱 |
+| 10.2 | 用工具直接對本地儲存檔更新或刪除當天的稽核紀錄 | 被觸發器拒絕 |
+| 10.3 | 在稽核紀錄與程序日誌中搜尋測試用的密碼字串 | 找不到 |
+
+### 11 介面基礎
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 11.1 | 切換深色主題後重新整理；`row_limit` 設 99 | 主題維持；99 回 422 |
+| 11.2 | 按 Ctrl+K 輸入資料表名稱後按 Enter | 開啟該資料表的定義分頁 |
+| 11.3 | 只用鍵盤完成：開分頁、輸入查詢、執行、切換分頁 | 全程不需滑鼠 |
+
+### 12 Phase 0 原型
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 12.1 | 套用合法的新規則 | 套用成功；新規則生效；備份檔存在 |
+| 12.2 | 套用伺服器會回報錯誤的規則內容 | 失敗為「檔案被拒」；規則檔內容與套用前相同 |
+| 12.3 | 套用會擋掉自己的規則 | 失敗為「驗證失敗」；規則檔已還原且舊規則已重新載入；原帳號仍連得上 |
+| 12.4 | 60 欄、100 萬列的假資料在表格原型中快速捲動 | 捲動不卡頓；可捲到最後一列 |
+| 12.5 | 在 GitHub 上推一次提交 | CI 的編譯、格式、lint、體積、漏洞與授權檢查都通過 |
+
+## ⚡ 效能與風險評估
+
+### 效能指標
+
+| **項目** | **預期指標** | **備註** |
+| --- | --- | --- |
+| 發行檔大小 | ≤ 30 MB | CI 檢查 |
+| 閒置記憶體 | ≤ 30 MB | 無進行中的查詢與雜湊運算時 |
+| 啟動時間 | ≤ 500 毫秒 | 到開始監聽為止 |
+| 登入回應時間 | ≤ 1 秒 | 含兩次 argon2 運算，不含節流延遲 |
+| 樹狀節點展開 | ≤ 300 毫秒 | 本機資料庫、1000 個物件以內 |
+| 查詢第一列顯示 | 伺服器回第一列後 ≤ 100 毫秒 | 串流，不等全部結果 |
+| 結果表格捲動 | 每幀 ≤ 16 毫秒 | 1000 列、60 欄 |
+
+**最佳化策略**：
+
+- 查詢結果邊收邊送，伺服器不累積整個結果集。
+- 樹狀節點逐層載入，前端快取。
+- 表格只渲染可見範圍的列與欄。
+- argon2 運算同時只跑一個，避免記憶體尖峰疊加。
+
+### 風險評估
+
+| **風險** | **等級** | **緩解措施** |
+| --- | --- | --- |
+| 內容安全政策與 Trunk 產生的首頁、CodeMirror 的樣式注入不相容（未實測） | 🔴 高 | Phase 0 骨架完成時以驗收 1.2 確認；不相容時調整建置設定，不放寬腳本來源 |
+| 交易狀態探測語句的判定在特定情況失準（未實測） | 🔴 高 | P0 以驗收 7.10 與 7.11 確認；失準時改為由驅動層讀取協定回報的狀態 |
+| 存取規則錯誤訊息隨伺服器語系改變，無法解析 | 🟡 中 | 解析失敗時退回通用排查步驟，不猜測規則 |
+| 超過列數上限的查詢仍在伺服器跑完 | 🟡 中 | 畫面持續顯示捨棄計數與取消按鈕 |
+| 稽核的語句分類看不到函式與匿名區塊內部的語句 | 🟡 中 | 列為已知限制，寫進資安設計 |
+| 管理員忘記密碼 | 🟡 中 | `reset-admin` 指令；已存密碼需重新輸入 |
+| 同網段攻擊者持續觸發登入鎖定 | 🟡 中 | 全域鎖定不影響本機位址，管理員可從主機本機登入 |
+| 密碼檔路徑由管理員輸入，可指向任意檔案 | 🟢 低 | 只在連線時讀取並依格式比對，內容不回傳、不寫日誌 |
+
+## ❓ 待決事項
+
+| # | 事項 | 定案時機 |
+| --- | --- | --- |
+| 1 | 百萬列結果的元素高度上限因應做法 | Phase 0 資料表渲染原型（驗收 12.4） |
+| 2 | 七種物件的 catalog 查詢內容與各大版本差異 | Phase 0 功能盤點 |
+| 3 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | Phase 0 痛點盤點 |
+
+## 📝 異動紀錄
+
+### 2026-12-09 · Claude（3 則）
+
+- 初版，範圍為 Phase 0 與 P0；P1 之後各階段開工前另補。
+  📍 [基本資訊](#-基本資訊)
+- 規則檔寫入由「寫暫存檔再改名」改為原地覆寫；改名會讓容器掛載的檔案短暫消失，不可改回。
+  📍 [存取規則安全套用](#存取規則安全套用)
+- 驗收由自動測試改為人工逐列操作；專案規則已定為不寫自動測試。
+  📍 [驗收條件確認](#-驗收條件確認)
