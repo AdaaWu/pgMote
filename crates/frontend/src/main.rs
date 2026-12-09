@@ -1,29 +1,43 @@
+// 錯誤型別與後端共用，前端不在熱路徑上，不另外裝箱
+#![allow(clippy::result_large_err)]
+
+mod api;
+mod ctx;
 mod grid;
+mod pages;
 mod proto;
+mod ui;
 
-use gloo_net::http::Request;
-use leptos::prelude::*;
-use pgmote_shared::HealthResponse;
+use leptos::{prelude::*, task::spawn_local};
+use pgmote_shared::{AuthStage, AuthState};
 
-async fn fetch_health() -> Result<HealthResponse, String> {
-    let response = Request::get("/api/health").send().await.map_err(|e| e.to_string())?;
-    response.json().await.map_err(|e| e.to_string())
-}
+use crate::pages::{
+    auth::{Login, Setup},
+    shell::Shell,
+};
 
 #[component]
 fn App() -> impl IntoView {
-    let health = LocalResource::new(fetch_health);
+    let ctx = ctx::init();
+    let boot_error = RwSignal::new(None::<String>);
 
-    view! {
-        <main>
-            <h1>"pgMote"</h1>
-            <Suspense fallback=|| view! { <p>"連線中…"</p> }>
-                {move || health.get().map(|result| match result {
-                    Ok(h) => view! { <p>{format!("伺服器狀態：{}，版本 {}", h.status, h.version)}</p> }.into_any(),
-                    Err(e) => view! { <p>{format!("無法連到伺服器：{e}")}</p> }.into_any(),
-                })}
-            </Suspense>
-        </main>
+    spawn_local(async move {
+        match api::get::<AuthState>("/api/auth/state").await {
+            Ok(state) => ctx.stage.set(Some(state.state)),
+            Err(e) => boot_error.set(Some(e.message)),
+        }
+    });
+
+    move || match ctx.stage.get() {
+        None => view! {
+            <main class="auth-page">
+                <p class="muted">{move || boot_error.get().unwrap_or_else(|| "連線中…".into())}</p>
+            </main>
+        }
+        .into_any(),
+        Some(AuthStage::SetupRequired) => view! { <Setup /> }.into_any(),
+        Some(AuthStage::LoginRequired) => view! { <Login /> }.into_any(),
+        Some(AuthStage::Authenticated) => view! { <Shell /> }.into_any(),
     }
 }
 

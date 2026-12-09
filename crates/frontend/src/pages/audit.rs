@@ -1,0 +1,116 @@
+//! 稽核紀錄頁
+
+use leptos::{prelude::*, task::spawn_local};
+use pgmote_shared::{ApiError, AuditEntry, AuditPage};
+
+use crate::{
+    api,
+    ui::{ErrorBox, local_time},
+};
+
+const EVENTS: &[(&str, &str)] = &[
+    ("", "全部事件"),
+    ("auth.setup", "設定管理員"),
+    ("auth.login", "登入"),
+    ("auth.logout", "登出"),
+    ("auth.locked", "位址被鎖定"),
+    ("auth.password_changed", "變更密碼"),
+    ("auth.reset", "重設管理員"),
+    ("connection.created", "新增連線設定"),
+    ("connection.updated", "修改連線設定"),
+    ("connection.deleted", "刪除連線設定"),
+    ("link.opened", "開啟連線"),
+    ("sql.statement", "結構變更或刪除語句"),
+    ("wizard.applied", "精靈執行語句"),
+];
+
+fn event_label(code: &str) -> &str {
+    EVENTS.iter().find(|(key, _)| *key == code).map(|(_, label)| *label).unwrap_or(code)
+}
+
+#[component]
+pub fn AuditView() -> impl IntoView {
+    let entries = RwSignal::new(Vec::<AuditEntry>::new());
+    let next = RwSignal::new(None::<i64>);
+    let event = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<ApiError>);
+    let busy = RwSignal::new(false);
+
+    let load = move |before: Option<i64>| {
+        busy.set(true);
+        let mut url = format!("/api/audit?limit=100&event={}", api::enc(&event.get_untracked()));
+        if let Some(id) = before {
+            url.push_str(&format!("&before_id={id}"));
+        }
+        spawn_local(async move {
+            match api::get::<AuditPage>(&url).await {
+                Ok(page) => {
+                    if before.is_none() {
+                        entries.set(page.items);
+                    } else {
+                        entries.update(|list| list.extend(page.items));
+                    }
+                    next.set(page.next_before_id);
+                    error.set(None);
+                }
+                Err(e) => error.set(Some(e)),
+            }
+            busy.set(false);
+        });
+    };
+    Effect::new(move |_| {
+        event.track();
+        load(None);
+    });
+
+    view! {
+        <section class="page">
+            <header class="page-head">
+                <h1>"稽核紀錄"</h1>
+                <select aria-label="事件篩選" bind:value=event>
+                    {EVENTS.iter().map(|(key, label)| view! { <option value=*key>{*label}</option> }).collect_view()}
+                </select>
+            </header>
+            <p class="muted">"紀錄只可新增，不含密碼、SQL 全文與查詢結果。"</p>
+            <ErrorBox error=error />
+            <div class="table-wrap">
+                <table class="data">
+                    <thead>
+                        <tr>
+                            <th>"時間"</th>
+                            <th>"事件"</th>
+                            <th>"結果"</th>
+                            <th>"來源位址"</th>
+                            <th>"連線"</th>
+                            <th>"對象"</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <For each=move || entries.get() key=|entry| entry.id let:entry>
+                            <tr>
+                                <td class="mono">{local_time(&entry.occurred_at)}</td>
+                                <td>{event_label(&entry.event).to_owned()}</td>
+                                <td>
+                                    <span class=if entry.outcome == "ok" { "tag ok" } else { "tag fail" }>
+                                        {if entry.outcome == "ok" { "成功" } else { "失敗" }}
+                                    </span>
+                                </td>
+                                <td class="mono">{entry.client_ip.clone()}</td>
+                                <td>{entry.connection_name.clone().unwrap_or_default()}</td>
+                                <td class="mono">{entry.target.clone().unwrap_or_default()}</td>
+                            </tr>
+                        </For>
+                    </tbody>
+                </table>
+                <Show when=move || entries.with(Vec::is_empty) && !busy.get()>
+                    <p class="empty">"沒有符合的紀錄。"</p>
+                </Show>
+            </div>
+            <Show when=move || next.get().is_some()>
+                <button class="btn" disabled=move || busy.get() on:click=move |_| load(next.get_untracked())>
+                    "載入更舊的紀錄"
+                </button>
+            </Show>
+        </section>
+    }
+}

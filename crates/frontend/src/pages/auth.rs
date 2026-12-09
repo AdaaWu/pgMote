@@ -1,0 +1,197 @@
+//! 首次設定與登入頁
+
+use leptos::{ev, prelude::*, task::spawn_local};
+use pgmote_shared::{ApiError, AuthStage, AuthState, LoginRequest, PasswordChangeRequest, SetupRequest};
+
+use crate::{
+    api,
+    ctx::{ctx, navigate},
+    ui::{ErrorBox, Modal},
+};
+
+fn mismatch() -> ApiError {
+    ApiError { code: "mismatch".into(), message: "兩次輸入的密碼不一樣".into(), ..ApiError::default() }
+}
+
+#[component]
+fn AuthCard(#[prop(into)] title: String, #[prop(into)] lead: String, children: Children) -> impl IntoView {
+    view! {
+        <main class="auth-page">
+            <section class="auth-card">
+                <p class="brand">"pg" <span>"Mote"</span></p>
+                <h1>{title}</h1>
+                <p class="muted">{lead}</p>
+                {children()}
+            </section>
+        </main>
+    }
+}
+
+#[component]
+pub fn Setup() -> impl IntoView {
+    let code = RwSignal::new(String::new());
+    let password = RwSignal::new(String::new());
+    let confirm = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<ApiError>);
+    let busy = RwSignal::new(false);
+
+    let submit = move |ev: ev::SubmitEvent| {
+        ev.prevent_default();
+        if password.get_untracked() != confirm.get_untracked() {
+            error.set(Some(mismatch()));
+            return;
+        }
+        busy.set(true);
+        let request = SetupRequest { setup_code: code.get_untracked(), password: password.get_untracked() };
+        spawn_local(async move {
+            match api::post::<_, AuthState>("/api/auth/setup", &request).await {
+                Ok(state) => {
+                    password.set(String::new());
+                    confirm.set(String::new());
+                    navigate("/");
+                    ctx().stage.set(Some(state.state));
+                }
+                Err(e) => error.set(Some(e)),
+            }
+            busy.set(false);
+        });
+    };
+
+    view! {
+        <AuthCard title="首次設定" lead="設定碼印在啟動 pgMote 的終端機上，只能用一次。">
+            <form on:submit=submit>
+                <label>
+                    "設定碼"
+                    <input
+                        class="mono"
+                        type="text"
+                        autocomplete="off"
+                        spellcheck="false"
+                        placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+                        required
+                        bind:value=code
+                    />
+                </label>
+                <label>
+                    "管理員密碼"
+                    <input type="password" autocomplete="new-password" minlength="12" maxlength="128" required bind:value=password />
+                    <small>"至少 12 個字元。連線密碼會用它衍生的金鑰加密，忘記就要重設。"</small>
+                </label>
+                <label>
+                    "再輸入一次"
+                    <input type="password" autocomplete="new-password" required bind:value=confirm />
+                </label>
+                <ErrorBox error=error />
+                <button class="btn primary" type="submit" disabled=move || busy.get()>
+                    {move || if busy.get() { "設定中…" } else { "建立管理員" }}
+                </button>
+            </form>
+        </AuthCard>
+    }
+}
+
+#[component]
+pub fn Login() -> impl IntoView {
+    let password = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<ApiError>);
+    let busy = RwSignal::new(false);
+
+    let submit = move |ev: ev::SubmitEvent| {
+        ev.prevent_default();
+        busy.set(true);
+        let request = LoginRequest { password: password.get_untracked() };
+        spawn_local(async move {
+            match api::post::<_, AuthState>("/api/auth/login", &request).await {
+                Ok(state) => {
+                    password.set(String::new());
+                    ctx().stage.set(Some(state.state));
+                }
+                Err(e) => error.set(Some(e)),
+            }
+            busy.set(false);
+        });
+    };
+
+    view! {
+        <AuthCard title="登入" lead="輸入管理員密碼，解開已儲存的連線。">
+            <form on:submit=submit>
+                <label>
+                    "管理員密碼"
+                    <input type="password" autocomplete="current-password" autofocus required bind:value=password />
+                </label>
+                <ErrorBox error=error />
+                <button class="btn primary" type="submit" disabled=move || busy.get()>
+                    {move || if busy.get() { "驗證中…" } else { "登入" }}
+                </button>
+                <p class="muted small">"忘記密碼：在主機上執行 pgmote reset-admin。"</p>
+            </form>
+        </AuthCard>
+    }
+}
+
+/// 變更管理員密碼的對話框
+#[component]
+pub fn PasswordDialog(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
+    let current = RwSignal::new(String::new());
+    let new = RwSignal::new(String::new());
+    let confirm = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<ApiError>);
+    let busy = RwSignal::new(false);
+
+    let submit = move |ev: ev::SubmitEvent| {
+        ev.prevent_default();
+        if new.get_untracked() != confirm.get_untracked() {
+            error.set(Some(mismatch()));
+            return;
+        }
+        busy.set(true);
+        let request =
+            PasswordChangeRequest { current_password: current.get_untracked(), new_password: new.get_untracked() };
+        spawn_local(async move {
+            match api::post::<_, AuthState>("/api/auth/password", &request).await {
+                Ok(state) => ctx().stage.set(Some(state.state)),
+                Err(e) => {
+                    error.set(Some(e));
+                    busy.set(false);
+                }
+            }
+        });
+    };
+
+    view! {
+        <Modal title="變更管理員密碼" on_close=on_close>
+            <form on:submit=submit>
+                <p class="notice warn">"變更後所有瀏覽器都會被登出，已開啟的資料庫連線會關閉。"</p>
+                <label>
+                    "目前的密碼"
+                    <input type="password" autocomplete="current-password" required bind:value=current />
+                </label>
+                <label>
+                    "新密碼"
+                    <input type="password" autocomplete="new-password" minlength="12" maxlength="128" required bind:value=new />
+                </label>
+                <label>
+                    "再輸入一次新密碼"
+                    <input type="password" autocomplete="new-password" required bind:value=confirm />
+                </label>
+                <ErrorBox error=error />
+                <div class="actions">
+                    <button class="btn" type="button" on:click=move |_| on_close.run(())>
+                        "取消"
+                    </button>
+                    <button class="btn primary" type="submit" disabled=move || busy.get()>
+                        "變更密碼"
+                    </button>
+                </div>
+            </form>
+        </Modal>
+    }
+}
+
+/// 登出並回到登入頁
+pub fn logout() {
+    spawn_local(async move {
+        let _ = api::post::<_, AuthState>("/api/auth/logout", &pgmote_shared::Empty {}).await;
+        ctx().stage.set(Some(AuthStage::LoginRequired));
+    });
+}
