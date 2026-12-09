@@ -48,7 +48,7 @@ async fn 對真實伺服器套用規則檔() {
     assert_eq!(loaded_rule_count(&config).await, before + 1);
 
     // 情境二：伺服器不接受的內容，還原且規則數不變
-    let rejected = format!("{added}host all all 10.8.0.0/16 ldap\n");
+    let rejected = format!("{added}host all all 10.8.0.0/16 scram-sha-256 nosuchoption=1\n");
     let error = apply(&hba, &rejected, &mut server).await.unwrap_err();
     assert!(matches!(error, ApplyError::FileRejected { .. }), "{error:?}");
     assert_eq!(fs::read_to_string(&hba).unwrap(), added);

@@ -44,6 +44,21 @@ async fn epoch(client: &Client, expression: &str) -> Result<f64, String> {
 }
 
 impl HbaServer for PgHbaServer {
+    /// 掛載的目錄可能延遲同步，也用來確認寫入的檔案就是伺服器讀的那一個
+    async fn wait_for_content(&mut self, expected: &[u8]) -> Result<(), String> {
+        let sql = "SELECT pg_read_binary_file(current_setting('hba_file'))";
+
+        for _ in 0..VERIFY_ATTEMPTS {
+            let row = self.client.query_one(sql, &[]).await.map_err(describe)?;
+            if row.get::<_, Vec<u8>>(0) == expected {
+                return Ok(());
+            }
+            tokio::time::sleep(VERIFY_INTERVAL).await;
+        }
+
+        Err("伺服器讀到的規則檔內容與寫入的不同".into())
+    }
+
     async fn file_errors(&mut self) -> Result<Vec<String>, String> {
         let sql = "SELECT line_number, error FROM pg_hba_file_rules WHERE error IS NOT NULL ORDER BY line_number";
         let rows = self.client.query(sql, &[]).await.map_err(describe)?;

@@ -12,6 +12,10 @@ use crate::hba::{self, ParseError};
 /// 套用流程需要的伺服器端操作
 #[allow(async_fn_in_trait)]
 pub trait HbaServer {
+    /// 等伺服器讀到的規則檔內容與預期相同
+    async fn wait_for_content(&mut self, _expected: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
     /// 讓伺服器檢查磁碟上的規則檔，回傳錯誤訊息
     async fn file_errors(&mut self) -> Result<Vec<String>, String>;
     /// 重新載入設定
@@ -58,8 +62,8 @@ pub async fn apply(path: &Path, new_content: &str, server: &mut impl HbaServer) 
         replace_file(path, &original)
             .map_err(|e| ApplyError::RestoreFailed { backup: backup.clone(), message: e.to_string() })
     };
-    let errors = match server.file_errors().await {
-        Ok(errors) => errors,
+    let errors = match server.wait_for_content(new_content.as_bytes()).await {
+        Ok(()) => server.file_errors().await.unwrap_or_else(|message| vec![message]),
         Err(message) => vec![message],
     };
     if !errors.is_empty() {
@@ -72,7 +76,8 @@ pub async fn apply(path: &Path, new_content: &str, server: &mut impl HbaServer) 
     }
     if let Err(message) = server.verify().await {
         restore()?;
-        let rules_reloaded = server.reload().await.is_ok();
+        let restored_seen = server.wait_for_content(&original).await.is_ok();
+        let rules_reloaded = restored_seen && server.reload().await.is_ok();
         return Err(ApplyError::VerifyFailed { message, rules_reloaded });
     }
 
