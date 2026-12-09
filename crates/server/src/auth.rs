@@ -143,6 +143,11 @@ impl Auth {
         self.setup_code.as_deref()
     }
 
+    /// 解開後的資料金鑰
+    pub fn dek(&self) -> Option<Key> {
+        self.dek.clone()
+    }
+
     /// 由 cookie 值找出未逾時的登入狀態，並更新最後活動時間
     pub fn touch(&mut self, token: &str, config: &Config) -> Option<SessionId> {
         let raw = crypto::b64url_decode(token)?;

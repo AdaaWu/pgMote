@@ -12,7 +12,7 @@ path = "src/main.rs"
 [dependencies]
 pgmote-shared = { path = "../shared" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util", "fs"] }
 rust-embed = "8"
 mime_guess = "2"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
@@ -30,6 +30,8 @@ serde_json.workspace = true
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 rcgen = "0.14.12"
+pgmote-core = { version = "0.0.1", path = "../pg-core" }
+pgmote-ops = { version = "0.0.1", path = "../pg-ops" }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

@@ -10,6 +10,7 @@ use tokio::sync::Semaphore;
 use crate::{
     auth::{Auth, SessionId},
     config::Config,
+    links::{Link, Links},
     storage::Store,
 };
 
@@ -21,6 +22,7 @@ pub struct Inner {
     pub argon: Semaphore,
     /// 首頁行內腳本的雜湊，已組成內容安全政策的來源清單
     pub script_hashes: String,
+    pub links: Links,
 }
 
 #[derive(Clone)]
@@ -36,7 +38,14 @@ impl Deref for AppState {
 
 impl AppState {
     pub fn new(config: Config, store: Store, auth: Auth, script_hashes: String) -> Self {
-        Self(Arc::new(Inner { config, store, auth: Mutex::new(auth), argon: Semaphore::new(1), script_hashes }))
+        Self(Arc::new(Inner {
+            config,
+            store,
+            auth: Mutex::new(auth),
+            argon: Semaphore::new(1),
+            script_hashes,
+            links: Links::default(),
+        }))
     }
 
     pub fn auth(&self) -> MutexGuard<'_, Auth> {
@@ -45,6 +54,17 @@ impl AppState {
 
     /// 登入狀態結束後的收尾
     pub fn sessions_ended(&self, ended: &[SessionId]) {
-        let _ = ended;
+        if !ended.is_empty() {
+            self.close_links(|link| ended.contains(&link.owner));
+        }
+    }
+
+    /// 關閉符合條件的 link 與它的連線
+    pub fn close_links(&self, matches: impl Fn(&Link) -> bool) {
+        let _closed = self.links.remove_where(matches);
+    }
+
+    pub fn close_links_of_connection(&self, connection_id: i64) {
+        self.close_links(|link| link.info.connection_id == Some(connection_id));
     }
 }

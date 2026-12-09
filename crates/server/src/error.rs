@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use pgmote_shared::{ApiError, FieldError};
+use pgmote_shared::{ApiError, Diagnosis, FieldError};
 use serde::de::DeserializeOwned;
 
 #[derive(Debug)]
@@ -41,6 +41,14 @@ impl ApiErr {
         error
     }
 
+    pub fn limit_reached(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::TOO_MANY_REQUESTS, "limit_reached", message)
+    }
+
+    pub fn vault_locked() -> Self {
+        Self::new(StatusCode::LOCKED, "vault_locked", "金鑰尚未解鎖，請重新登入")
+    }
+
     pub fn validation(fields: Vec<FieldError>) -> Self {
         let mut error = Self::new(StatusCode::UNPROCESSABLE_ENTITY, "validation_failed", "欄位內容不正確");
         error.body.fields = fields;
@@ -49,6 +57,29 @@ impl ApiErr {
 
     pub fn field(field: &str, message: impl Into<String>) -> Self {
         Self::validation(vec![FieldError { field: field.into(), message: message.into() }])
+    }
+
+    pub fn pg_connect_failed(diagnosis: Diagnosis) -> Self {
+        let mut error = Self::new(StatusCode::BAD_GATEWAY, "pg_connect_failed", "連不上資料庫");
+        error.body.diagnosis = Some(diagnosis);
+        error
+    }
+
+    #[allow(dead_code)]
+    pub fn pg_error(sqlstate: Option<String>, server_message: String) -> Self {
+        let mut error = Self::new(StatusCode::BAD_GATEWAY, "pg_error", "資料庫回報錯誤");
+        error.body.sqlstate = sqlstate;
+        error.body.server_message = Some(server_message);
+        error
+    }
+
+    /// 資料庫驅動回報的錯誤
+    #[allow(dead_code)]
+    pub fn pg(error: &pgmote_core::tokio_postgres::Error) -> Self {
+        match error.as_db_error() {
+            Some(db) => Self::pg_error(Some(db.code().code().to_owned()), db.message().to_owned()),
+            None => Self::pg_error(None, error.to_string()),
+        }
     }
 
     /// 未預期的錯誤：細節只寫日誌，回應訊息固定
@@ -67,6 +98,30 @@ impl IntoResponse for ApiErr {
 impl From<rusqlite::Error> for ApiErr {
     fn from(error: rusqlite::Error) -> Self {
         Self::internal(error)
+    }
+}
+
+/// 收集欄位驗證錯誤
+#[derive(Default)]
+pub struct Fields(Vec<FieldError>);
+
+impl Fields {
+    pub fn add(&mut self, field: &str, message: impl Into<String>) {
+        self.0.push(FieldError { field: field.into(), message: message.into() });
+    }
+
+    pub fn check(&mut self, ok: bool, field: &str, message: &str) {
+        if !ok {
+            self.add(field, message);
+        }
+    }
+
+    pub fn has(&self, field: &str) -> bool {
+        self.0.iter().any(|f| f.field == field)
+    }
+
+    pub fn finish(self) -> ApiResult<()> {
+        if self.0.is_empty() { Ok(()) } else { Err(ApiErr::validation(self.0)) }
     }
 }
 

@@ -5,9 +5,11 @@ mod audit;
 mod auth;
 mod clock;
 pub mod config;
+mod connections;
 mod crypto;
 mod error;
 mod guard;
+mod links;
 mod net;
 mod state;
 mod storage;
@@ -18,7 +20,7 @@ use axum::{
     Json, Router,
     extract::DefaultBodyLimit,
     middleware,
-    routing::{get, post},
+    routing::{delete, get, post, put},
 };
 use pgmote_shared::HealthResponse;
 
@@ -42,6 +44,11 @@ fn app(state: AppState) -> Router {
         .route("/auth/logout", post(auth::logout))
         .route("/auth/password", post(auth::change_password))
         .route("/audit", get(audit::list))
+        .route("/connections", get(connections::list).post(connections::create))
+        .route("/connections/test", post(connections::test))
+        .route("/connections/{id}", put(connections::update).delete(connections::delete))
+        .route("/links", get(links::list).post(links::open))
+        .route("/links/{lid}", delete(links::close))
         .fallback(api_not_found);
 
     Router::new()
@@ -68,6 +75,7 @@ fn spawn_background(state: AppState) {
             tick.tick().await;
             let expired = sweeper.auth().sweep(&sweeper.config);
             sweeper.sessions_ended(&expired);
+            sweeper.links.reap();
         }
     });
 
