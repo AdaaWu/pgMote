@@ -432,6 +432,7 @@ flowchart TD
 | `auth.logout` | 登出 | 無 |
 | `auth.locked` | 位址被鎖定 | 鎖定秒數 |
 | `auth.password_changed` | 變更密碼成功或失敗 | 無 |
+| `auth.reset` | 以指令重設管理員 | 無 |
 | `connection.created` | 新增連線設定 | 無 |
 | `connection.updated` | 修改連線設定 | 被修改的欄位名稱，不含值 |
 | `connection.deleted` | 刪除連線設定 | 無 |
@@ -1751,12 +1752,13 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | `sha2` | 識別碼雜湊、行內腳本雜湊 | `server` |
 | `base64` | 識別碼與政策雜湊的編碼 | `server` |
 | `toml` | 讀設定檔 | `server` |
+| `libc` | 判斷是否以 root 執行 | `server` |
 | `rustls`、`tokio-rustls` | 對外監聽的 TLS | `server` |
 | `rcgen` | 產生自簽憑證 | `server` |
 | `tokio-postgres-rustls`、`webpki-roots` | 連到 PostgreSQL 的 TLS 與預設信任根 | `pg-core` |
 | `deadpool-postgres` | catalog 查詢的連線池 | `pg-core` |
 | `futures-util` | 處理查詢結果串流 | `pg-core`、`server` |
-| `web-sys`、`wasm-bindgen` | 串流讀取、檔案開啟與下載、編輯器橋接 | `frontend` |
+| `web-sys`、`wasm-bindgen`、`wasm-bindgen-futures`、`js-sys` | 串流讀取、檔案開啟與下載、編輯器橋接 | `frontend` |
 
 ## 📋 驗收條件確認
 
@@ -1935,7 +1937,7 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 
 | **風險** | **等級** | **緩解措施** |
 | --- | --- | --- |
-| 內容安全政策與 Trunk 產生的首頁、CodeMirror 的樣式注入不相容（未實測） | 🔴 高 | Phase 0 骨架完成時以驗收 1.2 確認；不相容時調整建置設定，不放寬腳本來源 |
+| 內容安全政策與 CodeMirror 的樣式注入不相容（Trunk 首頁已實測相容，CodeMirror 未實測） | 🔴 高 | SQL 工作區開工時確認；不相容時調整建置設定，不放寬腳本來源 |
 | 交易狀態探測語句的判定在特定情況失準（未實測） | 🔴 高 | P0 以驗收 7.10 與 7.11 確認；失準時改為由驅動層讀取協定回報的狀態 |
 | 存取規則錯誤訊息隨伺服器語系改變，無法解析 | 🟡 中 | 解析失敗時退回通用排查步驟，不猜測規則 |
 | 超過列數上限的查詢仍在伺服器跑完 | 🟡 中 | 畫面持續顯示捨棄計數與取消按鈕 |
@@ -1952,6 +1954,13 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-10 · Claude（4）（2 則）
+
+- 稽核事件新增「重設管理員」；相依套件補上 `libc` 與前端的兩個橋接套件。
+  📍 [audit_log](#audit_log)
+- 內容安全政策與 Trunk 首頁實測相容，風險表只剩 CodeMirror 未實測。
+  📍 [風險評估](#風險評估)
 
 ### 2026-12-10 · Claude（3）（2 則）
 
