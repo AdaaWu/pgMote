@@ -1,0 +1,536 @@
+//! SQL 分頁：編輯器、工具列、結果與訊息
+
+use std::sync::Arc;
+
+use leptos::{html, prelude::*, task::spawn_local};
+use pgmote_shared::{
+    AutocommitRequest, AutocommitResult, CancelResult, Empty, ExecEvent, ExecuteRequest, TxRequest, TxResult,
+};
+use wasm_bindgen_futures::JsFuture;
+
+use super::{SqlRef, Ws};
+use crate::{
+    api,
+    editor::Editor,
+    grid::{CellStyle, Grid},
+    ui::download,
+};
+
+struct Row {
+    values: Vec<Option<String>>,
+    cut: Vec<usize>,
+}
+
+/// 一個結果集
+#[derive(Clone)]
+struct ResultSet {
+    columns: Arc<Vec<String>>,
+    rows: Arc<Vec<Row>>,
+    discarded: u64,
+}
+
+#[derive(Clone)]
+enum Note {
+    Info(String),
+    Error { sqlstate: Option<String>, message: String, detail: Option<String>, hint: Option<String> },
+}
+
+/// 匯出時的欄位名稱：重複的名稱加上序號
+fn unique_names(columns: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashMap::<&str, usize>::new();
+    columns
+        .iter()
+        .map(|name| {
+            let count = seen.entry(name).or_insert(0);
+            *count += 1;
+            if *count == 1 { name.clone() } else { format!("{name}_{count}") }
+        })
+        .collect()
+}
+
+fn csv_field(text: &str) -> String {
+    if text.contains([',', '"', '\n', '\r']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text.to_owned() }
+}
+
+fn to_csv(set: &ResultSet) -> String {
+    let mut out = set.columns.iter().map(|c| csv_field(c)).collect::<Vec<_>>().join(",");
+    out.push_str("\r\n");
+    for row in set.rows.iter() {
+        let line = row.values.iter().map(|v| v.as_deref().map(csv_field).unwrap_or_default()).collect::<Vec<_>>();
+        out.push_str(&line.join(","));
+        out.push_str("\r\n");
+    }
+    out
+}
+
+fn to_json(set: &ResultSet) -> String {
+    let names = unique_names(&set.columns);
+    let rows = set
+        .rows
+        .iter()
+        .map(|row| {
+            names
+                .iter()
+                .zip(&row.values)
+                .map(|(name, value)| {
+                    (name.clone(), value.clone().map_or(serde_json::Value::Null, serde_json::Value::String))
+                })
+                .collect::<serde_json::Map<_, _>>()
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_string_pretty(&rows).unwrap_or_default()
+}
+
+fn tx_label(tx: &str) -> (&'static str, &'static str) {
+    match tx {
+        "in_tx" => ("交易進行中", "tag warn"),
+        "failed" => ("交易失敗，請復原", "tag fail"),
+        _ => ("無交易", "tag plain"),
+    }
+}
+
+fn confirm(message: &str) -> bool {
+    web_sys::window().and_then(|w| w.confirm_with_message(message).ok()).unwrap_or(false)
+}
+
+#[component]
+pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
+    let ws = expect_context::<Ws>();
+    let autocommit = RwSignal::new(sql.autocommit);
+    let tx = RwSignal::new(sql.tx.clone());
+    let running = RwSignal::new(false);
+    let elapsed = RwSignal::new(None::<u64>);
+    let results = RwSignal::new(Vec::<ResultSet>::new());
+    let notes = RwSignal::new(Vec::<Note>::new());
+    let streamed = RwSignal::new(0usize);
+    // 選中的結果；None 為訊息
+    let shown = RwSignal::new(None::<usize>);
+    let file_name = RwSignal::new("query.sql".to_owned());
+    let sql = StoredValue::new(sql);
+    let editor = StoredValue::new_local(None::<Editor>);
+    let abort = StoredValue::new_local(None::<web_sys::AbortController>);
+    let host = NodeRef::<html::Div>::new();
+    let file_input = NodeRef::<html::Input>::new();
+
+    let base = move || format!("/api/tabs/{}", api::enc(&sql.with_value(|s| s.tab_id.clone())));
+
+    let note = move |item: Note| notes.update(|list| list.push(item));
+
+    let cancel = move || {
+        if !running.get_untracked() {
+            return false;
+        }
+        spawn_local(async move {
+            if let Err(e) = api::post::<_, CancelResult>(&format!("{}/cancel", base()), &Empty {}).await {
+                note(Note::Info(format!("取消失敗：{}", e.message)));
+            }
+        });
+        true
+    };
+
+    let run = move |mode: String| {
+        if running.get_untracked() {
+            return;
+        }
+        let picked = editor.with_value(|e| {
+            e.as_ref().map(|e| {
+                if mode == "all" {
+                    (e.text(), 0)
+                } else {
+                    let statement = e.statement();
+                    (statement.text, statement.from)
+                }
+            })
+        });
+        let Some((text, from)) = picked else { return };
+        if text.trim().is_empty() {
+            notes.set(vec![Note::Info("沒有可執行的 SQL".into())]);
+            shown.set(None);
+            return;
+        }
+
+        running.set(true);
+        elapsed.set(None);
+        results.set(Vec::new());
+        notes.set(Vec::new());
+        streamed.set(0);
+        shown.set(None);
+        let controller = web_sys::AbortController::new().ok();
+        let signal = controller.as_ref().map(|c| c.signal());
+        abort.set_value(controller);
+
+        spawn_local(async move {
+            let mut columns: Option<Vec<String>> = None;
+            let mut rows = Vec::<Row>::new();
+            let outcome = api::post_lines(
+                &format!("{}/execute", base()),
+                &ExecuteRequest { sql: text },
+                signal.as_ref(),
+                |line| {
+                    let Ok(event) = serde_json::from_str::<ExecEvent>(line) else { return };
+                    match event {
+                        ExecEvent::Columns { names } => {
+                            columns = Some(names);
+                            rows.clear();
+                        }
+                        ExecEvent::Row { v, cut } => {
+                            rows.push(Row { values: v, cut });
+                            if rows.len().is_multiple_of(500) {
+                                streamed.set(rows.len());
+                            }
+                        }
+                        ExecEvent::Done { affected, shown: count, discarded } => match columns.take() {
+                            Some(names) => {
+                                let set = ResultSet {
+                                    columns: Arc::new(names),
+                                    rows: Arc::new(std::mem::take(&mut rows)),
+                                    discarded,
+                                };
+                                let index = results.with_untracked(Vec::len);
+                                results.update(|list| list.push(set));
+                                if index == 0 {
+                                    shown.set(Some(0));
+                                }
+                                let extra = if discarded > 0 {
+                                    format!("，另有 {discarded} 列超過上限未顯示")
+                                } else {
+                                    String::new()
+                                };
+                                note(Note::Info(format!("結果 {}：{count} 列{extra}", index + 1)));
+                            }
+                            None => note(Note::Info(format!("完成，影響 {affected} 列"))),
+                        },
+                        ExecEvent::Error { sqlstate, message, detail, hint, position, .. } => {
+                            if let Some(position) = position {
+                                editor.with_value(|e| {
+                                    if let Some(e) = e {
+                                        e.mark_position(from, position);
+                                    }
+                                });
+                            }
+                            note(Note::Error { sqlstate, message, detail, hint });
+                            shown.set(None);
+                        }
+                        ExecEvent::End { elapsed_ms, tx: state } => {
+                            elapsed.set(Some(elapsed_ms));
+                            tx.set(state);
+                        }
+                    }
+                },
+            )
+            .await;
+            if let Err(e) = outcome
+                && e.code != "network"
+            {
+                note(Note::Error { sqlstate: None, message: e.message, detail: None, hint: None });
+                shown.set(None);
+            }
+            let _ = abort.try_set_value(None);
+            running.set(false);
+        });
+    };
+
+    let finish_tx = move |action: &'static str| {
+        spawn_local(async move {
+            match api::post::<_, TxResult>(&format!("{}/tx", base()), &TxRequest { action: action.into() }).await {
+                Ok(result) => {
+                    tx.set(result.tx);
+                    note(Note::Info(if action == "commit" { "已提交".into() } else { "已復原".into() }));
+                }
+                Err(e) => note(Note::Error {
+                    sqlstate: e.sqlstate,
+                    message: e.server_message.unwrap_or(e.message),
+                    detail: None,
+                    hint: None,
+                }),
+            }
+        });
+    };
+
+    let set_autocommit = move |enabled: bool| {
+        spawn_local(async move {
+            match api::put::<_, AutocommitResult>(&format!("{}/autocommit", base()), &AutocommitRequest { enabled })
+                .await
+            {
+                Ok(result) => {
+                    autocommit.set(result.autocommit);
+                    tx.set(result.tx);
+                }
+                Err(e) => {
+                    autocommit.set(!enabled);
+                    note(Note::Info(e.message));
+                    shown.set(None);
+                }
+            }
+        });
+    };
+
+    let open_file = move || {
+        if let Some(input) = file_input.get_untracked() {
+            input.set_value("");
+            input.click();
+        }
+    };
+    let on_file = move |_| {
+        let Some(file) = file_input.get_untracked().and_then(|input| input.files()).and_then(|files| files.get(0))
+        else {
+            return;
+        };
+        let name = file.name();
+        spawn_local(async move {
+            if let Ok(text) = JsFuture::from(file.text()).await
+                && let Some(text) = text.as_string()
+            {
+                editor.with_value(|e| {
+                    if let Some(e) = e {
+                        e.set_text(&text);
+                        e.focus();
+                    }
+                });
+                file_name.set(name);
+            }
+        });
+    };
+    let save_file = move || {
+        let text = editor.with_value(|e| e.as_ref().map(Editor::text)).unwrap_or_default();
+        download(&file_name.get_untracked(), "application/sql;charset=utf-8", &text);
+    };
+
+    let export = move |json: bool| {
+        let Some(set) = shown.get_untracked().and_then(|i| results.with_untracked(|list| list.get(i).cloned())) else {
+            return;
+        };
+        if set.discarded > 0
+            && !confirm(&format!(
+                "結果不完整：另有 {} 列超過列數上限沒有顯示，匯出只含畫面上的列。要繼續嗎？",
+                set.discarded
+            ))
+        {
+            return;
+        }
+        if json {
+            download("result.json", "application/json;charset=utf-8", &to_json(&set));
+        } else {
+            download("result.csv", "text/csv;charset=utf-8", &format!("\u{feff}{}", to_csv(&set)));
+        }
+    };
+
+    // 建立編輯器
+    Effect::new(move |_| {
+        let Some(el) = host.get() else { return };
+        if editor.with_value(Option::is_some) {
+            return;
+        }
+        let created = Editor::new(&el, "", run, cancel);
+        created.focus();
+        editor.set_value(Some(created));
+    });
+    on_cleanup(move || {
+        if let Some(Some(controller)) = abort.try_update_value(Option::take) {
+            controller.abort();
+        }
+        let _ = editor.try_update_value(Option::take);
+    });
+
+    // 工作區快捷鍵送來的指令
+    Effect::new(move |_| {
+        let Some((target, command)) = ws.command.get() else { return };
+        if target != ui_id {
+            return;
+        }
+        ws.command.set(None);
+        match command {
+            "open" => open_file(),
+            "save" => save_file(),
+            "focus" => editor.with_value(|e| {
+                if let Some(e) = e {
+                    e.focus();
+                }
+            }),
+            _ => {}
+        }
+    });
+
+    let info = sql.get_value();
+    let can_finish = move || tx.get() != "idle" && !running.get();
+
+    view! {
+        <section class="sql-tab">
+            <div class="sql-toolbar" role="toolbar" aria-label="SQL 工具列">
+                <button
+                    class="btn primary small"
+                    title="執行游標所在語句或選取範圍（Ctrl+Enter）"
+                    disabled=move || running.get()
+                    on:click=move |_| run("statement".into())
+                >
+                    "▶ 執行"
+                </button>
+                <button
+                    class="btn small"
+                    title="執行整個分頁（Ctrl+Shift+Enter）"
+                    disabled=move || running.get()
+                    on:click=move |_| run("all".into())
+                >
+                    "執行全部"
+                </button>
+                <button
+                    class="btn small danger"
+                    title="取消執行中的語句（Esc）"
+                    disabled=move || !running.get()
+                    on:click=move |_| {
+                        cancel();
+                    }
+                >
+                    "■ 取消"
+                </button>
+                <span class="toolbar-sep"></span>
+                <label class="inline small-label" title="關閉後每次執行自動開始交易，需手動提交或復原">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || autocommit.get()
+                        disabled=move || running.get() || tx.get() != "idle"
+                        on:change=move |ev| set_autocommit(event_target_checked(&ev))
+                    />
+                    "自動提交"
+                </label>
+                <button class="btn small" disabled=move || !can_finish() on:click=move |_| finish_tx("commit")>
+                    "提交"
+                </button>
+                <button class="btn small" disabled=move || !can_finish() on:click=move |_| finish_tx("rollback")>
+                    "復原"
+                </button>
+                <span class=move || tx_label(&tx.get()).1>{move || tx_label(&tx.get()).0}</span>
+                <span class="spacer"></span>
+                <span class="muted small mono" title="正在編輯的檔案名稱">{move || file_name.get()}</span>
+                <button class="btn small ghost" title="開啟 SQL 檔（Ctrl+O）" on:click=move |_| open_file()>
+                    "開啟"
+                </button>
+                <button class="btn small ghost" title="儲存 SQL 檔（Ctrl+S）" on:click=move |_| save_file()>
+                    "儲存"
+                </button>
+                <input class="hidden" type="file" accept=".sql,.txt,text/plain" node_ref=file_input on:change=on_file />
+            </div>
+            <div class="sql-editor" node_ref=host></div>
+            <div class="sql-results">
+                <div class="result-tabs">
+                    <For
+                        each={move || results.with(|list| (0..list.len()).collect::<Vec<usize>>())}
+                        key=|index| *index
+                        let:index
+                    >
+                        <button
+                            class="nav-btn"
+                            class:active=move || shown.get() == Some(index)
+                            on:click=move |_| shown.set(Some(index))
+                        >
+                            {move || {
+                                let count = results.with(|list| list.get(index).map_or(0, |set| set.rows.len()));
+                                format!("結果 {} · {count} 列", index + 1)
+                            }}
+                        </button>
+                    </For>
+                    <button class="nav-btn" class:active=move || shown.get().is_none() on:click=move |_| shown.set(None)>
+                        "訊息"
+                        {move || {
+                            notes.with(|list| list.iter().any(|n| matches!(n, Note::Error { .. })))
+                                .then(|| view! { <span class="tag fail">"錯誤"</span> })
+                        }}
+                    </button>
+                    <span class="spacer"></span>
+                    <Show when=move || shown.get().is_some()>
+                        <button class="btn small ghost" on:click=move |_| export(false)>
+                            "匯出 CSV"
+                        </button>
+                        <button class="btn small ghost" on:click=move |_| export(true)>
+                            "匯出 JSON"
+                        </button>
+                    </Show>
+                    <span class="result-status muted small">
+                        {move || {
+                            if running.get() {
+                                let count = streamed.get();
+                                if count > 0 { format!("執行中… 已讀 {count} 列") } else { "執行中…".to_owned() }
+                            } else {
+                                elapsed.get().map(|ms| format!("{ms} 毫秒")).unwrap_or_default()
+                            }
+                        }}
+                    </span>
+                    <span class="muted small">{format!("{} · {}", info.link_name, info.database)}</span>
+                </div>
+                <div class="result-body">
+                    {move || match shown.get().and_then(|i| results.with(|list| list.get(i).cloned())) {
+                        Some(set) => {
+                            let rows = set.rows.clone();
+                            let incomplete = set.discarded;
+                            view! {
+                                {(incomplete > 0)
+                                    .then(|| {
+                                        view! {
+                                            <p class="notice warn result-warn">
+                                                {format!(
+                                                    "結果不完整：只顯示前 {} 列，另有 {incomplete} 列超過列數上限",
+                                                    rows.len(),
+                                                )}
+                                            </p>
+                                        }
+                                    })}
+                                <div class="result-grid">
+                                    <Grid
+                                        rows=set.rows.len()
+                                        columns=(*set.columns).clone()
+                                        cell=move |(r, c): (usize, usize)| {
+                                            let row = &rows[r];
+                                            match row.values.get(c).cloned().flatten() {
+                                                None => ("NULL".to_owned(), CellStyle::Null),
+                                                Some(text) if row.cut.contains(&c) => (format!("{text}…"), CellStyle::Cut),
+                                                Some(text) => (text, CellStyle::Plain),
+                                            }
+                                        }
+                                    />
+                                </div>
+                            }
+                                .into_any()
+                        }
+                        None => {
+                            view! {
+                                <div class="notes">
+                                    {move || {
+                                        if notes.with(Vec::is_empty) && !running.get() {
+                                            return view! {
+                                                <p class="muted">"按 Ctrl+Enter 執行游標所在語句，Ctrl+Shift+Enter 執行全部。"</p>
+                                            }
+                                                .into_any();
+                                        }
+                                        notes
+                                            .get()
+                                            .into_iter()
+                                            .map(|item| match item {
+                                                Note::Info(text) => view! { <p class="note">{text}</p> }.into_any(),
+                                                Note::Error { sqlstate, message, detail, hint } => {
+                                                    view! {
+                                                        <div class="note error-box">
+                                                            <p class="error-title">
+                                                                "✕ "
+                                                                {sqlstate.map(|code| format!("[{code}] "))}
+                                                                {message}
+                                                            </p>
+                                                            {detail.map(|text| view! { <p>"詳細：" {text}</p> })}
+                                                            {hint.map(|text| view! { <p>"提示：" {text}</p> })}
+                                                        </div>
+                                                    }
+                                                        .into_any()
+                                                }
+                                            })
+                                            .collect_view()
+                                            .into_any()
+                                    }}
+                                </div>
+                            }
+                                .into_any()
+                        }
+                    }}
+                </div>
+            </div>
+        </section>
+    }
+}

@@ -3,6 +3,7 @@
 
 mod api;
 mod ctx;
+mod editor;
 mod grid;
 mod pages;
 mod proto;

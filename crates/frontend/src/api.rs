@@ -61,3 +61,41 @@ pub async fn delete<T: DeserializeOwned>(url: &str) -> ApiResult<T> {
 pub fn enc(text: &str) -> String {
     js_sys::encode_uri_component(text).into()
 }
+
+/// 送出請求並逐行讀取 NDJSON 回應；每行交給 `on_line`
+pub async fn post_lines<B: Serialize>(
+    url: &str,
+    body: &B,
+    signal: Option<&web_sys::AbortSignal>,
+    mut on_line: impl FnMut(&str),
+) -> ApiResult<()> {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen_futures::JsFuture;
+
+    let network = || local_error("network", "無法連到 pgMote 伺服器，請確認它還在執行");
+    let request = Request::post(url)
+        .abort_signal(signal)
+        .json(body)
+        .map_err(|_| local_error("bad_request", "請求內容無法編碼"))?;
+    let response = request.send().await.map_err(|_| network())?;
+    if !response.ok() {
+        return Err(error_of(response).await);
+    }
+    let stream = response.body().ok_or_else(network)?;
+    let reader: web_sys::ReadableStreamDefaultReader = stream.get_reader().unchecked_into();
+    let mut buffer = Vec::<u8>::new();
+    loop {
+        let chunk = JsFuture::from(reader.read()).await.map_err(|_| network())?;
+        let done = js_sys::Reflect::get(&chunk, &"done".into()).ok().and_then(|v| v.as_bool()).unwrap_or(true);
+        if done {
+            break;
+        }
+        let value = js_sys::Reflect::get(&chunk, &"value".into()).map_err(|_| network())?;
+        buffer.extend(js_sys::Uint8Array::new(&value).to_vec());
+        while let Some(end) = buffer.iter().position(|&b| b == b'\n') {
+            let line = buffer.drain(..=end).collect::<Vec<_>>();
+            on_line(String::from_utf8_lossy(&line[..end]).as_ref());
+        }
+    }
+    Ok(())
+}

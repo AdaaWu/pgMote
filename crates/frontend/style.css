@@ -1199,3 +1199,108 @@ ul.plain {
 .tab:focus-visible {
   outline-offset: -2px;
 }
+
+/* SQL 分頁 */
+.sql-tab {
+  display: grid;
+  grid-template-rows: auto minmax(120px, 42%) minmax(0, 1fr);
+  height: 100%;
+}
+
+.sql-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.toolbar-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--line);
+}
+
+label.small-label {
+  margin: 0;
+  font-size: 12px;
+}
+
+.sql-editor {
+  min-height: 0;
+  overflow: hidden;
+  border-bottom: 1px solid var(--line);
+}
+
+.sql-results {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.result-tabs {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  align-items: center;
+  height: 32px;
+  padding: 0 10px;
+  overflow-x: auto;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+
+.result-tabs .nav-btn {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  height: 100%;
+  white-space: nowrap;
+}
+
+.result-status {
+  margin: 0 6px;
+  white-space: nowrap;
+}
+
+.result-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.result-warn {
+  margin: 6px 10px;
+}
+
+.result-grid {
+  flex: 1;
+  min-height: 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+
+.grid-cell.null {
+  font-style: italic;
+  color: var(--null);
+}
+
+.grid-cell.cut {
+  color: var(--warn);
+}
+
+.notes {
+  flex: 1;
+  padding: 8px 12px;
+  overflow: auto;
+}
+
+.note {
+  margin: 4px 0;
+  font-family: var(--mono);
+  font-size: 12.5px;
+}

@@ -397,6 +397,7 @@ fn ObjectSearch(link: LinkInfo, current_db: RwSignal<String>) -> impl IntoView {
 /// 一條已開啟連線的物件樹
 #[component]
 pub fn LinkTree(link: LinkInfo) -> impl IntoView {
+    let ws = expect_context::<Ws>();
     let current_db = RwSignal::new(link.database.clone());
     let databases = RwSignal::new(None::<Result<Vec<DatabaseItem>, ApiError>>);
     let stored = StoredValue::new(link.clone());
@@ -423,6 +424,13 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
                     view! { <span class="tag plain">"未加密"</span> }.into_any()
                 }}
                 {link.ssl_downgraded.then(|| view! { <span class="tag warn" title="沒有完整驗證伺服器憑證">"TLS 降級"</span> })}
+                <button
+                    class="btn small"
+                    title="在目前展開的資料庫開 SQL 分頁（Ctrl+Alt+T）"
+                    on:click=move |_| ws.open_sql(stored.get_value(), current_db.get_untracked())
+                >
+                    "SQL"
+                </button>
                 <button class="icon-btn" title="重新整理資料庫清單" on:click=move |_| fetch()>
                     "↻"
                 </button>

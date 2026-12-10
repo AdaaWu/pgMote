@@ -7,6 +7,24 @@ const COL_W: f64 = 140.0;
 /// 捲動區高度上限，低於各瀏覽器的元素高度上限
 const MAX_SCROLL_H: f64 = 8_000_000.0;
 
+/// 儲存格的顯示方式
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CellStyle {
+    Plain,
+    Null,
+    Cut,
+}
+
+impl CellStyle {
+    fn class(self) -> &'static str {
+        match self {
+            Self::Plain => "grid-cell",
+            Self::Null => "grid-cell null",
+            Self::Cut => "grid-cell cut",
+        }
+    }
+}
+
 fn px(value: f64) -> String {
     format!("{value}px")
 }
@@ -17,9 +35,9 @@ pub fn Grid(
     rows: usize,
     /// 欄位名稱
     columns: Vec<String>,
-    /// 取得某列某欄的顯示文字
+    /// 取得某列某欄的顯示文字與樣式
     #[prop(into)]
-    cell: Callback<(usize, usize), String>,
+    cell: Callback<(usize, usize), (String, CellStyle)>,
 ) -> impl IntoView {
     let viewport = NodeRef::<html::Div>::new();
     let (size, set_size) = signal((0.0_f64, 0.0_f64));
@@ -148,10 +166,19 @@ pub fn Grid(
                     continue;
                 }
                 pool.shown[slot] = Some(row);
-                for (j, node) in pool.cells[slot * pool_cols..(slot + 1) * pool_cols].iter().enumerate() {
+                for j in 0..pool_cols {
+                    let index = slot * pool_cols + j;
                     let col = first_col + j;
-                    let text = if row < rows && col < column_count { cell.run((row, col)) } else { String::new() };
-                    node.set_data(&text);
+                    let (text, style) = if row < rows && col < column_count {
+                        cell.run((row, col))
+                    } else {
+                        (String::new(), CellStyle::Plain)
+                    };
+                    pool.cells[index].set_data(&text);
+                    if pool.styles[index] != style {
+                        pool.styles[index] = style;
+                        pool.boxes[index].set_class_name(style.class());
+                    }
                 }
             }
         });
@@ -191,6 +218,8 @@ struct Pool {
     heads: Vec<web_sys::Text>,
     rows: Vec<web_sys::HtmlElement>,
     cells: Vec<web_sys::Text>,
+    boxes: Vec<web_sys::Element>,
+    styles: Vec<CellStyle>,
     /// 每個位置目前顯示的列
     shown: Vec<Option<usize>>,
     first_col: Option<usize>,
@@ -200,16 +229,30 @@ impl Pool {
     fn build(header: &web_sys::Element, body: &web_sys::Element, rows: usize, cols: usize) -> Self {
         header.set_text_content(None);
         body.set_text_content(None);
-        let heads = (0..cols).map(|_| append_cell(header)).collect();
+        let heads = (0..cols).map(|_| append_cell(header).1).collect();
         let mut row_elements = Vec::with_capacity(rows);
         let mut cells = Vec::with_capacity(rows * cols);
+        let mut boxes = Vec::with_capacity(rows * cols);
         for _ in 0..rows {
             let row = append_div(body, "grid-row");
-            cells.extend((0..cols).map(|_| append_cell(&row)));
+            for _ in 0..cols {
+                let (cell, text) = append_cell(&row);
+                boxes.push(cell);
+                cells.push(text);
+            }
             row_elements.push(row.unchecked_into());
         }
 
-        Self { size: (rows, cols), heads, rows: row_elements, cells, shown: vec![None; rows], first_col: None }
+        Self {
+            size: (rows, cols),
+            heads,
+            rows: row_elements,
+            cells,
+            styles: vec![CellStyle::Plain; rows * cols],
+            boxes,
+            shown: vec![None; rows],
+            first_col: None,
+        }
     }
 }
 
@@ -221,9 +264,10 @@ fn append_div(parent: &web_sys::Element, class: &str) -> web_sys::Element {
     div
 }
 
-fn append_cell(parent: &web_sys::Element) -> web_sys::Text {
+fn append_cell(parent: &web_sys::Element) -> (web_sys::Element, web_sys::Text) {
     let text = document().create_text_node("");
-    append_div(parent, "grid-cell").append_child(&text).expect("加入文字節點");
+    let cell = append_div(parent, "grid-cell");
+    cell.append_child(&text).expect("加入文字節點");
 
-    text
+    (cell, text)
 }

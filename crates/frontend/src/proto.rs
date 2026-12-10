@@ -2,7 +2,7 @@
 
 use leptos::prelude::*;
 
-use crate::grid::Grid;
+use crate::grid::{CellStyle, Grid};
 
 const ROWS: usize = 1_000_000;
 const COLUMNS: usize = 60;
@@ -13,7 +13,7 @@ pub fn GridProto() -> impl IntoView {
 
     view! {
         <div class="proto-grid">
-            <Grid rows=ROWS columns=columns cell=|(row, col): (usize, usize)| format!("r{}:c{}", row + 1, col) />
+            <Grid rows=ROWS columns=columns cell=|(row, col): (usize, usize)| (format!("r{}:c{}", row + 1, col), CellStyle::Plain) />
         </div>
     }
 }

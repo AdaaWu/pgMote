@@ -1,0 +1,103 @@
+//! SQL 編輯器橋接：呼叫首頁載入的 CodeMirror 打包檔
+
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen(js_namespace = pgmoteEditor)]
+extern "C" {
+    #[wasm_bindgen(js_name = create)]
+    fn js_create(parent: &web_sys::HtmlElement, doc: &str, nonce: &str, on_run: &JsValue, on_cancel: &JsValue) -> u32;
+    #[wasm_bindgen(js_name = destroy)]
+    fn js_destroy(id: u32);
+    #[wasm_bindgen(js_name = getText)]
+    fn js_get_text(id: u32) -> String;
+    #[wasm_bindgen(js_name = setText)]
+    fn js_set_text(id: u32, text: &str);
+    #[wasm_bindgen(js_name = focus)]
+    fn js_focus(id: u32);
+    #[wasm_bindgen(js_name = setTheme)]
+    fn js_set_theme(id: u32, dark: bool);
+    #[wasm_bindgen(js_name = getStatement)]
+    fn js_get_statement(id: u32) -> JsValue;
+    #[wasm_bindgen(js_name = markPosition)]
+    fn js_mark_position(id: u32, from: u32, position: u32);
+}
+
+/// 要執行的文字與它在編輯器中的起點
+pub struct Statement {
+    pub text: String,
+    pub from: u32,
+}
+
+type RunCallback = Closure<dyn Fn(String)>;
+type CancelCallback = Closure<dyn Fn() -> bool>;
+
+/// 一個編輯器實例；釋放時一併銷毀
+pub struct Editor {
+    id: u32,
+    _callbacks: (RunCallback, CancelCallback),
+}
+
+fn style_nonce() -> String {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.query_selector("meta[name=csp-nonce]").ok().flatten())
+        .and_then(|m| m.get_attribute("content"))
+        .unwrap_or_default()
+}
+
+fn prefers_dark() -> bool {
+    let root = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element());
+    match root.and_then(|r| r.get_attribute("data-theme")).as_deref() {
+        Some("dark") => true,
+        Some("light") => false,
+        _ => web_sys::window()
+            .and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten())
+            .is_some_and(|m| m.matches()),
+    }
+}
+
+impl Editor {
+    pub fn new(
+        parent: &web_sys::HtmlElement,
+        doc: &str,
+        on_run: impl Fn(String) + 'static,
+        on_cancel: impl Fn() -> bool + 'static,
+    ) -> Self {
+        let on_run = RunCallback::new(on_run);
+        let on_cancel = CancelCallback::new(on_cancel);
+        let id = js_create(parent, doc, &style_nonce(), on_run.as_ref(), on_cancel.as_ref());
+        js_set_theme(id, prefers_dark());
+        Self { id, _callbacks: (on_run, on_cancel) }
+    }
+
+    pub fn text(&self) -> String {
+        js_get_text(self.id)
+    }
+
+    pub fn set_text(&self, text: &str) {
+        js_set_text(self.id, text);
+    }
+
+    pub fn focus(&self) {
+        js_focus(self.id);
+    }
+
+    pub fn statement(&self) -> Statement {
+        let value = js_get_statement(self.id);
+        let field = |name: &str| js_sys::Reflect::get(&value, &JsValue::from_str(name)).unwrap_or(JsValue::UNDEFINED);
+        Statement {
+            text: field("text").as_string().unwrap_or_default(),
+            from: field("from").as_f64().unwrap_or(0.0) as u32,
+        }
+    }
+
+    pub fn mark_position(&self, from: u32, position: u32) {
+        js_mark_position(self.id, from, position);
+    }
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        js_destroy(self.id);
+    }
+}

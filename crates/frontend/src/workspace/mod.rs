@@ -3,10 +3,11 @@
 mod conn_dialog;
 mod object_view;
 mod sidebar;
+mod sql_tab;
 mod tree;
 
-use leptos::{prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, ConnectionInfo, Items, LinkInfo};
+use leptos::{ev, prelude::*, task::spawn_local};
+use pgmote_shared::{ApiError, ConnectionInfo, Items, LinkInfo, OpenTabRequest, TabInfo};
 
 use crate::api;
 
@@ -21,15 +22,36 @@ pub struct ObjectRef {
     pub name: String,
 }
 
+/// SQL 分頁對應的伺服器端分頁
+#[derive(Clone, PartialEq)]
+pub struct SqlRef {
+    pub tab_id: String,
+    pub link_id: String,
+    pub link_name: String,
+    pub database: String,
+    pub autocommit: bool,
+    pub tx: String,
+}
+
 #[derive(Clone, PartialEq)]
 pub enum TabKind {
     Object(ObjectRef),
+    Sql(SqlRef),
 }
 
 impl TabKind {
     fn link_id(&self) -> &str {
         match self {
             Self::Object(object) => &object.link_id,
+            Self::Sql(sql) => &sql.link_id,
+        }
+    }
+
+    /// 這個分頁所在的連線與資料庫
+    fn location(&self) -> (&str, &str) {
+        match self {
+            Self::Object(object) => (&object.link_id, &object.db),
+            Self::Sql(sql) => (&sql.link_id, &sql.database),
         }
     }
 }
@@ -50,6 +72,8 @@ pub struct Ws {
     pub error: RwSignal<Option<ApiError>>,
     pub tabs: RwSignal<Vec<Tab>>,
     pub active: RwSignal<Option<u32>>,
+    /// 快捷鍵送給某個分頁的指令
+    pub command: RwSignal<Option<(u32, &'static str)>>,
     next_tab: StoredValue<u32>,
 }
 
@@ -61,6 +85,7 @@ impl Ws {
             error: RwSignal::new(None),
             tabs: RwSignal::new(Vec::new()),
             active: RwSignal::new(None),
+            command: RwSignal::new(None),
             next_tab: StoredValue::new(1),
         }
     }
@@ -120,9 +145,88 @@ impl Ws {
         }
     }
 
+    fn sql_tab(self, info: TabInfo, link_name: String) {
+        let title = format!("{} @ {}", info.database, link_name);
+        self.open_tab(
+            title,
+            TabKind::Sql(SqlRef {
+                tab_id: info.id,
+                link_id: info.link_id,
+                link_name,
+                database: info.database,
+                autocommit: info.autocommit,
+                tx: info.tx,
+            }),
+        );
+    }
+
+    /// 在指定連線與資料庫開一個 SQL 分頁
+    pub fn open_sql(self, link: LinkInfo, database: String) {
+        spawn_local(async move {
+            let url = format!("/api/links/{}/tabs", api::enc(&link.id));
+            match api::post::<_, TabInfo>(&url, &OpenTabRequest { database }).await {
+                Ok(info) => self.sql_tab(info, link.name),
+                Err(e) => self.error.set(Some(e)),
+            }
+        });
+    }
+
+    /// 依目前分頁的位置開 SQL 分頁；沒有分頁時用第一條連線的預設資料庫
+    pub fn open_sql_here(self) {
+        let active = self.active.get_untracked();
+        let here = self.tabs.with_untracked(|tabs| {
+            tabs.iter().find(|tab| Some(tab.id) == active).map(|tab| {
+                let (link, db) = tab.kind.location();
+                (link.to_owned(), db.to_owned())
+            })
+        });
+        let links = self.links.get_untracked();
+        let target = match here {
+            Some((link_id, db)) => links.into_iter().find(|link| link.id == link_id).map(|link| (link, db)),
+            None => links.into_iter().next().map(|link| {
+                let db = link.database.clone();
+                (link, db)
+            }),
+        };
+        if let Some((link, db)) = target {
+            self.open_sql(link, db);
+        }
+    }
+
+    /// 重新整理頁面後接回伺服器上還開著的 SQL 分頁
+    fn restore_sql_tabs(self) {
+        spawn_local(async move {
+            let (Ok(links), Ok(tabs)) =
+                (api::get::<Items<LinkInfo>>("/api/links").await, api::get::<Items<TabInfo>>("/api/tabs").await)
+            else {
+                return;
+            };
+            for info in tabs.items {
+                if let Some(link) = links.items.iter().find(|link| link.id == info.link_id) {
+                    self.sql_tab(info, link.name.clone());
+                }
+            }
+        });
+    }
+
+    fn switch_tab(self, step: isize) {
+        let tabs = self.tabs.get_untracked();
+        if tabs.is_empty() {
+            return;
+        }
+        let current = tabs.iter().position(|tab| Some(tab.id) == self.active.get_untracked()).unwrap_or(0);
+        let next = (current as isize + step).rem_euclid(tabs.len() as isize) as usize;
+        self.active.set(Some(tabs[next].id));
+    }
+
     pub fn close_tab(self, id: u32) {
         let index = self.tabs.with_untracked(|tabs| tabs.iter().position(|tab| tab.id == id));
         let Some(index) = index else { return };
+        if let Some(TabKind::Sql(sql)) = self.tabs.with_untracked(|tabs| tabs.get(index).map(|tab| tab.kind.clone())) {
+            spawn_local(async move {
+                let _ = api::delete::<serde_json::Value>(&format!("/api/tabs/{}", api::enc(&sql.tab_id))).await;
+            });
+        }
         self.tabs.update(|tabs| {
             tabs.remove(index);
         });
@@ -143,6 +247,7 @@ fn TabBar() -> impl IntoView {
                     let id = tab.id;
                     let icon = match &tab.kind {
                         TabKind::Object(object) => tree::kind_icon(&object.kind),
+                        TabKind::Sql(_) => "SQL",
                     };
                     view! {
                         <div
@@ -178,6 +283,53 @@ pub fn Workspace() -> impl IntoView {
     provide_context(ws);
     ws.reload_connections();
     ws.reload_links();
+    ws.restore_sql_tabs();
+
+    // 分頁快捷鍵；macOS 用 Cmd 取代 Ctrl
+    let keys = window_event_listener(ev::keydown, move |event| {
+        if !(event.ctrl_key() || event.meta_key()) {
+            return;
+        }
+        let code = event.code();
+        let active_sql = || {
+            let active = ws.active.get_untracked();
+            ws.tabs.with_untracked(|tabs| {
+                tabs.iter().find(|tab| Some(tab.id) == active && matches!(tab.kind, TabKind::Sql(_))).map(|tab| tab.id)
+            })
+        };
+        let handled = match (event.alt_key(), event.shift_key(), code.as_str()) {
+            (true, false, "KeyT") => {
+                ws.open_sql_here();
+                true
+            }
+            (true, false, "KeyW") => {
+                if let Some(id) = ws.active.get_untracked() {
+                    ws.close_tab(id);
+                }
+                true
+            }
+            (true, false, "ArrowLeft") => {
+                ws.switch_tab(-1);
+                true
+            }
+            (true, false, "ArrowRight") => {
+                ws.switch_tab(1);
+                true
+            }
+            (false, false, "KeyO" | "KeyS") => match active_sql() {
+                Some(id) => {
+                    ws.command.set(Some((id, if code == "KeyO" { "open" } else { "save" })));
+                    true
+                }
+                None => false,
+            },
+            _ => false,
+        };
+        if handled {
+            event.prevent_default();
+        }
+    });
+    on_cleanup(move || keys.remove());
 
     view! {
         <div class="workspace">
@@ -188,7 +340,7 @@ pub fn Workspace() -> impl IntoView {
                     <Show when=move || ws.tabs.with(Vec::is_empty)>
                         <section class="page welcome">
                             <h1>"工作區"</h1>
-                            <p class="muted">"從左側開啟連線，展開物件樹或用搜尋找到物件，點選後在這裡看它的定義。"</p>
+                            <p class="muted">"從左側開啟連線，展開物件樹或用搜尋找到物件，點選後在這裡看它的定義；按連線下的「SQL」或 Ctrl+Alt+T 開 SQL 分頁。"</p>
                         </section>
                     </Show>
                     <For each=move || ws.tabs.get() key=|tab| tab.id let:tab>
@@ -198,6 +350,7 @@ pub fn Workspace() -> impl IntoView {
                                 <div class="tab-pane" class:hidden=move || ws.active.get() != Some(id)>
                                     {match tab.kind.clone() {
                                         TabKind::Object(object) => view! { <object_view::ObjectView object=object /> }.into_any(),
+                                        TabKind::Sql(sql) => view! { <sql_tab::SqlTab sql=sql ui_id=id /> }.into_any(),
                                     }}
                                 </div>
                             }
