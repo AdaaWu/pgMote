@@ -3,6 +3,7 @@
 mod assets;
 mod audit;
 mod auth;
+mod browser;
 mod clock;
 pub mod config;
 mod connections;
@@ -49,6 +50,14 @@ fn app(state: AppState) -> Router {
         .route("/connections/{id}", put(connections::update).delete(connections::delete))
         .route("/links", get(links::list).post(links::open))
         .route("/links/{lid}", delete(links::close))
+        .route("/links/{lid}/databases", get(browser::databases))
+        .route("/links/{lid}/roles", get(browser::roles))
+        .route("/links/{lid}/db/{db}/schemas", get(browser::schemas))
+        .route("/links/{lid}/db/{db}/schemas/{oid}/objects", get(browser::objects))
+        .route("/links/{lid}/db/{db}/tables/{oid}/indexes", get(browser::indexes))
+        .route("/links/{lid}/db/{db}/objects/{kind}/{oid}/definition", get(browser::definition))
+        .route("/links/{lid}/db/{db}/objects/{kind}/{oid}/dependencies", get(browser::dependencies))
+        .route("/links/{lid}/db/{db}/search", get(browser::search))
         .fallback(api_not_found);
 
     Router::new()

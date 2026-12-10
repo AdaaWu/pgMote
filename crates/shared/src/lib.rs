@@ -185,3 +185,88 @@ pub struct LinkInfo {
     pub ssl_downgraded: bool,
     pub opened_at: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabaseItem {
+    pub oid: u32,
+    pub name: String,
+    pub owner: String,
+    pub encoding: String,
+    pub is_template: bool,
+    pub can_connect: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleItem {
+    pub oid: u32,
+    pub name: String,
+    pub can_login: bool,
+    pub is_superuser: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemaItem {
+    pub oid: u32,
+    pub name: String,
+    pub owner: String,
+    pub is_system: bool,
+}
+
+/// schema 內的資料表、檢視或函式
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectItem {
+    pub oid: u32,
+    pub kind: String,
+    pub name: String,
+    pub owner: String,
+    pub signature: Option<String>,
+    pub estimated_rows: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexItem {
+    pub oid: u32,
+    pub name: String,
+    pub is_primary: bool,
+    pub is_unique: bool,
+    pub is_valid: bool,
+    pub method: String,
+    pub columns: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Definition {
+    pub kind: String,
+    pub oid: u32,
+    pub qualified_name: String,
+    pub sql: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DependencyItem {
+    pub kind: String,
+    pub oid: u32,
+    pub qualified_name: String,
+    #[serde(rename = "type")]
+    pub dep_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Dependencies {
+    pub depends_on: Vec<DependencyItem>,
+    pub dependents: Vec<DependencyItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchItem {
+    pub kind: String,
+    pub oid: u32,
+    pub schema: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchResult {
+    pub items: Vec<SearchItem>,
+    pub truncated: bool,
+}

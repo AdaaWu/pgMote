@@ -43,7 +43,6 @@ impl Link {
     }
 
     /// 借一條指定資料庫的背景連線
-    #[allow(dead_code)]
     pub async fn client(&self, database: &str) -> ApiResult<Pooled> {
         let params = self.params.with_database(database);
         self.pool(database)
@@ -53,7 +52,6 @@ impl Link {
     }
 
     /// 借一條預設資料庫的背景連線
-    #[allow(dead_code)]
     pub async fn default_client(&self) -> ApiResult<Pooled> {
         self.client(&self.params.database).await
     }

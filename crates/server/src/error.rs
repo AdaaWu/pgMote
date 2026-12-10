@@ -65,7 +65,6 @@ impl ApiErr {
         error
     }
 
-    #[allow(dead_code)]
     pub fn pg_error(sqlstate: Option<String>, server_message: String) -> Self {
         let mut error = Self::new(StatusCode::BAD_GATEWAY, "pg_error", "資料庫回報錯誤");
         error.body.sqlstate = sqlstate;
@@ -74,7 +73,6 @@ impl ApiErr {
     }
 
     /// 資料庫驅動回報的錯誤
-    #[allow(dead_code)]
     pub fn pg(error: &pgmote_core::tokio_postgres::Error) -> Self {
         match error.as_db_error() {
             Some(db) => Self::pg_error(Some(db.code().code().to_owned()), db.message().to_owned()),

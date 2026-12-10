@@ -1617,6 +1617,7 @@ name = "pgmote-core"
 version = "0.0.1"
 dependencies = [
  "futures-util",
+ "pgmote-shared",
  "rustls",
  "tokio",
  "tokio-postgres",
