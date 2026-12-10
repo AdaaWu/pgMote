@@ -5,7 +5,7 @@ use std::sync::Arc;
 use leptos::{html, prelude::*, task::spawn_local};
 use pgmote_shared::{
     AutocommitRequest, AutocommitResult, CancelResult, Completion, DataRow, Editable, EditableRequest, Empty,
-    ExecEvent, ExecuteRequest, Snippet, TxRequest, TxResult,
+    ExecEvent, ExecuteRequest, ExplainRequest, ExplainResult, Snippet, TxRequest, TxResult,
 };
 use wasm_bindgen_futures::JsFuture;
 
@@ -13,7 +13,11 @@ use super::{
     SqlRef, Ws,
     data_view::{DataEditor, EdColumn},
     library::{Library, load_snippets},
+    plan_view::PlanView,
 };
+
+/// 結果區顯示執行計畫時的序號
+const PLAN: usize = usize::MAX;
 use crate::{
     api,
     editor::Editor,
@@ -114,6 +118,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
     let file_name = RwSignal::new("query.sql".to_owned());
     let ran_sql = StoredValue::new(String::new());
     let side = RwSignal::new(None::<&'static str>);
+    let plan = RwSignal::new(None::<ExplainResult>);
     let snippets = RwSignal::new(Vec::<Snippet>::new());
     load_snippets(snippets);
     let edit = RwSignal::new(None::<Editable>);
@@ -356,6 +361,36 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
             }
         });
     };
+    let explain = move |analyze: bool| {
+        if running.get_untracked() {
+            return;
+        }
+        let Some(text) = editor.with_value(|e| e.as_ref().map(|e| e.statement().text)) else { return };
+        if text.trim().is_empty() {
+            return;
+        }
+        running.set(true);
+        spawn_local(async move {
+            let body = ExplainRequest { sql: text, analyze };
+            match api::post::<_, ExplainResult>(&format!("{}/explain", base()), &body).await {
+                Ok(found) => {
+                    tx.set(found.tx.clone());
+                    plan.set(Some(found));
+                    shown.set(Some(PLAN));
+                }
+                Err(e) => {
+                    note(Note::Error {
+                        sqlstate: e.sqlstate,
+                        message: e.server_message.unwrap_or(e.message),
+                        detail: None,
+                        hint: e.hint,
+                    });
+                    shown.set(None);
+                }
+            }
+            running.set(false);
+        });
+    };
     let insert = move |text: String| {
         editor.with_value(|e| {
             if let Some(e) = e {
@@ -487,6 +522,22 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                 </button>
                 <span class=move || tx_label(&tx.get()).1>{move || tx_label(&tx.get()).0}</span>
                 <span class="toolbar-sep"></span>
+                <button
+                    class="btn small ghost"
+                    title="看游標所在語句的執行計畫，不實際執行"
+                    disabled=move || running.get()
+                    on:click=move |_| explain(false)
+                >
+                    "計畫"
+                </button>
+                <button
+                    class="btn small ghost"
+                    title="實際執行游標所在語句並取得計畫，結束後復原變更；交易進行中不能使用"
+                    disabled=move || running.get() || tx.get() != "idle"
+                    on:click=move |_| explain(true)
+                >
+                    "實際計畫"
+                </button>
                 <button class="btn small ghost" title="整理縮排與換行，關鍵字改大寫" on:click=move |_| format_sql()>
                     "格式化"
                 </button>
@@ -540,6 +591,11 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                             }}
                         </button>
                     </For>
+                    <Show when=move || plan.with(Option::is_some)>
+                        <button class="nav-btn" class:active=move || shown.get() == Some(PLAN) on:click=move |_| shown.set(Some(PLAN))>
+                            "執行計畫"
+                        </button>
+                    </Show>
                     <button class="nav-btn" class:active=move || shown.get().is_none() on:click=move |_| shown.set(None)>
                         "訊息"
                         {move || {
@@ -566,7 +622,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                             "編輯結果"
                         </button>
                     </Show>
-                    <Show when=move || shown.get().is_some()>
+                    <Show when=move || shown.get().is_some_and(|i| i != PLAN)>
                         <button class="btn small ghost" on:click=move |_| export(false)>
                             "匯出 CSV"
                         </button>
@@ -588,6 +644,12 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                 </div>
                 <div class="result-body">
                     {move || match (shown.get(), edit.get()) {
+                        (Some(PLAN), _) => {
+                            match plan.get() {
+                                Some(found) => view! { <PlanView json=found.plan analyze=found.analyze /> }.into_any(),
+                                None => ().into_any(),
+                            }
+                        }
                         (Some(0), Some(found)) => {
                             let rows = results.with_untracked(|list| {
                                 list.first()

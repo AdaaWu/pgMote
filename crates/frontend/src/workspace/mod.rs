@@ -7,6 +7,7 @@ mod hba_view;
 mod library;
 mod object_view;
 mod palette;
+mod plan_view;
 mod sidebar;
 mod sql_tab;
 mod tree;

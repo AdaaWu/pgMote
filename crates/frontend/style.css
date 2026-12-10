@@ -1790,3 +1790,61 @@ table.data-edit .row-actions {
   color: var(--warn);
   background: var(--warn-soft);
 }
+
+.plan-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px;
+  overflow: auto;
+}
+
+.plan-graph {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.plan-node {
+  position: relative;
+  padding: 6px 10px;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.plan-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  background: var(--accent-soft);
+}
+
+.plan-line,
+.plan-detail {
+  position: relative;
+}
+
+.plan-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.plan-title {
+  font-weight: 600;
+}
+
+.plan-detail {
+  margin-top: 2px;
+  color: var(--muted);
+  white-space: pre-wrap;
+}
+
+.plan-stats h3 {
+  margin: 12px 0 0;
+  font-size: 14px;
+}
