@@ -11,6 +11,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use super::{
     SqlRef, Ws,
+    chart_view::ChartView,
     data_view::{DataEditor, EdColumn},
     library::{Library, load_snippets},
     plan_view::PlanView,
@@ -122,6 +123,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
     let snippets = RwSignal::new(Vec::<Snippet>::new());
     load_snippets(snippets);
     let edit = RwSignal::new(None::<Editable>);
+    let charting = RwSignal::new(false);
     let sql = StoredValue::new(sql);
     let editor = StoredValue::new_local(None::<Editor>);
     let abort = StoredValue::new_local(None::<web_sys::AbortController>);
@@ -623,6 +625,14 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                         </button>
                     </Show>
                     <Show when=move || shown.get().is_some_and(|i| i != PLAN)>
+                        <button
+                            class="btn small ghost"
+                            class:active=move || charting.get()
+                            title="把結果畫成長條圖或折線圖"
+                            on:click=move |_| charting.update(|c| *c = !*c)
+                        >
+                            {move || if charting.get() { "表格" } else { "圖表" }}
+                        </button>
                         <button class="btn small ghost" on:click=move |_| export(false)>
                             "匯出 CSV"
                         </button>
@@ -709,6 +719,10 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                                 .into_any()
                         }
                         _ => match shown.get().and_then(|i| results.with(|list| list.get(i).cloned())) {
+                        Some(set) if charting.get() => {
+                            let rows = set.rows.iter().map(|r| r.values.clone()).collect();
+                            view! { <ChartView columns=(*set.columns).clone() rows /> }.into_any()
+                        }
                         Some(set) => {
                             let rows = set.rows.clone();
                             let incomplete = set.discarded;

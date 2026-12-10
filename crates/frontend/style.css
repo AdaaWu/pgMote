@@ -1848,3 +1848,55 @@ table.data-edit .row-actions {
   margin: 12px 0 0;
   font-size: 14px;
 }
+
+.chart-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px;
+  overflow: auto;
+}
+
+.chart-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.chart {
+  width: 100%;
+  max-width: 1100px;
+  height: auto;
+}
+
+.chart-grid {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.chart-base {
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+
+.chart-axis {
+  font-size: 11px;
+  fill: var(--muted);
+}
+
+.chart-bar,
+.chart-dot {
+  fill: var(--accent);
+}
+
+.chart-bar:hover,
+.chart-dot:hover {
+  fill: var(--accent-hover);
+}
+
+.chart-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+}

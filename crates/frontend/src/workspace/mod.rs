@@ -1,5 +1,6 @@
 //! 工作區：連線側欄與主區
 
+mod chart_view;
 mod conn_dialog;
 mod create_view;
 mod data_view;
