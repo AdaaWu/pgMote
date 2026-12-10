@@ -16,7 +16,7 @@ use axum::{
 use pgmote_core::connect::{self, Canceller, Notice};
 use pgmote_ops::doctor;
 use pgmote_shared::{DdlAction, DdlRequest, Empty, Items, JobDetail, JobInfo};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 use crate::{
     audit,
@@ -42,6 +42,26 @@ struct JobState {
     output: VecDeque<String>,
 }
 
+/// 終止背景程序的方式
+pub enum Stop {
+    /// 對資料庫送出取消要求
+    Pg(Canceller),
+    /// 通知執行外部工具的工作結束子程序
+    Process(Arc<Notify>),
+}
+
+impl Stop {
+    async fn stop(&self) -> Result<(), String> {
+        match self {
+            Stop::Pg(canceller) => canceller.cancel().await,
+            Stop::Process(notify) => {
+                notify.notify_one();
+                Ok(())
+            }
+        }
+    }
+}
+
 pub struct Job {
     id: String,
     owner: SessionId,
@@ -50,7 +70,7 @@ pub struct Job {
     link_name: String,
     database: String,
     started_at: String,
-    canceller: Canceller,
+    stop: Stop,
     cancelled: AtomicBool,
     state: Mutex<JobState>,
 }
@@ -136,7 +156,7 @@ impl Jobs {
         title: String,
         link: &Link,
         database: &str,
-        canceller: Canceller,
+        stop: Stop,
     ) -> ApiResult<Arc<Job>> {
         let mut map = self.lock();
         let mine: Vec<Arc<Job>> = map.values().filter(|job| job.owner == owner).cloned().collect();
@@ -158,7 +178,7 @@ impl Jobs {
             link_name: link.info.name.clone(),
             database: database.to_owned(),
             started_at: clock::now(),
-            canceller,
+            stop,
             cancelled: AtomicBool::new(false),
             state: Mutex::new(JobState { status: "running", finished_at: None, error: None, output: VecDeque::new() }),
         });
@@ -180,7 +200,7 @@ impl Jobs {
         for job in removed.into_iter().filter(|job| job.running()) {
             job.cancelled.store(true, Ordering::SeqCst);
             tokio::spawn(async move {
-                let _ = job.canceller.cancel().await;
+                let _ = job.stop.stop().await;
             });
         }
     }
@@ -230,7 +250,7 @@ pub async fn cancel(
         return Err(ApiErr::conflict("這個背景程序已經結束"));
     }
     job.cancelled.store(true, Ordering::SeqCst);
-    job.canceller.cancel().await.map_err(|e| ApiErr::new(StatusCode::BAD_GATEWAY, "cancel_failed", e))?;
+    job.stop.stop().await.map_err(|e| ApiErr::new(StatusCode::BAD_GATEWAY, "cancel_failed", e))?;
     Ok(Json(job.info()))
 }
 
@@ -264,7 +284,7 @@ pub async fn start_ddl(
     let link = state.links.get(&owner, &lid)?;
     let connected = dedicated(&link, &db).await?;
     let (built, _) = prepare(&connected.client, &request).await?;
-    let job = state.jobs.start(owner, "maintenance", built.summary.clone(), &link, &db, connected.canceller())?;
+    let job = state.jobs.start(owner, "maintenance", built.summary.clone(), &link, &db, Stop::Pg(connected.canceller()))?;
     job.pump(connected.notices);
     job.push(built.sql.clone());
     let info = job.info();

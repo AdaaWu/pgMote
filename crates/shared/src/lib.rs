@@ -1174,6 +1174,53 @@ pub struct DdlPreview {
     pub summary: String,
 }
 
+/// 備份還原工具的偵測結果
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolInfo {
+    pub name: String,
+    pub path: Option<String>,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupFile {
+    pub name: String,
+    pub size: u64,
+    pub modified_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupRequest {
+    /// database、globals、server
+    pub scope: String,
+    pub database: Option<String>,
+    /// custom、plain、tar
+    pub format: String,
+    /// all、schema、data
+    pub section: Option<String>,
+    #[serde(default)]
+    pub schemas: Vec<String>,
+    #[serde(default)]
+    pub tables: Vec<String>,
+    #[serde(default)]
+    pub no_owner: bool,
+    #[serde(default)]
+    pub no_privileges: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreRequest {
+    pub name: String,
+    pub database: String,
+    #[serde(default)]
+    pub clean: bool,
+    #[serde(default)]
+    pub no_owner: bool,
+    #[serde(default)]
+    pub single_transaction: bool,
+    pub section: Option<String>,
+}
+
 /// 背景程序：維護、匯入、匯出
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobInfo {

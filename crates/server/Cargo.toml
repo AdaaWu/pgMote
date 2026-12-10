@@ -12,7 +12,7 @@ path = "src/main.rs"
 [dependencies]
 pgmote-shared = { path = "../shared" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util", "fs", "process"] }
 rust-embed = "8"
 mime_guess = "2"
 rusqlite = { version = "0.43.0", features = ["bundled"] }

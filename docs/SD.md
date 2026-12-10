@@ -451,6 +451,9 @@ flowchart TD
 | `ddl.changed` | 執行物件操作語句成功或失敗 | 操作名稱、物件種類與名稱 |
 | `data.imported` | 匯入資料成功或失敗 | 資料表名稱與寫入列數 |
 | `data.exported` | 開始匯出資料 | 物件名稱與格式 |
+| `backup.created` | 備份完成或失敗 | 範圍、資料庫、檔名 |
+| `backup.restored` | 還原完成或失敗 | 檔名與目標資料庫 |
+| `backup.deleted` | 刪除備份檔 | 檔名 |
 | `hba.applied` | 套用規則檔成功或失敗 | 失敗階段；成功時為備份檔名 |
 
 - 只可新增：更新一律被觸發器擋下；刪除只允許發生時間早於 30 天前的列。
@@ -591,6 +594,13 @@ flowchart TD
 | 56 | GET | `/api/jobs/{id}` | 背景程序詳情與輸出（P3） | 25.2 |
 | 57 | POST | `/api/jobs/{id}/cancel` | 終止背景程序（P3） | 25.4 |
 | 58 | DELETE | `/api/jobs/{id}` | 清除已結束的背景程序（P3） | 25.6 |
+| 59 | GET | `/api/tools` | 偵測備份還原工具（P3） | 26.1 |
+| 60 | POST | `/api/links/{lid}/backup` | 以背景程序備份（P3） | 26.2–26.5 |
+| 61 | GET | `/api/backups` | 列出備份檔（P3） | 26.2 |
+| 62 | GET | `/api/backups/{name}` | 下載備份檔（P3） | 26.6 |
+| 63 | DELETE | `/api/backups/{name}` | 刪除備份檔（P3） | 26.9 |
+| 64 | POST | `/api/backups?name=` | 上傳備份檔（P3） | 26.7 |
+| 65 | POST | `/api/links/{lid}/restore` | 以背景程序還原（P3） | 26.7–26.8 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`。
 
@@ -2043,6 +2053,46 @@ POST /api/links/{lid}/db/{db}/ddl/job
 
 **Response (200)**：`{}`；執行中的程序回 `409 conflict`。登出或逾時時，該登入狀態的程序全部取消並清除；已結束的程序每個登入狀態最多保留 50 筆。
 
+#### 59 偵測備份還原工具（P3）
+
+**Response (200)**：`{ "items": [ { "name": "pg_dump", "path": "/usr/bin/pg_dump", "version": "pg_dump (PostgreSQL) 18.1" } ] }`；找不到的工具 `path` 為 `null`。
+
+路徑來源依序：設定檔 `[tools]` 的 `bin_dir`、系統 PATH、常見安裝位置（各版本的 PostgreSQL 安裝目錄、Postgres.app、Homebrew）。API 不接受任何路徑參數。
+
+#### 60 以背景程序備份（P3）
+
+```json
+{ "scope": "database", "database": "shop", "format": "custom", "section": "all",
+  "schemas": ["public"], "tables": [], "no_owner": false, "no_privileges": false }
+```
+
+- `scope`：`database`（pg_dump）、`globals`（pg_dumpall 只輸出角色與表空間）、`server`（pg_dumpall 整台）。
+- `format`：`custom`、`plain`、`tar`；`globals`、`server` 只能 `plain`。
+- `section`：`all`、`schema`、`data`；`schemas`、`tables` 為選填的物件範圍。
+- 檔名由伺服器產生：`連線-資料庫-時間.副檔名`，寫在資料目錄的 `backups`，只有擁有者可讀寫。
+- 工具以參數陣列執行、不經過 shell；密碼以環境變數交給工具；連線的憑證內容寫成暫存檔（只有擁有者可讀寫），結束後刪除。
+- 工具的 `--verbose` 訊息成為背景程序輸出；終止時結束工具程序並刪除未完成的檔案。
+
+**Response (202)**：背景程序資訊，`kind` 為 `backup`。**狀態碼**：`202`／`401`／`404`／`422`（含找不到工具）／`429`
+
+#### 61–64 備份檔
+
+- 61 回傳 `{ "items": [ { "name": "…", "size": 1234, "modified_at": "…" } ] }`，新的在前。
+- 62 以附件下載；63 刪除並回 `{}`；64 以串流上傳，`name` 只允許英數、`.`、`-`、`_`，已存在回 409，上限沿用 `import_body_limit`。
+- 檔名參數一律檢查字元，不接受路徑分隔與 `..`。
+
+#### 65 以背景程序還原（P3）
+
+```json
+{ "name": "dev-shop-20261211-080000.dump", "database": "shop_copy", "clean": false,
+  "no_owner": false, "single_transaction": true, "section": "all" }
+```
+
+- 自訂與 tar 格式用 pg_restore；純文字 SQL 用 psql，加上遇錯即停。
+- `clean` 會先刪除同名物件（危險操作，畫面要確認）。
+
+**Response (202)**：背景程序資訊，`kind` 為 `restore`。
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -2245,7 +2295,7 @@ session_absolute_hours = 12
 audit_retention_days = 180
 # 資源上限
 request_body_limit = "2MiB"
-# 資料匯入的檔案上限
+# 資料匯入與備份上傳的檔案上限
 import_body_limit = "1GiB"
 cell_limit = "1MiB"
 max_query_tabs = 10
@@ -2255,6 +2305,10 @@ max_query_tabs = 10
 mode = "off"
 cert_file = ""
 key_file = ""
+
+[tools]
+# 備份還原工具所在目錄，留空時自動偵測
+bin_dir = ""
 ```
 
 環境變數：
@@ -2621,6 +2675,20 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 25.5 | 匯入與匯出資料 | 清單出現 import、export 程序，匯入的輸出含列數 |
 | 25.6 | 清除已結束的程序；換另一個登入狀態讀取 | 清單不再出現；其他登入狀態讀取回 404 |
 
+### 26 備份與還原（P3）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 26.1 | 讀取工具偵測結果 | 列出 pg_dump、pg_dumpall、pg_restore、psql 的路徑與版本 |
+| 26.2 | 備份單一資料庫為自訂格式 | 背景程序完成，備份檔清單出現新檔，輸出含工具進度 |
+| 26.3 | 只備份一個 schema 的結構 | 純文字檔只有該 schema 的建立語句，沒有資料 |
+| 26.4 | 備份全域物件 | 檔案含角色建立語句 |
+| 26.5 | 範圍為 globals 卻選自訂格式；schema 名稱含 `;` 與換行 | 前者 422；後者只當成名稱傳給工具，不執行其他指令 |
+| 26.6 | 下載備份檔；檔名帶 `../` | 下載內容與伺服器上的檔案相同；後者 422 |
+| 26.7 | 上傳備份檔後還原到另一個空資料庫 | 背景程序完成，資料表與筆數相同 |
+| 26.8 | 還原中終止 | 狀態 cancelled，工具程序結束 |
+| 26.9 | 刪除備份檔 | 清單不再出現；稽核有建立、還原、刪除紀錄 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -2673,6 +2741,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-11 · Claude（28）（1 則）
+
+- P3 備份與還原：偵測官方工具、單一資料庫或物件、全域物件、整台伺服器的備份，備份檔上傳下載，還原到指定資料庫；新增端點 59 到 65 與驗收條件 26。
+  📍 [偵測備份還原工具](#59-偵測備份還原工具p3)
 
 ### 2026-12-11 · Claude（27）（1 則）
 

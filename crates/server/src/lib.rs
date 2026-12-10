@@ -3,6 +3,7 @@
 mod assets;
 mod audit;
 mod auth;
+mod backup;
 mod browser;
 mod clock;
 pub mod config;
@@ -86,6 +87,11 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/db/{db}/ddl/apply", post(ddl_ops::apply))
         .route("/links/{lid}/db/{db}/ddl/job", post(jobs::start_ddl))
         .route("/jobs", get(jobs::list))
+        .route("/tools", get(backup::tools))
+        .route("/backups", get(backup::list).post(backup::upload))
+        .route("/backups/{name}", get(backup::download).delete(backup::remove))
+        .route("/links/{lid}/backup", post(backup::backup))
+        .route("/links/{lid}/restore", post(backup::restore))
         .route("/jobs/{id}", get(jobs::detail).delete(jobs::remove))
         .route("/jobs/{id}/cancel", post(jobs::cancel))
         .route("/links/{lid}/hba", get(hba_view::list))

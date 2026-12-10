@@ -62,8 +62,9 @@ fn check(state: &AppState, req: &mut Request) -> Result<(), ApiErr> {
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
 
-    // 資料匯入上傳的是檔案本體，大小與內容類型另外放寬
-    let import = method == Method::POST && path.starts_with("/api/links/") && path.ends_with("/import");
+    // 資料匯入與備份上傳的是檔案本體，大小與內容類型另外放寬
+    let import = method == Method::POST
+        && ((path.starts_with("/api/links/") && path.ends_with("/import")) || path == "/api/backups");
     let limit = if import { state.config.import_body_limit } else { state.config.request_body_limit };
     let length = header(headers, &CONTENT_LENGTH).and_then(|v| v.parse::<usize>().ok());
     if length.is_some_and(|n| n > limit) {

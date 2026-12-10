@@ -33,6 +33,8 @@ pub struct Config {
     pub tls_cert_file: PathBuf,
     pub tls_key_file: PathBuf,
     pub data_dir: PathBuf,
+    /// 備份還原工具所在目錄；空白時自動偵測
+    pub tools_dir: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -48,6 +50,13 @@ struct RawConfig {
     cell_limit: String,
     max_query_tabs: usize,
     tls: RawTls,
+    tools: RawTools,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct RawTools {
+    bin_dir: String,
 }
 
 #[derive(Deserialize)]
@@ -71,6 +80,7 @@ impl Default for RawConfig {
             cell_limit: "1MiB".into(),
             max_query_tabs: 10,
             tls: RawTls::default(),
+            tools: RawTools::default(),
         }
     }
 }
@@ -173,6 +183,7 @@ impl Config {
             tls_cert_file: PathBuf::from(raw.tls.cert_file),
             tls_key_file: PathBuf::from(raw.tls.key_file),
             data_dir,
+            tools_dir: Some(raw.tools.bin_dir.trim()).filter(|d| !d.is_empty()).map(PathBuf::from),
         })
     }
 

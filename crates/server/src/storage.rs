@@ -95,7 +95,7 @@ pub struct Store {
 }
 
 /// 把目錄或檔案的權限收緊到只有擁有者可用
-fn tighten(path: &Path, mode: u32) -> Result<(), String> {
+pub fn tighten(path: &Path, mode: u32) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
