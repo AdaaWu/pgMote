@@ -443,6 +443,7 @@ flowchart TD
 | `link.opened` | 開啟 link 成功或失敗 | 失敗時為原因碼 |
 | `sql.statement` | 執行結構變更或刪除類語句 | 開頭兩個關鍵字與資料庫名稱 |
 | `wizard.applied` | 精靈執行語句成功或失敗 | 建立的使用者名稱與資料庫名稱 |
+| `hba.applied` | 套用規則檔成功或失敗 | 失敗階段；成功時為備份檔名 |
 
 - 只可新增：更新一律被觸發器擋下；刪除只允許發生時間早於 30 天前的列。
 - 保留期：設定值 `audit_retention_days`，預設 180、最小 30；清理由〈背景工作〉執行。
@@ -559,6 +560,9 @@ flowchart TD
 | 33 | GET | `/api/preferences` | 讀取偏好設定 | 11.1 |
 | 34 | PUT | `/api/preferences` | 更新偏好設定 | 11.1 |
 | 35 | GET | `/api/tabs` | 列出自己的 tab | 7.17 |
+| 36 | GET | `/api/links/{lid}/hba/file` | 讀取規則檔（P1） | 13.1–13.2 |
+| 37 | POST | `/api/links/{lid}/hba/preview` | 預覽規則檔變更（P1） | 13.3 |
+| 38 | POST | `/api/links/{lid}/hba/apply` | 套用規則檔（P1） | 13.4–13.7 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一。
 
@@ -1563,6 +1567,92 @@ PUT /api/preferences
 
 **狀態碼**：`200`／`401`／`422`
 
+#### 36 讀取規則檔（P1）
+
+```
+GET /api/links/{lid}/hba/file
+```
+
+**Response (200)**：`mode` 為 `same_host` 時才有 `content` 與 `sha256`，前端才顯示編輯功能；`sql_only` 時 `reason` 說明原因。
+
+```json
+{
+  "mode": "same_host",
+  "path": "/var/lib/postgresql/data/pg_hba.conf",
+  "content": "local all all trust\n",
+  "sha256": "9f2c…",
+  "reason": null
+}
+```
+
+| `reason` | 意義 |
+| --- | --- |
+| `no_permission` | 目前帳號讀不到規則檔位置 |
+| `not_found` | pgMote 所在主機上沒有這個路徑 |
+| `different_file` | 路徑存在但內容與伺服器讀到的不同，不是同一台主機的檔案 |
+| `not_writable` | pgMote 的作業系統帳號不能寫這個檔案 |
+| `not_utf8` | 規則檔不是 UTF-8 文字 |
+
+**狀態碼**：`200`／`401`／`404`／`502 pg_error`
+
+#### 37 預覽規則檔變更（P1）
+
+```
+POST /api/links/{lid}/hba/preview
+```
+
+**Request**：
+
+```json
+{ "content": "local all all trust\nhost app alice 10.0.0.0/8 scram-sha-256\n" }
+```
+
+**Response (200)**：`diff` 以行為單位，`op` 為 `same`、`add`、`remove`；`errors` 為語法錯誤，有錯時不可套用；`shadowed` 為套用後會被遮蔽的規則。
+
+```json
+{
+  "diff": [{ "op": "same", "text": "local all all trust" }, { "op": "add", "text": "host app alice 10.0.0.0/8 scram-sha-256" }],
+  "errors": [],
+  "shadowed": [{ "line": 2, "by_line": 1 }],
+  "unchanged": false
+}
+```
+
+**狀態碼**：`200`／`401`／`404`／`422`
+
+#### 38 套用規則檔（P1）
+
+```
+POST /api/links/{lid}/hba/apply
+```
+
+**Request**：`base_sha256` 是讀取時的雜湊，檔案在這之間被改過就拒絕。
+
+```json
+{ "content": "local all all trust\nhost app alice 10.0.0.0/8 scram-sha-256\n", "base_sha256": "9f2c…" }
+```
+
+**Response (200)**：
+
+```json
+{ "outcome": "applied", "backup": "/var/lib/postgresql/data/pg_hba.conf.pgmote-1765000000000.bak" }
+```
+
+**Response (502)**：`stage` 為 `connect_failed`（保留連線建不起來）、`write_failed`、`file_rejected`、`reload_failed`、`verify_failed`；`restored` 表示規則檔已還原；還原失敗時 `backup` 是手動還原用的備份檔。
+
+```json
+{
+  "code": "hba_apply_failed",
+  "message": "新規則讓 pgMote 連不上伺服器，已還原原本的規則",
+  "stage": "verify_failed",
+  "restored": true,
+  "details": ["重載沒有在時限內生效"],
+  "backup": null
+}
+```
+
+**狀態碼**：`200`／`401`／`404`／`409 hba_file_changed`／`409 hba_not_same_host`／`422`／`502 hba_apply_failed`／`500 hba_restore_failed`
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -1593,6 +1683,8 @@ PUT /api/preferences
 | `method` | 必填；`scram-sha-256` 或 `md5` | 9.3 |
 | `theme` | 必填；`system`、`light`、`dark` 之一 | 11.1 |
 | `row_limit` | 必填；100 到 100000 的整數 | 11.1 |
+| `content`（規則檔） | 必填；最多 1 MiB；UTF-8 | 13.3 |
+| `base_sha256` | 必填；64 個十六進位字元 | 13.6 |
 
 ## 🎨 前端設計
 
@@ -1945,6 +2037,18 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 12.4 | 60 欄、100 萬列的假資料在表格原型中快速捲動 | 捲動不卡頓；可捲到最後一列 |
 | 12.5 | 在 GitHub 上推一次提交 | CI 的編譯、格式、lint、體積、漏洞與授權檢查都通過 |
 
+### 13 存取規則安全套用（P1）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 13.1 | 規則檔與 pgMote 在同一台主機且可寫 | `mode` 為 `same_host`，附內容與雜湊 |
+| 13.2 | 以一般帳號、或 pgMote 看不到該路徑 | `mode` 為 `sql_only`，`reason` 對應原因 |
+| 13.3 | 預覽加一行規則、加一行語法錯誤 | 前者差異只有一行新增；後者 `errors` 指出行號 |
+| 13.4 | 套用合法的新規則 | 200；新規則生效；備份檔只有擁有者可讀寫；稽核有 `hba.applied` |
+| 13.5 | 套用會擋掉 pgMote 自己的規則 | 502 `verify_failed`、`restored` 為真；原連線仍可用 |
+| 13.6 | 讀取後有人改了檔案再套用 | 409 `hba_file_changed`，檔案不動 |
+| 13.7 | 套用伺服器會拒絕的內容 | 502 `file_rejected`；規則檔內容與套用前相同 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -1997,6 +2101,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-10 · Claude（14）（1 則）
+
+- P1 存取規則安全套用接上 API：讀檔判斷同機、預覽差異、套用與還原，新增稽核事件與驗收條件 13。
+  📍 [讀取規則檔](#36-讀取規則檔p1)
 
 ### 2026-12-10 · Claude（13）（1 則）
 
