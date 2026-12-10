@@ -6,6 +6,7 @@ use pgmote_shared::{ApiError, ConnectionInfo, Diagnosis, IdResponse, LinkInfo, O
 use super::{
     Ws,
     conn_dialog::{ConnectionDialog, Mode},
+    tree::LinkTree,
 };
 use crate::{
     api,
@@ -163,7 +164,8 @@ pub fn Sidebar() -> impl IntoView {
                         };
                         let activate_key = activate.clone();
                         view! {
-                            <li class="conn" class:open=opened>
+                            <li class="conn-item">
+                              <div class="conn" class:open=opened>
                                 <div
                                     class="conn-main"
                                     role="button"
@@ -219,6 +221,8 @@ pub fn Sidebar() -> impl IntoView {
                                         "🗑"
                                     </button>
                                 </div>
+                              </div>
+                                {move || link_of(id).map(|link| view! { <LinkTree link=link /> })}
                             </li>
                         }
                     }
@@ -226,8 +230,10 @@ pub fn Sidebar() -> impl IntoView {
                 <For each=temporary_links key=|link| link.id.clone() let:link>
                     {
                         let id = link.id.clone();
+                        let for_tree = link.clone();
                         view! {
-                            <li class="conn open">
+                            <li class="conn-item">
+                              <div class="conn open">
                                 <div class="conn-main">
                                     <span class="dot"></span>
                                     <span class="conn-text">
@@ -242,6 +248,8 @@ pub fn Sidebar() -> impl IntoView {
                                         "⏏"
                                     </button>
                                 </div>
+                              </div>
+                                <LinkTree link=for_tree />
                             </li>
                         }
                     }

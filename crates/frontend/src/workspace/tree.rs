@@ -1,0 +1,461 @@
+//! 物件樹：逐層載入資料庫、schema、資料表、檢視、索引、函式、角色
+
+use leptos::{prelude::*, task::spawn_local};
+use pgmote_shared::{
+    ApiError, DatabaseItem, IndexItem, Items, LinkInfo, ObjectItem, RoleItem, SchemaItem, SearchResult,
+};
+
+use super::{ObjectRef, Ws};
+use crate::api::{self, ApiResult};
+
+#[derive(Clone)]
+enum NodeKind {
+    Database,
+    Schema { db: String, oid: u32 },
+    Group { db: String, schema_oid: u32, kind: &'static str },
+    Table { db: String, oid: u32 },
+    Roles,
+    Leaf,
+}
+
+#[derive(Clone)]
+struct NodeData {
+    label: String,
+    note: Option<String>,
+    icon: &'static str,
+    dim: bool,
+    kind: NodeKind,
+    /// 點選後開啟的物件
+    target: Option<ObjectRef>,
+}
+
+pub fn kind_icon(kind: &str) -> &'static str {
+    match kind {
+        "database" => "DB",
+        "schema" => "S",
+        "table" => "T",
+        "view" => "V",
+        "index" => "I",
+        "function" => "ƒ",
+        "role" => "R",
+        _ => "·",
+    }
+}
+
+fn rows_note(rows: Option<i64>) -> Option<String> {
+    rows.map(|n| match n {
+        n if n >= 1_000_000 => format!("約 {:.1}M 列", n as f64 / 1e6),
+        n if n >= 1_000 => format!("約 {:.1}k 列", n as f64 / 1e3),
+        n => format!("約 {n} 列"),
+    })
+}
+
+async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<NodeData>> {
+    let base = format!("/api/links/{}", api::enc(&link.id));
+    let target = |db: &str, kind: &str, oid: u32, name: String| {
+        Some(ObjectRef {
+            link_id: link.id.clone(),
+            link_name: link.name.clone(),
+            db: db.to_owned(),
+            kind: kind.to_owned(),
+            oid,
+            name,
+        })
+    };
+    match kind {
+        NodeKind::Database => {
+            let db = name;
+            let list = api::get::<Items<SchemaItem>>(&format!("{base}/db/{}/schemas", api::enc(db))).await?;
+            Ok(list
+                .items
+                .into_iter()
+                .map(|s| NodeData {
+                    label: s.name.clone(),
+                    note: None,
+                    icon: kind_icon("schema"),
+                    dim: s.is_system,
+                    kind: NodeKind::Schema { db: db.to_owned(), oid: s.oid },
+                    target: target(db, "schema", s.oid, s.name),
+                })
+                .collect())
+        }
+        NodeKind::Schema { db, oid } => Ok([("table", "資料表"), ("view", "檢視"), ("function", "函式")]
+            .into_iter()
+            .map(|(kind, label)| NodeData {
+                label: label.to_owned(),
+                note: None,
+                icon: "",
+                dim: false,
+                kind: NodeKind::Group { db: db.clone(), schema_oid: *oid, kind },
+                target: None,
+            })
+            .collect()),
+        NodeKind::Group { db, schema_oid, kind } => {
+            let url = format!("{base}/db/{}/schemas/{schema_oid}/objects?kind={kind}", api::enc(db));
+            let list = api::get::<Items<ObjectItem>>(&url).await?;
+            Ok(list
+                .items
+                .into_iter()
+                .map(|o| {
+                    let label = match &o.signature {
+                        Some(signature) => format!("{}({signature})", o.name),
+                        None => o.name.clone(),
+                    };
+                    NodeData {
+                        label: label.clone(),
+                        note: rows_note(o.estimated_rows),
+                        icon: kind_icon(kind),
+                        dim: false,
+                        kind: if *kind == "table" {
+                            NodeKind::Table { db: db.clone(), oid: o.oid }
+                        } else {
+                            NodeKind::Leaf
+                        },
+                        target: target(db, kind, o.oid, label),
+                    }
+                })
+                .collect())
+        }
+        NodeKind::Table { db, oid } => {
+            let url = format!("{base}/db/{}/tables/{oid}/indexes", api::enc(db));
+            let list = api::get::<Items<IndexItem>>(&url).await?;
+            Ok(list
+                .items
+                .into_iter()
+                .map(|i| {
+                    let flag = if i.is_primary {
+                        "主鍵 · "
+                    } else if i.is_unique {
+                        "唯一 · "
+                    } else {
+                        ""
+                    };
+                    let invalid = if i.is_valid { "" } else { " · 無效" };
+                    NodeData {
+                        label: i.name.clone(),
+                        note: Some(format!("{flag}{} ({}){invalid}", i.method, i.columns)),
+                        icon: kind_icon("index"),
+                        dim: !i.is_valid,
+                        kind: NodeKind::Leaf,
+                        target: target(db, "index", i.oid, i.name),
+                    }
+                })
+                .collect())
+        }
+        NodeKind::Roles => {
+            let list = api::get::<Items<RoleItem>>(&format!("{base}/roles")).await?;
+            Ok(list
+                .items
+                .into_iter()
+                .map(|r| {
+                    let note = match (r.is_superuser, r.can_login) {
+                        (true, _) => Some("superuser".to_owned()),
+                        (false, false) => Some("不可登入".to_owned()),
+                        _ => None,
+                    };
+                    NodeData {
+                        label: r.name.clone(),
+                        note,
+                        icon: kind_icon("role"),
+                        dim: !r.can_login,
+                        kind: NodeKind::Leaf,
+                        target: target(&link.database, "role", r.oid, r.name),
+                    }
+                })
+                .collect())
+        }
+        NodeKind::Leaf => Ok(Vec::new()),
+    }
+}
+
+#[component]
+fn TreeNode(link: LinkInfo, node: NodeData, depth: usize, current_db: RwSignal<String>) -> AnyView {
+    let ws = expect_context::<Ws>();
+    let expandable = !matches!(node.kind, NodeKind::Leaf);
+    let expanded = RwSignal::new(false);
+    let children = RwSignal::new(None::<Result<Vec<NodeData>, ApiError>>);
+    let loading = RwSignal::new(false);
+    let node = StoredValue::new(node);
+    let link = StoredValue::new(link);
+
+    let fetch = move || {
+        loading.set(true);
+        spawn_local(async move {
+            let (link, node) = (link.get_value(), node.get_value());
+            let result = load(&link, &node.kind, &node.label).await;
+            children.set(Some(result));
+            loading.set(false);
+        });
+    };
+    let toggle = move || {
+        if !expandable {
+            return;
+        }
+        let open = !expanded.get_untracked();
+        expanded.set(open);
+        if open {
+            if matches!(node.with_value(|n| n.kind.clone()), NodeKind::Database) {
+                current_db.set(node.with_value(|n| n.label.clone()));
+            }
+            if children.with_untracked(Option::is_none) {
+                fetch();
+            }
+        }
+    };
+    let activate = move || match node.with_value(|n| n.target.clone()) {
+        Some(target) => ws.open_object(target),
+        None => toggle(),
+    };
+
+    let data = node.get_value();
+    let indent = format!("{}px", 8 + depth * 14);
+    view! {
+        <li class="tree-item">
+            <div
+                class="tree-row"
+                class:dim=data.dim
+                style:padding-left=indent
+                tabindex="0"
+                on:click=move |_| activate()
+                on:keydown=move |ev| match ev.key().as_str() {
+                    "Enter" => activate(),
+                    "ArrowRight" if !expanded.get_untracked() => toggle(),
+                    "ArrowLeft" if expanded.get_untracked() => toggle(),
+                    _ => {}
+                }
+            >
+                <span
+                    class="caret"
+                    class:open=move || expanded.get()
+                    class:none=!expandable
+                    on:click=move |ev| {
+                        ev.stop_propagation();
+                        toggle();
+                    }
+                >
+                    "▸"
+                </span>
+                {(!data.icon.is_empty()).then(|| view! { <span class="kind-icon">{data.icon}</span> })}
+                <span class="tree-label">{data.label.clone()}</span>
+                {data.note.clone().map(|note| view! { <span class="tree-note">{note}</span> })}
+                <Show when=move || expandable && expanded.get()>
+                    <button
+                        class="icon-btn tree-refresh"
+                        title="重新整理"
+                        on:click=move |ev| {
+                            ev.stop_propagation();
+                            fetch();
+                        }
+                    >
+                        "↻"
+                    </button>
+                </Show>
+            </div>
+            <Show when=move || expanded.get()>
+                {move || match children.get() {
+                    None => view! { <p class="tree-msg" style:padding-left=format!("{}px", 30 + depth * 14)>"載入中…"</p> }
+                        .into_any(),
+                    Some(Err(e)) => {
+                        let detail = e.server_message.clone().or(e.diagnosis.as_ref().map(|d| d.message.clone()));
+                        view! {
+                            <p class="tree-msg error" style:padding-left=format!("{}px", 30 + depth * 14)>
+                                {e.message.clone()}
+                                {detail.map(|text| format!("：{text}"))}
+                            </p>
+                        }
+                            .into_any()
+                    }
+                    Some(Ok(list)) if list.is_empty() => {
+                        view! { <p class="tree-msg" style:padding-left=format!("{}px", 30 + depth * 14)>"（沒有項目）"</p> }
+                            .into_any()
+                    }
+                    Some(Ok(list)) => {
+                        view! {
+                            <ul class="tree" class:loading=move || loading.get()>
+                                {list
+                                    .into_iter()
+                                    .map(|child| {
+                                        view! {
+                                            <TreeNode link=link.get_value() node=child depth=depth + 1 current_db=current_db />
+                                        }
+                                    })
+                                    .collect_view()}
+                            </ul>
+                        }
+                            .into_any()
+                    }
+                }}
+            </Show>
+        </li>
+    }
+    .into_any()
+}
+
+/// 物件搜尋：在目前的資料庫找 schema、資料表、檢視、索引、函式
+#[component]
+fn ObjectSearch(link: LinkInfo, current_db: RwSignal<String>) -> impl IntoView {
+    let ws = expect_context::<Ws>();
+    let text = RwSignal::new(String::new());
+    let result = RwSignal::new(None::<Result<SearchResult, ApiError>>);
+    let link = StoredValue::new(link);
+    // 每次輸入遞增，回應回來時序號不符就丟棄
+    let ticket = StoredValue::new(0u32);
+
+    Effect::new(move |_| {
+        let query = text.get();
+        let db = current_db.get();
+        let serial = ticket.get_value() + 1;
+        ticket.set_value(serial);
+        if query.trim().is_empty() {
+            result.set(None);
+            return;
+        }
+        let url = format!(
+            "/api/links/{}/db/{}/search?q={}&limit=30",
+            api::enc(&link.with_value(|l| l.id.clone())),
+            api::enc(&db),
+            api::enc(query.trim())
+        );
+        spawn_local(async move {
+            let found = api::get::<SearchResult>(&url).await;
+            if ticket.get_value() == serial {
+                result.set(Some(found));
+            }
+        });
+    });
+
+    view! {
+        <div class="tree-search">
+            <input
+                type="search"
+                spellcheck="false"
+                maxlength="100"
+                placeholder=move || format!("搜尋 {} 的物件", current_db.get())
+                bind:value=text
+            />
+            {move || {
+                result
+                    .get()
+                    .map(|found| match found {
+                        Err(e) => view! { <p class="tree-msg error">{e.message}</p> }.into_any(),
+                        Ok(found) if found.items.is_empty() => view! { <p class="tree-msg">"找不到符合的物件"</p> }.into_any(),
+                        Ok(found) => {
+                            let db = current_db.get_untracked();
+                            view! {
+                                <ul class="search-results">
+                                    {found
+                                        .items
+                                        .into_iter()
+                                        .map(|item| {
+                                            let name = if item.kind == "schema" {
+                                                item.name.clone()
+                                            } else {
+                                                format!("{}.{}", item.schema, item.name)
+                                            };
+                                            let target = ObjectRef {
+                                                link_id: link.with_value(|l| l.id.clone()),
+                                                link_name: link.with_value(|l| l.name.clone()),
+                                                db: db.clone(),
+                                                kind: item.kind.clone(),
+                                                oid: item.oid,
+                                                name: name.clone(),
+                                            };
+                                            view! {
+                                                <li>
+                                                    <button class="search-hit" on:click=move |_| ws.open_object(target.clone())>
+                                                        <span class="kind-icon">{kind_icon(&item.kind)}</span>
+                                                        <span class="tree-label">{name}</span>
+                                                    </button>
+                                                </li>
+                                            }
+                                        })
+                                        .collect_view()}
+                                </ul>
+                                {found.truncated.then(|| view! { <p class="tree-msg">"結果太多，只顯示前 30 筆"</p> })}
+                            }
+                                .into_any()
+                        }
+                    })
+            }}
+        </div>
+    }
+}
+
+/// 一條已開啟連線的物件樹
+#[component]
+pub fn LinkTree(link: LinkInfo) -> impl IntoView {
+    let current_db = RwSignal::new(link.database.clone());
+    let databases = RwSignal::new(None::<Result<Vec<DatabaseItem>, ApiError>>);
+    let stored = StoredValue::new(link.clone());
+
+    let fetch = move || {
+        spawn_local(async move {
+            let url = format!("/api/links/{}/databases", api::enc(&stored.with_value(|l| l.id.clone())));
+            databases.set(Some(api::get::<Items<DatabaseItem>>(&url).await.map(|list| list.items)));
+        });
+    };
+    fetch();
+
+    let roles =
+        NodeData { label: "角色".into(), note: None, icon: "", dim: false, kind: NodeKind::Roles, target: None };
+    let version = format!("PostgreSQL {}", link.server_version);
+
+    view! {
+        <div class="link-tree">
+            <p class="link-meta">
+                <span>{version}</span>
+                {if link.tls {
+                    view! { <span class="tag ok">"已加密"</span> }.into_any()
+                } else {
+                    view! { <span class="tag plain">"未加密"</span> }.into_any()
+                }}
+                {link.ssl_downgraded.then(|| view! { <span class="tag warn" title="沒有完整驗證伺服器憑證">"TLS 降級"</span> })}
+                <button class="icon-btn" title="重新整理資料庫清單" on:click=move |_| fetch()>
+                    "↻"
+                </button>
+            </p>
+            <ObjectSearch link=link.clone() current_db=current_db />
+            {move || match databases.get() {
+                None => view! { <p class="tree-msg">"載入中…"</p> }.into_any(),
+                Some(Err(e)) => view! { <p class="tree-msg error">{e.message}</p> }.into_any(),
+                Some(Ok(list)) => {
+                    view! {
+                        <ul class="tree">
+                            {list
+                                .into_iter()
+                                .map(|db| {
+                                    let note = if db.is_template {
+                                        Some("樣板".to_owned())
+                                    } else if !db.can_connect {
+                                        Some("無法連入".to_owned())
+                                    } else {
+                                        None
+                                    };
+                                    let link = stored.get_value();
+                                    let node = NodeData {
+                                        label: db.name.clone(),
+                                        note,
+                                        icon: kind_icon("database"),
+                                        dim: db.is_template || !db.can_connect,
+                                        kind: if db.can_connect { NodeKind::Database } else { NodeKind::Leaf },
+                                        target: Some(ObjectRef {
+                                            link_id: link.id.clone(),
+                                            link_name: link.name.clone(),
+                                            db: link.database.clone(),
+                                            kind: "database".into(),
+                                            oid: db.oid,
+                                            name: db.name,
+                                        }),
+                                    };
+                                    view! { <TreeNode link=link node=node depth=0 current_db=current_db /> }
+                                })
+                                .collect_view()}
+                            <TreeNode link=stored.get_value() node=roles.clone() depth=0 current_db=current_db />
+                        </ul>
+                    }
+                        .into_any()
+                }
+            }}
+        </div>
+    }
+}
