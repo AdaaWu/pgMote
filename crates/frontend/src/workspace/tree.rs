@@ -5,7 +5,7 @@ use pgmote_shared::{
     ApiError, DatabaseItem, IndexItem, Items, LinkInfo, ObjectItem, RoleItem, SchemaItem, SearchResult,
 };
 
-use super::{ObjectRef, Ws};
+use super::{ObjectRef, TabKind, Ws};
 use crate::api::{self, ApiResult};
 
 #[derive(Clone)]
@@ -207,6 +207,17 @@ fn TreeNode(link: LinkInfo, node: NodeData, depth: usize, current_db: RwSignal<S
         None => toggle(),
     };
 
+    // 目前分頁開的物件就是這個節點時標示為選中
+    let selected = move || {
+        let target = node.with_value(|n| n.target.clone());
+        let active = ws.active.get();
+        ws.tabs.with(|tabs| {
+            tabs.iter().any(|tab| {
+                Some(tab.id) == active && matches!((&tab.kind, &target), (TabKind::Object(open), Some(t)) if open == t)
+            })
+        })
+    };
+
     let data = node.get_value();
     let indent = format!("{}px", 8 + depth * 14);
     view! {
@@ -214,6 +225,8 @@ fn TreeNode(link: LinkInfo, node: NodeData, depth: usize, current_db: RwSignal<S
             <div
                 class="tree-row"
                 class:dim=data.dim
+                class:selected=selected
+                aria-selected=move || selected().to_string()
                 style:padding-left=indent
                 tabindex="0"
                 on:click=move |_| activate()

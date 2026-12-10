@@ -5,6 +5,20 @@ use pgmote_shared::{ApiError, Diagnosis};
 use wasm_bindgen::JsCast;
 
 /// 顯示錯誤：訊息、欄位、資料庫原始訊息、下一步
+/// 品牌標誌與字標
+#[component]
+pub fn Brand() -> impl IntoView {
+    view! {
+        <p class="brand">
+            <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
+                <rect class="logo-bg" width="24" height="24" rx="6" />
+                <path class="logo-mark" d="M7 17V7.5l5 5.5 5-5.5V17" />
+            </svg>
+            <span class="wordmark">"pg"<span>"Mote"</span></span>
+        </p>
+    }
+}
+
 #[component]
 pub fn ErrorBox(#[prop(into)] error: Signal<Option<ApiError>>) -> impl IntoView {
     view! {

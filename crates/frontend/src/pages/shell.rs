@@ -8,6 +8,7 @@ use crate::{
         audit::AuditView,
         auth::{PasswordDialog, logout},
     },
+    ui::Brand,
     workspace::Workspace,
 };
 
@@ -27,7 +28,7 @@ pub fn Shell() -> impl IntoView {
     view! {
         <div class="shell">
             <header class="topbar">
-                <p class="brand">"pg" <span>"Mote"</span></p>
+                <Brand />
                 <nav>
                     <button class="nav-btn" class:active=move || !on_audit() on:click=move |_| navigate("/")>
                         "工作區"

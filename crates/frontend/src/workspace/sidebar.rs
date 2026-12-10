@@ -178,7 +178,8 @@ pub fn Sidebar() -> impl IntoView {
                                         }
                                     }
                                 >
-                                    <span class="dot"></span>
+                                    <span class="dot" title=move || if opened() { "已開啟" } else { "未開啟" }></span>
+                                    <span class="sr-only">{move || if opened() { "已開啟：" } else { "未開啟：" }}</span>
                                     <span class="conn-text">
                                         <span class="conn-name">{connection.name.clone()}</span>
                                         <span class="conn-sub mono">
@@ -235,7 +236,8 @@ pub fn Sidebar() -> impl IntoView {
                             <li class="conn-item">
                               <div class="conn open">
                                 <div class="conn-main">
-                                    <span class="dot"></span>
+                                    <span class="dot" title="已開啟"></span>
+                                    <span class="sr-only">"已開啟："</span>
                                     <span class="conn-text">
                                         <span class="conn-name">{link.name.clone()} <span class="tag plain">"臨時"</span></span>
                                         <span class="conn-sub mono">

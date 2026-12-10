@@ -6,7 +6,7 @@ use pgmote_shared::{ApiError, AuthStage, AuthState, LoginRequest, PasswordChange
 use crate::{
     api,
     ctx::{ctx, navigate},
-    ui::{ErrorBox, Modal},
+    ui::{Brand, ErrorBox, Modal},
 };
 
 fn mismatch() -> ApiError {
@@ -18,7 +18,7 @@ fn AuthCard(#[prop(into)] title: String, #[prop(into)] lead: String, children: C
     view! {
         <main class="auth-page">
             <section class="auth-card">
-                <p class="brand">"pg" <span>"Mote"</span></p>
+                <Brand />
                 <h1>{title}</h1>
                 <p class="muted">{lead}</p>
                 {children()}
