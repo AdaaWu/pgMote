@@ -1,0 +1,137 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-22.04
+            name: pgmote-linux-x86_64
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-22.04
+            name: pgmote-linux-arm64
+          - target: aarch64-apple-darwin
+            os: macos-14
+            name: pgmote-macos-arm64
+          - target: x86_64-pc-windows-msvc
+            os: windows-2022
+            name: pgmote-windows-x86_64.exe
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown,${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: trunk
+      - name: 安裝 arm64 交叉編譯工具
+        if: matrix.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+          {
+            echo "CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc"
+            echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc"
+          } >> "$GITHUB_ENV"
+      - name: 建置前端
+        run: trunk build --release
+        working-directory: crates/frontend
+      - name: 建置執行檔
+        run: cargo build --release --locked -p pgmote-server --target ${{ matrix.target }}
+      - name: 整理產物
+        run: |
+          mkdir -p out
+          src=target/${{ matrix.target }}/release/pgmote
+          [ -f "$src.exe" ] && src="$src.exe"
+          cp "$src" "out/${{ matrix.name }}"
+      - name: 體積檢查
+        run: scripts/check-size.sh "out/${{ matrix.name }}" 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: out/${{ matrix.name }}
+          if-no-files-found: error
+
+  docker:
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pgmote-linux-*
+          path: artifacts
+          merge-multiple: true
+      - name: 放進映像檔建置目錄
+        run: |
+          mkdir -p docker/bin/amd64 docker/bin/arm64
+          install -m 0755 artifacts/pgmote-linux-x86_64 docker/bin/amd64/pgmote
+          install -m 0755 artifacts/pgmote-linux-arm64 docker/bin/arm64/pgmote
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: 登入 GitHub 容器庫
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: 建置映像檔，版本標籤時才推送
+        uses: docker/build-push-action@v6
+        with:
+          context: docker
+          platforms: linux/amd64,linux/arm64
+          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          tags: ghcr.io/${{ github.repository_owner }}/pgmote:${{ github.ref_name }}
+      - name: 驗證映像檔以非 root 執行
+        run: |
+          docker buildx build --load --platform linux/amd64 -t pgmote:check docker
+          user=$(docker image inspect pgmote:check --format '{{.Config.User}}')
+          echo "執行帳號：$user"
+          [ "$user" = "65532:65532" ]
+          docker run -d --name pgmote-check -p 127.0.0.1:8432:8432 pgmote:check
+          sleep 3
+          docker logs pgmote-check
+          curl -fsk https://localhost:8432/api/health
+
+  release:
+    needs: [build, docker]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: 計算雜湊值
+        working-directory: dist
+        run: sha256sum pgmote-* > SHA256SUMS && cat SHA256SUMS
+      - name: 建立發行版本
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" dist/* --repo "${{ github.repository }}" --title "${{ github.ref_name }}" --generate-notes
