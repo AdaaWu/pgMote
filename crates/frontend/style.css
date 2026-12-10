@@ -1933,3 +1933,16 @@ table.data-edit .row-actions {
 .create-form .field.wide textarea {
   width: 100%;
 }
+
+/* 背景程序頁 */
+table.data tr.clickable {
+    cursor: pointer;
+}
+table.data tr.selected td {
+    background: var(--accent-soft, rgba(139, 120, 255, 0.12));
+}
+pre.job-output {
+    max-height: 360px;
+    overflow: auto;
+    white-space: pre-wrap;
+}

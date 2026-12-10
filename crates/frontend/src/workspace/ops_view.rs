@@ -1,7 +1,7 @@
 //! 物件操作面板：依物件種類列出操作，預覽語句後執行
 
 use leptos::{prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, DdlApplied, DdlPreview, FieldError};
+use pgmote_shared::{ApiError, DdlApplied, DdlPreview, FieldError, JobInfo};
 use serde_json::{Map, Value};
 
 use super::ObjectRef;
@@ -600,10 +600,13 @@ const VACUUM: Op = op(
         f("analyze", "同時更新統計（ANALYZE）", Ty::Bool),
         f("full", "完全重寫並歸還空間（FULL，會鎖表）", Ty::Bool),
         f("freeze", "凍結交易編號（FREEZE）", Ty::Bool),
+        VERBOSE,
     ],
 );
-const ANALYZE: Op = op("analyze", "ANALYZE 更新統計", &[]);
-const REINDEX: Op = op("reindex", "REINDEX 重建索引", &[f("concurrently", "不鎖寫入（CONCURRENTLY，較慢）", Ty::Bool)]);
+const VERBOSE: Field = f("verbose", "輸出進度訊息（VERBOSE）", Ty::Bool);
+const ANALYZE: Op = op("analyze", "ANALYZE 更新統計", &[VERBOSE]);
+const REINDEX: Op =
+    op("reindex", "REINDEX 重建索引", &[f("concurrently", "不鎖寫入（CONCURRENTLY，較慢）", Ty::Bool), VERBOSE]);
 const CLUSTER: Op = op("cluster", "CLUSTER 依索引重排", &[f("index", "索引名稱（留空沿用上次的叢集索引）", Ty::Opt)]);
 const TRUNCATE: Op = Op {
     action: "truncate",
@@ -920,6 +923,9 @@ fn OpForm(op: &'static Op, object: ObjectRef, on_done: Callback<DdlApplied>) -> 
     let error = RwSignal::new(None::<ApiError>);
     let busy = RwSignal::new(false);
     let done = RwSignal::new(None::<DdlApplied>);
+    let started = RwSignal::new(None::<JobInfo>);
+    // 費時的維護操作改在背景執行，可到背景程序頁看輸出與終止
+    let background = matches!(op.action, "vacuum" | "analyze" | "reindex" | "cluster");
 
     // 資料庫物件上的建立操作，要連到該資料庫執行且不帶對象
     let (db, target) = if object.kind == "database" {
@@ -959,7 +965,19 @@ fn OpForm(op: &'static Op, object: ObjectRef, on_done: Callback<DdlApplied>) -> 
             Err(e) => return error.set(Some(e)),
         };
         busy.set(true);
+        started.set(None);
         spawn_local(async move {
+            if background {
+                match api::post::<_, JobInfo>(&format!("{}/job", base.get_value()), &body).await {
+                    Ok(job) => {
+                        preview.set(None);
+                        started.set(Some(job));
+                    }
+                    Err(e) => error.set(Some(e)),
+                }
+                busy.set(false);
+                return;
+            }
             match api::post::<_, DdlApplied>(&format!("{}/apply", base.get_value()), &body).await {
                 Ok(applied) => {
                     preview.set(None);
@@ -1001,7 +1019,7 @@ fn OpForm(op: &'static Op, object: ObjectRef, on_done: Callback<DdlApplied>) -> 
                                     disabled=move || busy.get()
                                     on:click=do_apply
                                 >
-                                    "確認並執行"
+                                    {if background { "確認並在背景執行" } else { "確認並執行" }}
                                 </button>
                             </div>
                         }
@@ -1009,6 +1027,21 @@ fn OpForm(op: &'static Op, object: ObjectRef, on_done: Callback<DdlApplied>) -> 
             }}
             {move || {
                 done.get().map(|applied| view! { <p class="notice ok">{format!("✓ 已完成：{}", applied.summary)}</p> })
+            }}
+            {move || {
+                started
+                    .get()
+                    .map(|job| {
+                        view! {
+                            <p class="notice ok">
+                                {format!("已在背景執行：{}。", job.title)}
+                                <a href="#" on:click=move |e| {
+                                    e.prevent_default();
+                                    crate::ctx::navigate("/jobs");
+                                }>"到背景程序頁看輸出"</a>
+                            </p>
+                        }
+                    })
             }}
         </div>
     }

@@ -7,6 +7,7 @@ use crate::{
     pages::{
         audit::AuditView,
         auth::{PasswordDialog, logout},
+        jobs::JobsView,
     },
     prefs::{Prefs, PrefsDialog},
     ui::Brand,
@@ -20,10 +21,11 @@ pub fn Shell() -> impl IntoView {
     let prefs = Prefs::new();
     provide_context(prefs);
     let on_audit = move || route.get() == "/audit";
+    let on_jobs = move || route.get() == "/jobs";
 
     Effect::new(move |_| {
         let path = route.get();
-        if path != "/" && path != "/audit" {
+        if path != "/" && path != "/audit" && path != "/jobs" {
             navigate("/");
         }
     });
@@ -33,11 +35,14 @@ pub fn Shell() -> impl IntoView {
             <header class="topbar">
                 <Brand />
                 <nav>
-                    <button class="nav-btn" class:active=move || !on_audit() on:click=move |_| navigate("/")>
+                    <button class="nav-btn" class:active=move || !on_audit() && !on_jobs() on:click=move |_| navigate("/")>
                         "工作區"
                     </button>
                     <button class="nav-btn" class:active=on_audit on:click=move |_| navigate("/audit")>
                         "稽核紀錄"
+                    </button>
+                    <button class="nav-btn" class:active=on_jobs on:click=move |_| navigate("/jobs")>
+                        "背景程序"
                     </button>
                 </nav>
                 <div class="topbar-end">
@@ -53,12 +58,17 @@ pub fn Shell() -> impl IntoView {
                 </div>
             </header>
             <div class="shell-body">
-                <div class="shell-pane" class:hidden=on_audit>
+                <div class="shell-pane" class:hidden=move || on_audit() || on_jobs()>
                     <Workspace />
                 </div>
                 <Show when=on_audit>
                     <div class="shell-pane">
                         <AuditView />
+                    </div>
+                </Show>
+                <Show when=on_jobs>
+                    <div class="shell-pane">
+                        <JobsView />
                     </div>
                 </Show>
             </div>

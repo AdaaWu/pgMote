@@ -22,6 +22,9 @@ const EVENTS: &[(&str, &str)] = &[
     ("link.opened", "開啟連線"),
     ("sql.statement", "結構變更或刪除語句"),
     ("wizard.applied", "精靈執行語句"),
+    ("ddl.changed", "物件操作"),
+    ("data.imported", "匯入資料"),
+    ("data.exported", "匯出資料"),
 ];
 
 fn event_label(code: &str) -> &str {
