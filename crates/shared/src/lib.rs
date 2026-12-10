@@ -695,6 +695,10 @@ pub struct ExplainResult {
     pub tx: String,
 }
 
+fn yes() -> bool {
+    true
+}
+
 /// 物件操作的對象；伺服器用 oid 查出名稱
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DdlTarget {
@@ -932,6 +936,53 @@ pub enum DdlAction {
     EnableEventTrigger {
         enabled: bool,
     },
+    CreatePolicy {
+        name: String,
+        /// all、select、insert、update、delete
+        command: String,
+        #[serde(default = "yes")]
+        permissive: bool,
+        #[serde(default)]
+        roles: Vec<String>,
+        using: Option<String>,
+        with_check: Option<String>,
+    },
+    RowSecurity {
+        enabled: bool,
+        #[serde(default)]
+        force: bool,
+    },
+    CreatePublication {
+        name: String,
+        #[serde(default)]
+        all_tables: bool,
+        /// schema.資料表
+        #[serde(default)]
+        tables: Vec<String>,
+        /// insert、update、delete、truncate；空的代表全部
+        #[serde(default)]
+        publish: Vec<String>,
+    },
+    PublicationAddTable {
+        table: String,
+    },
+    PublicationDropTable {
+        table: String,
+    },
+    CreateSubscription {
+        name: String,
+        conninfo: String,
+        publications: Vec<String>,
+        /// 建立時就連到來源、建立複寫槽並啟用
+        #[serde(default)]
+        connect: bool,
+    },
+    EnableSubscription {
+        enabled: bool,
+    },
+    RefreshSubscription,
+    /// 讓訂閱不再對應來源的複寫槽，之後刪除訂閱不需連到來源
+    DetachSlot,
     CreateLanguage {
         name: String,
         #[serde(default)]

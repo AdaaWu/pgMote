@@ -390,6 +390,18 @@ async fn table(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
     for comment in column_comments {
         sql.push_str(&comment);
     }
+    let security = client
+        .query_one(
+            "SELECT c.relrowsecurity, c.relforcerowsecurity FROM pg_catalog.pg_class c WHERE c.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    if security.get::<_, bool>(0) {
+        sql.push_str(&format!("\nALTER TABLE {name} ENABLE ROW LEVEL SECURITY;\n"));
+    }
+    if security.get::<_, bool>(1) {
+        sql.push_str(&format!("ALTER TABLE {name} FORCE ROW LEVEL SECURITY;\n"));
+    }
     Ok(Some(definition(Kind::Table, oid, name, sql)))
 }
 

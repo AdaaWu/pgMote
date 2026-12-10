@@ -73,6 +73,9 @@ pub fn kind_label(kind: Kind) -> &'static str {
         Kind::Trigger => "觸發器",
         Kind::EventTrigger => "事件觸發器",
         Kind::Language => "程序語言",
+        Kind::Policy => "原則",
+        Kind::Publication => "發布",
+        Kind::Subscription => "訂閱",
     }
 }
 
@@ -175,6 +178,24 @@ pub async fn resolve(client: &Client, kind: Kind, oid: u32) -> Result<Option<Tar
         Kind::Language => {
             "SELECT pg_catalog.quote_ident(l.lanname), NULL::text, NULL::text, ''::text, l.lanname::text
              FROM pg_catalog.pg_language l WHERE l.oid = $1"
+        }
+        Kind::Policy => {
+            "SELECT pg_catalog.quote_ident(p.polname), pg_catalog.quote_ident(n.nspname),
+                    pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname),
+                    p.polcmd::text, n.nspname || '.' || c.relname || '.' || p.polname
+             FROM pg_catalog.pg_policy p
+             JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE p.oid = $1"
+        }
+        Kind::Publication => {
+            "SELECT pg_catalog.quote_ident(p.pubname), NULL::text, NULL::text,
+                    CASE WHEN p.puballtables THEN 'all' ELSE '' END, p.pubname::text
+             FROM pg_catalog.pg_publication p WHERE p.oid = $1"
+        }
+        Kind::Subscription => {
+            "SELECT pg_catalog.quote_ident(s.subname), NULL::text, NULL::text, ''::text, s.subname::text
+             FROM pg_catalog.pg_subscription s WHERE s.oid = $1"
         }
         Kind::Database | Kind::Role => return Ok(None),
     };
@@ -379,6 +400,37 @@ async fn trigger_function_ok(client: &Client, text: &str, returns: &str) -> OpRe
     }
 }
 
+/// 原則套用的角色：已存在的角色或保留字
+async fn roles_ok(client: &Client, roles: &[String]) -> OpResult<String> {
+    let mut list = Vec::new();
+    for role in roles.iter().map(|r| r.trim()).filter(|r| !r.is_empty()) {
+        let upper = role.to_ascii_uppercase();
+        if ["PUBLIC", "CURRENT_USER", "SESSION_USER", "CURRENT_ROLE"].contains(&upper.as_str()) {
+            list.push(upper);
+            continue;
+        }
+        let exists: bool = client
+            .query_one("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1)", &[&role])
+            .await?
+            .get(0);
+        if !exists {
+            return invalid("roles", format!("找不到角色「{role}」"));
+        }
+        list.push(quote(role));
+    }
+    Ok(list.join(", "))
+}
+
+fn publish_ok(publish: &[String]) -> OpResult<Option<String>> {
+    if publish.is_empty() {
+        return Ok(None);
+    }
+    if publish.iter().any(|p| !["insert", "update", "delete", "truncate"].contains(&p.as_str())) {
+        return invalid("publish", "必須是 insert、update、delete、truncate");
+    }
+    Ok(Some(publish.join(", ")))
+}
+
 /// ALTER、DROP、COMMENT 用的物件關鍵字；約束、規則、轉型另外處理
 fn word(target: &Target) -> Option<&'static str> {
     Some(match target.kind {
@@ -398,6 +450,8 @@ fn word(target: &Target) -> Option<&'static str> {
         Kind::Tablespace => "TABLESPACE",
         Kind::EventTrigger => "EVENT TRIGGER",
         Kind::Language => "LANGUAGE",
+        Kind::Publication => "PUBLICATION",
+        Kind::Subscription => "SUBSCRIPTION",
         _ => return None,
     })
 }
@@ -457,6 +511,9 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 (Kind::Rule, _) => {
                     format!("ALTER RULE {} ON {} RENAME TO {new};", t.name, t.table.as_deref().unwrap_or_default())
                 }
+                (Kind::Policy, _) => {
+                    format!("ALTER POLICY {} ON {} RENAME TO {new};", t.name, t.table.as_deref().unwrap_or_default())
+                }
                 (Kind::Trigger, _) => {
                     format!("ALTER TRIGGER {} ON {} RENAME TO {new};", t.name, t.table.as_deref().unwrap_or_default())
                 }
@@ -483,6 +540,8 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                     Kind::Tablespace,
                     Kind::EventTrigger,
                     Kind::Language,
+                    Kind::Publication,
+                    Kind::Subscription,
                 ],
             )?;
             let role = name_ok("role", role)?;
@@ -526,6 +585,7 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 (Kind::Constraint, _) => format!("CONSTRAINT {} ON {}", t.name, t.table.as_deref().unwrap_or_default()),
                 (Kind::Rule, _) => format!("RULE {} ON {}", t.name, t.table.as_deref().unwrap_or_default()),
                 (Kind::Trigger, _) => format!("TRIGGER {} ON {}", t.name, t.table.as_deref().unwrap_or_default()),
+                (Kind::Policy, _) => format!("POLICY {} ON {}", t.name, t.table.as_deref().unwrap_or_default()),
                 (Kind::Cast, _) => format!("CAST {}", t.name),
                 (_, Some(word)) => format!("{word} {}", t.name),
                 _ => return invalid("action", "這種物件不支援這個操作"),
@@ -853,6 +913,129 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             }
             sql.push(';');
             built(sql, format!("建立程序語言 {name}"))
+        }
+        DdlAction::CreatePolicy { name, command, permissive, roles, using, with_check } => {
+            let t = need(target, &[Kind::Table])?;
+            let quoted = name_ok("name", name)?;
+            let command = match command.as_str() {
+                "all" | "select" | "insert" | "update" | "delete" => command.to_ascii_uppercase(),
+                _ => return invalid("command", "指令必須是 all、select、insert、update、delete 之一"),
+            };
+            let using = optional_expr("using", using.as_deref())?;
+            let with_check = optional_expr("with_check", with_check.as_deref())?;
+            if command == "INSERT" && using.is_some() {
+                return invalid("using", "INSERT 原則只能用 WITH CHECK");
+            }
+            if (command == "SELECT" || command == "DELETE") && with_check.is_some() {
+                return invalid("with_check", "SELECT 與 DELETE 原則只能用 USING");
+            }
+            let kind = if *permissive { "PERMISSIVE" } else { "RESTRICTIVE" };
+            let mut sql = format!("CREATE POLICY {quoted} ON {}\nAS {kind}\nFOR {command}", t.name);
+            let roles = roles_ok(client, roles).await?;
+            if !roles.is_empty() {
+                sql.push_str(&format!("\nTO {roles}"));
+            }
+            if let Some(using) = using {
+                sql.push_str(&format!("\nUSING ({using})"));
+            }
+            if let Some(check) = with_check {
+                sql.push_str(&format!("\nWITH CHECK ({check})"));
+            }
+            sql.push(';');
+            built(sql, format!("建立原則{}", label(t)))
+        }
+        DdlAction::RowSecurity { enabled, force } => {
+            let t = need(target, &[Kind::Table])?;
+            let sql = match (enabled, force) {
+                (true, true) => format!("ALTER TABLE {} ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY;", t.name),
+                (true, false) => {
+                    format!("ALTER TABLE {} ENABLE ROW LEVEL SECURITY, NO FORCE ROW LEVEL SECURITY;", t.name)
+                }
+                (false, _) => {
+                    format!("ALTER TABLE {} DISABLE ROW LEVEL SECURITY, NO FORCE ROW LEVEL SECURITY;", t.name)
+                }
+            };
+            built(sql, format!("設定列層級安全{}", label(t)))
+        }
+        DdlAction::CreatePublication { name, all_tables, tables, publish } => {
+            if target.is_some() {
+                return invalid("action", "這種物件不支援這個操作");
+            }
+            let quoted = name_ok("name", name)?;
+            let mut sql = format!("CREATE PUBLICATION {quoted}");
+            if *all_tables {
+                if !tables.is_empty() {
+                    return invalid("tables", "全部資料表時不用另外指定資料表");
+                }
+                sql.push_str(" FOR ALL TABLES");
+            } else if !tables.is_empty() {
+                let mut list = Vec::new();
+                for table in tables {
+                    list.push(table_ok(client, "tables", table).await?.0);
+                }
+                sql.push_str(&format!(" FOR TABLE {}", list.join(", ")));
+            }
+            if let Some(publish) = publish_ok(publish)? {
+                sql.push_str(&format!(" WITH (publish = {})", literal(&publish)));
+            }
+            sql.push(';');
+            built(sql, format!("建立發布 {name}"))
+        }
+        DdlAction::PublicationAddTable { table } | DdlAction::PublicationDropTable { table } => {
+            let t = need(target, &[Kind::Publication])?;
+            if t.subkind == "all" {
+                return invalid("action", "全部資料表的發布不能個別加入或移除資料表");
+            }
+            let (table, _) = table_ok(client, "table", table).await?;
+            let (word, what) = if matches!(action, DdlAction::PublicationAddTable { .. }) {
+                ("ADD", "加入")
+            } else {
+                ("DROP", "移除")
+            };
+            built(format!("ALTER PUBLICATION {} {word} TABLE {table};", t.name), format!("{what}資料表{}", label(t)))
+        }
+        DdlAction::CreateSubscription { name, conninfo, publications, connect } => {
+            if target.is_some() {
+                return invalid("action", "這種物件不支援這個操作");
+            }
+            let quoted = name_ok("name", name)?;
+            let conninfo = conninfo.trim();
+            if conninfo.is_empty() || conninfo.len() > 10_000 || conninfo.contains(['\n', '\r', '\0']) {
+                return invalid("conninfo", "連線字串必須是 1 到 10000 位元組且不可換行");
+            }
+            let mut list = Vec::new();
+            for publication in publications.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+                list.push(name_ok("publications", publication)?);
+            }
+            if list.is_empty() {
+                return invalid("publications", "至少填一個發布名稱");
+            }
+            let mut sql = format!(
+                "CREATE SUBSCRIPTION {quoted}\nCONNECTION {}\nPUBLICATION {}",
+                literal(conninfo),
+                list.join(", ")
+            );
+            if !*connect {
+                sql.push_str("\nWITH (connect = false)");
+            }
+            sql.push(';');
+            built(sql, format!("建立訂閱 {name}"))
+        }
+        DdlAction::EnableSubscription { enabled } => {
+            let t = need(target, &[Kind::Subscription])?;
+            let word = if *enabled { "ENABLE" } else { "DISABLE" };
+            built(
+                format!("ALTER SUBSCRIPTION {} {word};", t.name),
+                format!("{}{}", if *enabled { "啟用" } else { "停用" }, label(t)),
+            )
+        }
+        DdlAction::RefreshSubscription => {
+            let t = need(target, &[Kind::Subscription])?;
+            built(format!("ALTER SUBSCRIPTION {} REFRESH PUBLICATION;", t.name), format!("重新整理{}", label(t)))
+        }
+        DdlAction::DetachSlot => {
+            let t = need(target, &[Kind::Subscription])?;
+            built(format!("ALTER SUBSCRIPTION {} SET (slot_name = NONE);", t.name), format!("解除複寫槽{}", label(t)))
         }
         DdlAction::DetachPartition => {
             let t = need(target, &[Kind::Table])?;

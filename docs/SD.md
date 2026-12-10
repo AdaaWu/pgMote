@@ -582,7 +582,7 @@ flowchart TD
 | 50 | POST | `/api/links/{lid}/db/{db}/ddl/preview` | 預覽物件操作語句（P2） | 17.4–17.9 |
 | 51 | POST | `/api/links/{lid}/db/{db}/ddl/apply` | 執行物件操作語句（P2） | 17.10–17.12 |
 
-路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`。
+路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`。
 
 ### 詳細設計
 
@@ -1903,6 +1903,7 @@ GET /api/links/{lid}/db/{db}/list?kind=sequence&parent=2200
 - 資料表層：`constraint`、`rule`、`partition`，`parent` 是資料表的 oid。
 - 資料庫層：`extension`、`cast`、`available_extension`、`event_trigger`、`language`，不帶 `parent`；`cast` 只列使用者建立的轉型。
 - 程式類（P2）：schema 層另有 `function`、`procedure`、`trigger_function`，回傳的物件種類都是 `function`，`note` 是參數；資料表層另有 `trigger`。
+- 安全與複寫類（P2）：資料表層另有 `policy`；資料庫層另有 `publication`、`subscription`（只列目前資料庫的訂閱，讀取需要 superuser）。
 - 叢集層：`tablespace`，不帶 `parent`。
 
 **Response (200)**：與端點 18 相同的物件清單；`note` 是補充說明，例如型別種類、擴充套件版本、分割範圍。
@@ -1934,6 +1935,7 @@ POST /api/links/{lid}/db/{db}/ddl/preview
 - 建立：`create_sequence`、`create_enum`、`create_composite`、`create_range`、`create_domain`、`create_extension`、`create_matview`、`create_partition`、`add_constraint`、`create_rule`、`create_tablespace`、`create_collation`、`create_cast`、`create_statistics`。
 - 修改：`alter_sequence`、`add_enum_value`、`rename_enum_value`、`add_attribute`、`drop_attribute`、`domain_default`、`domain_not_null`、`add_domain_check`、`drop_constraint`、`validate_constraint`、`update_extension`、`refresh`、`attach_partition`、`detach_partition`。
 - 程式類（P2）：`create_function`、`create_procedure`、`create_trigger_function`（對象 schema）、`create_trigger`（對象資料表或檢視）、`enable_trigger`、`create_event_trigger`、`enable_event_trigger`、`create_language`（對象 `null`）。函式本體用不與內容衝突的錢號引號包住。
+- 安全與複寫類（P2）：`create_policy`、`row_security`（對象資料表）、`create_publication`、`create_subscription`（對象 `null`）、`publication_add_table`、`publication_drop_table`、`enable_subscription`、`refresh_subscription`。訂閱的連線字串只在預覽與執行時出現；SQL 定義把密碼換成 `********` 並改為 `connect = false`，重放時不會連到來源。
 
 **Response (200)**：
 
@@ -2009,6 +2011,8 @@ POST /api/links/{lid}/db/{db}/ddl/apply
 | 函式參數 | 0 到 10000 位元組；括號成對、不可含分號 | 18.1 |
 | 函式回傳型別 | 資料庫認得的型別，或 `SETOF 型別`、`TABLE(…)` | 18.1 |
 | 觸發器函式 | 必須存在且回傳 `trigger`（事件觸發器為 `event_trigger`） | 18.3 |
+| 原則套用角色 | 已存在的角色或 `PUBLIC`、`CURRENT_USER` | 19.1 |
+| 訂閱連線字串 | 1 到 10000 位元組；不可含換行 | 19.5 |
 
 ## 🎨 前端設計
 
@@ -2443,6 +2447,18 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 18.7 | 觸發器、事件觸發器、語言看 SQL 定義 | 定義可直接在空資料庫重放 |
 | 18.8 | 參數填 `int); DROP TABLE x; --` | 422，資料表 x 仍存在 |
 
+### 19 安全與複寫類物件（P2）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 19.1 | 對資料表建立原則，指定角色、USING 與 WITH CHECK | 資料表下的原則清單多一筆；定義可重放 |
+| 19.2 | 開啟資料表的列層級安全與強制模式 | 資料表定義多出 `ENABLE`／`FORCE ROW LEVEL SECURITY` |
+| 19.3 | 建立指定資料表的發布，再加入、移除資料表 | 發布定義的資料表清單隨之變動 |
+| 19.4 | 建立全部資料表的發布 | 定義為 `FOR ALL TABLES` |
+| 19.5 | 建立不連線的訂閱，連線字串含密碼 | 訂閱清單多一筆；SQL 定義看不到密碼 |
+| 19.6 | 啟用與停用訂閱 | 清單標示隨之變動 |
+| 19.7 | 原則的角色填 `x; DROP TABLE y` | 422，資料表 y 仍存在 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -2495,6 +2511,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-10 · Claude（21）（1 則）
+
+- P2 安全與複寫類物件：原則、列層級安全、發布、訂閱的檢視與操作；沿用端點 49 到 51，新增驗收條件 19。
+  📍 [列出結構類物件](#49-列出結構類物件p2)
 
 ### 2026-12-10 · Claude（20）（1 則）
 

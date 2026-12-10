@@ -29,10 +29,13 @@ pub enum Kind {
     Trigger,
     EventTrigger,
     Language,
+    Policy,
+    Publication,
+    Subscription,
 }
 
 /// 全部種類
-pub const KINDS: [Kind; 21] = [
+pub const KINDS: [Kind; 24] = [
     Kind::Database,
     Kind::Schema,
     Kind::Table,
@@ -54,6 +57,9 @@ pub const KINDS: [Kind; 21] = [
     Kind::Trigger,
     Kind::EventTrigger,
     Kind::Language,
+    Kind::Policy,
+    Kind::Publication,
+    Kind::Subscription,
 ];
 
 impl Kind {
@@ -84,6 +90,9 @@ impl Kind {
             Self::Trigger => "trigger",
             Self::EventTrigger => "event_trigger",
             Self::Language => "language",
+            Self::Policy => "policy",
+            Self::Publication => "publication",
+            Self::Subscription => "subscription",
         }
     }
 
@@ -106,6 +115,9 @@ impl Kind {
             Self::Trigger => "pg_trigger",
             Self::EventTrigger => "pg_event_trigger",
             Self::Language => "pg_language",
+            Self::Policy => "pg_policy",
+            Self::Publication => "pg_publication",
+            Self::Subscription => "pg_subscription",
         }
     }
 }
@@ -327,6 +339,15 @@ named AS (
     FROM resolved x
     JOIN pg_catalog.pg_language g ON x.classid = 'pg_catalog.pg_language'::regclass AND g.oid = x.objid
     UNION ALL
+    SELECT 'policy', y.oid,
+           pg_catalog.quote_ident(y.polname) || ' ON ' || y.polrelid::pg_catalog.regclass::text, x.deptype
+    FROM resolved x
+    JOIN pg_catalog.pg_policy y ON x.classid = 'pg_catalog.pg_policy'::regclass AND y.oid = x.objid
+    UNION ALL
+    SELECT 'publication', b.oid, pg_catalog.quote_ident(b.pubname), x.deptype
+    FROM resolved x
+    JOIN pg_catalog.pg_publication b ON x.classid = 'pg_catalog.pg_publication'::regclass AND b.oid = x.objid
+    UNION ALL
     SELECT 'schema', n.oid, pg_catalog.quote_ident(n.nspname), x.deptype
     FROM resolved x
     JOIN pg_catalog.pg_namespace n ON x.classid = 'pg_catalog.pg_namespace'::regclass AND n.oid = x.objid
@@ -354,7 +375,7 @@ async fn dependency_rows(client: &Client, raw: &str, oid: u32, kind: Kind) -> Re
 pub async fn dependencies(client: &Client, kind: Kind, oid: u32) -> Result<Dependencies, Error> {
     let catalog = format!("'pg_catalog.{}'::regclass", kind.catalog());
     let (depends_on, dependents) = match kind {
-        Kind::Database | Kind::Tablespace => {
+        Kind::Database | Kind::Tablespace | Kind::Subscription => {
             return Ok(Dependencies { depends_on: Vec::new(), dependents: Vec::new() });
         }
         Kind::Role => (

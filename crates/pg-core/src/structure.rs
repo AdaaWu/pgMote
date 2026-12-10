@@ -29,6 +29,11 @@ pub enum ListKind {
     /// 資料庫層
     EventTrigger,
     Language,
+    /// 資料表層
+    Policy,
+    /// 資料庫層
+    Publication,
+    Subscription,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +65,9 @@ impl ListKind {
             "trigger" => Self::Trigger,
             "event_trigger" => Self::EventTrigger,
             "language" => Self::Language,
+            "policy" => Self::Policy,
+            "publication" => Self::Publication,
+            "subscription" => Self::Subscription,
             _ => return None,
         })
     }
@@ -67,7 +75,13 @@ impl ListKind {
     pub fn needs_parent(self) -> bool {
         matches!(
             self,
-            Self::InSchema(_) | Self::Constraint | Self::Rule | Self::Partition | Self::Function(_) | Self::Trigger
+            Self::InSchema(_)
+                | Self::Constraint
+                | Self::Rule
+                | Self::Partition
+                | Self::Function(_)
+                | Self::Trigger
+                | Self::Policy
         )
     }
 }
@@ -266,6 +280,38 @@ pub async fn list(client: &Client, kind: ListKind, parent: u32) -> Result<Vec<Ob
              WHERE $1::oid IS NOT NULL
              ORDER BY 2",
             "language",
+        ),
+        ListKind::Policy => (
+            "SELECT p.oid, p.polname::text, pg_catalog.pg_get_userbyid(c.relowner)::text,
+                    CASE p.polcmd WHEN 'r' THEN 'SELECT' WHEN 'a' THEN 'INSERT' WHEN 'w' THEN 'UPDATE'
+                         WHEN 'd' THEN 'DELETE' ELSE 'ALL' END
+                    || CASE WHEN p.polpermissive THEN '' ELSE ' · 限制型' END
+                    || CASE WHEN c.relrowsecurity THEN '' ELSE ' · 資料表未開啟列層級安全' END
+             FROM pg_catalog.pg_policy p
+             JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+             WHERE p.polrelid = $1
+             ORDER BY 2",
+            "policy",
+        ),
+        ListKind::Publication => (
+            "SELECT p.oid, p.pubname::text, pg_catalog.pg_get_userbyid(p.pubowner)::text,
+                    CASE WHEN p.puballtables THEN '全部資料表'
+                         ELSE (SELECT pg_catalog.count(*) FROM pg_catalog.pg_publication_rel r WHERE r.prpubid = p.oid)
+                              || ' 張資料表' END
+             FROM pg_catalog.pg_publication p
+             WHERE $1::oid IS NOT NULL
+             ORDER BY 2",
+            "publication",
+        ),
+        ListKind::Subscription => (
+            "SELECT s.oid, s.subname::text, pg_catalog.pg_get_userbyid(s.subowner)::text,
+                    pg_catalog.array_to_string(s.subpublications, ', ')
+                    || CASE WHEN s.subenabled THEN '' ELSE ' · 已停用' END
+             FROM pg_catalog.pg_subscription s
+             WHERE s.subdbid = (SELECT d.oid FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database())
+               AND $1::oid IS NOT NULL
+             ORDER BY 2",
+            "subscription",
         ),
     };
     let rows = client.query(sql, &[&parent]).await?;
@@ -735,6 +781,176 @@ async fn language(client: &Client, oid: u32) -> Result<Option<Definition>, Error
     Ok(Some(definition(Kind::Language, oid, name, sql)))
 }
 
+async fn policy(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(p.polname),
+                    pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname),
+                    p.polpermissive,
+                    CASE p.polcmd WHEN 'r' THEN 'SELECT' WHEN 'a' THEN 'INSERT' WHEN 'w' THEN 'UPDATE'
+                         WHEN 'd' THEN 'DELETE' ELSE 'ALL' END,
+                    (SELECT pg_catalog.string_agg(
+                                CASE WHEN r = 0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(r)) END,
+                                ', ' ORDER BY 1)
+                     FROM pg_catalog.unnest(p.polroles) r),
+                    pg_catalog.pg_get_expr(p.polqual, p.polrelid),
+                    pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid),
+                    pg_catalog.obj_description(p.oid, 'pg_policy')
+             FROM pg_catalog.pg_policy p
+             JOIN pg_catalog.pg_class c ON c.oid = p.polrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE p.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let (name, table): (String, String) = (row.get(0), row.get(1));
+    let kind = if row.get::<_, bool>(2) { "PERMISSIVE" } else { "RESTRICTIVE" };
+    let mut sql = format!("CREATE POLICY {name} ON {table}\n    AS {kind}\n    FOR {}", row.get::<_, String>(3));
+    if let Some(roles) = row.get::<_, Option<String>>(4) {
+        sql.push_str(&format!("\n    TO {roles}"));
+    }
+    if let Some(using) = row.get::<_, Option<String>>(5) {
+        sql.push_str(&format!("\n    USING ({using})"));
+    }
+    if let Some(check) = row.get::<_, Option<String>>(6) {
+        sql.push_str(&format!("\n    WITH CHECK ({check})"));
+    }
+    sql.push_str(";\n");
+    if let Some(text) = row.get::<_, Option<String>>(7) {
+        sql.push_str(&format!("\nCOMMENT ON POLICY {name} ON {table} IS {};\n", literal(&text)));
+    }
+    Ok(Some(definition(Kind::Policy, oid, format!("{name} ON {table}"), sql)))
+}
+
+async fn publication(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(p.pubname), p.puballtables,
+                    pg_catalog.concat_ws(', ',
+                        CASE WHEN p.pubinsert THEN 'insert' END, CASE WHEN p.pubupdate THEN 'update' END,
+                        CASE WHEN p.pubdelete THEN 'delete' END, CASE WHEN p.pubtruncate THEN 'truncate' END),
+                    p.pubviaroot,
+                    (SELECT pg_catalog.string_agg(
+                                pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname),
+                                ', ' ORDER BY n.nspname, c.relname)
+                     FROM pg_catalog.pg_publication_rel r
+                     JOIN pg_catalog.pg_class c ON c.oid = r.prrelid
+                     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                     WHERE r.prpubid = p.oid),
+                    pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(p.pubowner)),
+                    pg_catalog.obj_description(p.oid, 'pg_publication')
+             FROM pg_catalog.pg_publication p
+             WHERE p.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    let mut sql = format!("CREATE PUBLICATION {name}");
+    if row.get::<_, bool>(1) {
+        sql.push_str(" FOR ALL TABLES");
+    } else if let Some(tables) = row.get::<_, Option<String>>(4) {
+        sql.push_str(&format!("\n    FOR TABLE {tables}"));
+    }
+    let mut options = vec![format!("publish = {}", literal(&row.get::<_, String>(2)))];
+    if row.get::<_, bool>(3) {
+        options.push("publish_via_partition_root = true".into());
+    }
+    sql.push_str(&format!("\n    WITH ({});\n", options.join(", ")));
+    // PostgreSQL 15 起可發布整個 schema
+    let schemas = client
+        .query_opt("SELECT pg_catalog.to_regclass('pg_catalog.pg_publication_namespace') IS NOT NULL", &[])
+        .await?
+        .is_some_and(|row| row.get::<_, bool>(0));
+    if schemas {
+        let rows = client
+            .query(
+                "SELECT pg_catalog.quote_ident(n.nspname)
+                 FROM pg_catalog.pg_publication_namespace x
+                 JOIN pg_catalog.pg_namespace n ON n.oid = x.pnnspid
+                 WHERE x.pnpubid = $1 ORDER BY 1",
+                &[&oid],
+            )
+            .await?;
+        for row in &rows {
+            sql.push_str(&format!("\nALTER PUBLICATION {name} ADD TABLES IN SCHEMA {};\n", row.get::<_, String>(0)));
+        }
+    }
+    sql.push_str(&tail("PUBLICATION", &name, row.get(5), row.get(6)));
+    Ok(Some(definition(Kind::Publication, oid, name, sql)))
+}
+
+/// 把連線字串裡的密碼換成星號
+pub fn mask_conninfo(conninfo: &str) -> String {
+    let mut out = String::new();
+    let mut rest = conninfo;
+    while let Some(at) = rest.find("password") {
+        let (before, after) = rest.split_at(at);
+        out.push_str(before);
+        let after_key = &after["password".len()..];
+        let trimmed = after_key.trim_start();
+        let Some(value) = trimmed.strip_prefix('=') else {
+            out.push_str("password");
+            rest = after_key;
+            continue;
+        };
+        let value = value.trim_start();
+        let end = if let Some(quoted) = value.strip_prefix('\'') {
+            let mut escaped = false;
+            let mut close = quoted.len();
+            for (i, c) in quoted.char_indices() {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '\'' {
+                    close = i;
+                    break;
+                }
+            }
+            (close + 2).min(value.len())
+        } else {
+            value.find(char::is_whitespace).unwrap_or(value.len())
+        };
+        out.push_str("password=********");
+        rest = &value[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+async fn subscription(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(s.subname), s.subconninfo,
+                    (SELECT pg_catalog.string_agg(pg_catalog.quote_ident(p), ', ') FROM pg_catalog.unnest(s.subpublications) p),
+                    s.subslotname::text, s.subenabled,
+                    pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(s.subowner)),
+                    pg_catalog.obj_description(s.oid, 'pg_subscription')
+             FROM pg_catalog.pg_subscription s
+             WHERE s.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    let slot = match row.get::<_, Option<String>>(3) {
+        Some(slot) => literal(&slot),
+        None => "NONE".to_owned(),
+    };
+    let mut sql = format!(
+        "-- 連線字串中的密碼已遮蔽，重放前請改成實際密碼\n-- 重放時不連到來源；確認後再啟用\nCREATE SUBSCRIPTION {name}\n    CONNECTION {}\n    PUBLICATION {}\n    WITH (connect = false, slot_name = {slot});\n",
+        literal(&mask_conninfo(&row.get::<_, String>(1))),
+        row.get::<_, String>(2)
+    );
+    if row.get::<_, bool>(4) {
+        sql.push_str(&format!("\n-- 原本為啟用狀態\n-- ALTER SUBSCRIPTION {name} ENABLE;\n"));
+    }
+    sql.push_str(&tail("SUBSCRIPTION", &name, row.get(5), row.get(6)));
+    Ok(Some(definition(Kind::Subscription, oid, name, sql)))
+}
+
 async fn statistics(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
     let row = client
         .query_opt(
@@ -770,6 +986,9 @@ pub async fn definition_of(client: &Client, kind: Kind, oid: u32) -> Result<Opti
         Kind::Trigger => trigger(client, oid).await,
         Kind::EventTrigger => event_trigger(client, oid).await,
         Kind::Language => language(client, oid).await,
+        Kind::Policy => policy(client, oid).await,
+        Kind::Publication => publication(client, oid).await,
+        Kind::Subscription => subscription(client, oid).await,
         _ => Ok(None),
     }
 }
