@@ -1618,6 +1618,7 @@ version = "0.0.1"
 dependencies = [
  "futures-util",
  "pgmote-shared",
+ "postgres-protocol",
  "rustls",
  "tokio",
  "tokio-postgres",

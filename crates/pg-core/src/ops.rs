@@ -238,7 +238,11 @@ pub async fn resolve(client: &Client, kind: Kind, oid: u32) -> Result<Option<Tar
                     pg_catalog.quote_ident(n.nspname), NULL::text, ''::text, n.nspname || '.' || x.tmplname
              FROM pg_catalog.pg_ts_template x JOIN pg_catalog.pg_namespace n ON n.oid = x.tmplnamespace WHERE x.oid = $1"
         }
-        Kind::Database | Kind::Role => return Ok(None),
+        Kind::Role => {
+            "SELECT pg_catalog.quote_ident(r.rolname), NULL::text, NULL::text, ''::text, r.rolname::text
+             FROM pg_catalog.pg_roles r WHERE r.oid = $1"
+        }
+        Kind::Database => return Ok(None),
     };
     let row = client.query_opt(sql, &[&oid]).await?;
     Ok(row.map(|row| Target {
@@ -556,6 +560,86 @@ async fn regproc_ok(client: &Client, field: &'static str, text: &str) -> OpResul
     }
 }
 
+const TABLE_PRIVILEGES: &[&str] = &["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"];
+const SEQUENCE_PRIVILEGES: &[&str] = &["USAGE", "SELECT", "UPDATE"];
+
+/// 權限清單：依物件允許的權限，ALL 代表全部
+fn privileges_ok(privileges: &[String], allowed: &[&str]) -> OpResult<String> {
+    let mut list: Vec<String> = Vec::new();
+    for privilege in privileges.iter().map(|p| p.trim().to_ascii_uppercase()).filter(|p| !p.is_empty()) {
+        let privilege = if privilege == "TEMP" { "TEMPORARY".to_owned() } else { privilege };
+        if privilege == "ALL" || privilege == "ALL PRIVILEGES" {
+            return Ok("ALL PRIVILEGES".into());
+        }
+        if !allowed.contains(&privilege.as_str()) {
+            return invalid("privileges", format!("這種物件可用的權限：{}、ALL", allowed.join("、")));
+        }
+        if !list.contains(&privilege) {
+            list.push(privilege);
+        }
+    }
+    if list.is_empty() {
+        return invalid("privileges", "至少選一個權限");
+    }
+    Ok(list.join(", "))
+}
+
+/// 授權對象：已存在的角色或 PUBLIC
+async fn grantees_ok(client: &Client, roles: &[String]) -> OpResult<String> {
+    let list = roles_ok(client, roles).await.map_err(|e| match e {
+        OpError::Field(_, message) => OpError::Field("roles", message),
+        other => other,
+    })?;
+    if list.is_empty() {
+        return invalid("roles", "至少填一個角色或 PUBLIC");
+    }
+    Ok(list)
+}
+
+/// 成員關係用的角色：必須已存在，不接受 PUBLIC
+async fn member_list(client: &Client, roles: &[String]) -> OpResult<String> {
+    let mut list = Vec::new();
+    for role in roles.iter().map(|r| r.trim()).filter(|r| !r.is_empty()) {
+        let exists: bool = client
+            .query_one("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1)", &[&role])
+            .await?
+            .get(0);
+        if !exists {
+            return invalid("roles", format!("找不到角色「{role}」"));
+        }
+        list.push(quote(role));
+    }
+    Ok(list.join(", "))
+}
+
+/// 連線上限與有效期限
+async fn limit_options(client: &Client, limit: Option<i64>, valid_until: Option<&str>) -> OpResult<Vec<String>> {
+    let mut options = Vec::new();
+    if let Some(limit) = limit {
+        if !(-1..=1_000_000).contains(&limit) {
+            return invalid("connection_limit", "連線上限必須介於 -1（不限）到 1000000");
+        }
+        options.push(format!("CONNECTION LIMIT {limit}"));
+    }
+    if let Some(until) = valid_until.map(str::trim).filter(|u| !u.is_empty()) {
+        let ok = until.eq_ignore_ascii_case("infinity")
+            || client.query_one("SELECT $1::text::timestamptz", &[&until]).await.is_ok();
+        if !ok {
+            return invalid("valid_until", "有效期限必須是時間，例如 2027-12-31，或 infinity");
+        }
+        options.push(format!("VALID UNTIL {}", literal(until)));
+    }
+    Ok(options)
+}
+
+/// 密碼先算成 SCRAM 驗證碼，語句裡不出現明文
+fn verifier(password: &str) -> OpResult<String> {
+    if password.len() > 1000 || password.contains('\0') {
+        return invalid("password", "密碼最多 1000 位元組");
+    }
+    Ok(literal(&postgres_protocol::password::scram_sha_256(password.as_bytes())))
+}
+
 /// ALTER、DROP、COMMENT 用的物件關鍵字；約束、規則、轉型另外處理
 fn word(target: &Target) -> Option<&'static str> {
     Some(match target.kind {
@@ -584,6 +668,7 @@ fn word(target: &Target) -> Option<&'static str> {
         Kind::TsDictionary => "TEXT SEARCH DICTIONARY",
         Kind::TsParser => "TEXT SEARCH PARSER",
         Kind::TsTemplate => "TEXT SEARCH TEMPLATE",
+        Kind::Role => "ROLE",
         _ => return None,
     })
 }
@@ -638,6 +723,7 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                     format!("DROP USER MAPPING FOR {} SERVER {};", t.name, t.table.as_deref().unwrap_or_default())
                 }
                 (Kind::Tablespace, _) if *cascade => return invalid("cascade", "表空間不支援連帶刪除"),
+                (Kind::Role, _) if *cascade => return invalid("cascade", "角色不支援連帶刪除，請先轉移或清除擁有的物件"),
                 (_, Some(word)) => format!("DROP {word} {}{cascade_text};", t.name),
                 _ => return invalid("action", "這種物件不支援這個操作"),
             };
@@ -1522,6 +1608,182 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             }
             sql.push(';');
             built(sql, format!("清空資料{}", label(t)))
+        }
+        DdlAction::CreateRole {
+            name,
+            login,
+            password,
+            superuser,
+            createdb,
+            createrole,
+            replication,
+            bypassrls,
+            connection_limit,
+            valid_until,
+            member_of,
+        } => {
+            if target.is_some_and(|t| t.kind != Kind::Role) {
+                return invalid("action", "這種物件不支援這個操作");
+            }
+            let name = name_ok("name", name)?;
+            let mut options = vec![if *login { "LOGIN" } else { "NOLOGIN" }.to_owned()];
+            for (on, word) in [
+                (*superuser, "SUPERUSER"),
+                (*createdb, "CREATEDB"),
+                (*createrole, "CREATEROLE"),
+                (*replication, "REPLICATION"),
+                (*bypassrls, "BYPASSRLS"),
+            ] {
+                if on {
+                    options.push(word.to_owned());
+                }
+            }
+            options.extend(limit_options(client, *connection_limit, valid_until.as_deref()).await?);
+            if let Some(password) = password.as_deref().filter(|p| !p.is_empty()) {
+                options.push(format!("PASSWORD {}", verifier(password)?));
+            }
+            let groups = member_list(client, member_of).await?;
+            if !groups.is_empty() {
+                options.push(format!("IN ROLE {groups}"));
+            }
+            built(format!("CREATE ROLE {name} WITH {};", options.join(" ")), format!("建立角色 {name}"))
+        }
+        DdlAction::AlterRole {
+            login,
+            superuser,
+            createdb,
+            createrole,
+            inherit,
+            replication,
+            bypassrls,
+            connection_limit,
+            valid_until,
+        } => {
+            let t = need(target, &[Kind::Role])?;
+            let mut options = Vec::new();
+            for (flag, word) in [
+                (login, "LOGIN"),
+                (superuser, "SUPERUSER"),
+                (createdb, "CREATEDB"),
+                (createrole, "CREATEROLE"),
+                (inherit, "INHERIT"),
+                (replication, "REPLICATION"),
+                (bypassrls, "BYPASSRLS"),
+            ] {
+                match flag {
+                    Some(true) => options.push(word.to_owned()),
+                    Some(false) => options.push(format!("NO{word}")),
+                    None => {}
+                }
+            }
+            options.extend(limit_options(client, *connection_limit, valid_until.as_deref()).await?);
+            if options.is_empty() {
+                return invalid("action", "至少要改一個屬性");
+            }
+            built(format!("ALTER ROLE {} WITH {};", t.name, options.join(" ")), format!("修改屬性{}", label(t)))
+        }
+        DdlAction::SetPassword { password } => {
+            let t = need(target, &[Kind::Role])?;
+            let Some(password) = password.as_deref().filter(|p| !p.is_empty()) else {
+                return invalid("password", "密碼不可空白");
+            };
+            built(format!("ALTER ROLE {} WITH PASSWORD {};", t.name, verifier(password)?), format!("變更密碼{}", label(t)))
+        }
+        DdlAction::GrantMembership { roles, admin } => {
+            let t = need(target, &[Kind::Role])?;
+            let groups = member_list(client, roles).await?;
+            if groups.is_empty() {
+                return invalid("roles", "至少填一個群組角色");
+            }
+            let admin = if *admin { " WITH ADMIN OPTION" } else { "" };
+            built(format!("GRANT {groups} TO {}{admin};", t.name), format!("加入群組{}", label(t)))
+        }
+        DdlAction::RevokeMembership { roles } => {
+            let t = need(target, &[Kind::Role])?;
+            let groups = member_list(client, roles).await?;
+            if groups.is_empty() {
+                return invalid("roles", "至少填一個群組角色");
+            }
+            built(format!("REVOKE {groups} FROM {};", t.name), format!("移出群組{}", label(t)))
+        }
+        DdlAction::ReassignOwned { role } => {
+            let t = need(target, &[Kind::Role])?;
+            let to = member_list(client, std::slice::from_ref(role)).await?;
+            if to.is_empty() {
+                return invalid("role", "請填接手的角色");
+            }
+            built(format!("REASSIGN OWNED BY {} TO {to};", t.name), format!("轉移擁有物件{}", label(t)))
+        }
+        DdlAction::DropOwned { cascade } => {
+            let t = need(target, &[Kind::Role])?;
+            let cascade = if *cascade { " CASCADE" } else { "" };
+            built(format!("DROP OWNED BY {}{cascade};", t.name), format!("清除擁有物件與授權{}", label(t)))
+        }
+        DdlAction::GrantPrivileges { privileges, roles, scope, grant_option, revoke } => {
+            let scope = scope.as_deref().filter(|s| !s.is_empty()).unwrap_or("object");
+            let (what, allowed): (String, &[&str]) = match (target, scope) {
+                (None, "object") => {
+                    let db: String =
+                        client.query_one("SELECT pg_catalog.quote_ident(pg_catalog.current_database())", &[]).await?.get(0);
+                    (format!("DATABASE {db}"), &["CREATE", "CONNECT", "TEMPORARY"])
+                }
+                (Some(t), "object") => match t.kind {
+                    Kind::Schema => (format!("SCHEMA {}", t.name), &["USAGE", "CREATE"]),
+                    Kind::Table | Kind::View | Kind::MatView | Kind::ForeignTable => (format!("TABLE {}", t.name), TABLE_PRIVILEGES),
+                    Kind::Sequence => (format!("SEQUENCE {}", t.name), SEQUENCE_PRIVILEGES),
+                    Kind::Function => (format!("ROUTINE {}", t.name), &["EXECUTE"]),
+                    Kind::Type => (format!("TYPE {}", t.name), &["USAGE"]),
+                    Kind::Domain => (format!("DOMAIN {}", t.name), &["USAGE"]),
+                    Kind::Language => (format!("LANGUAGE {}", t.name), &["USAGE"]),
+                    Kind::Fdw => (format!("FOREIGN DATA WRAPPER {}", t.name), &["USAGE"]),
+                    Kind::ForeignServer => (format!("FOREIGN SERVER {}", t.name), &["USAGE"]),
+                    Kind::Tablespace => (format!("TABLESPACE {}", t.name), &["CREATE"]),
+                    _ => return invalid("action", "這種物件不支援這個操作"),
+                },
+                (Some(t), "all_tables") if t.kind == Kind::Schema => (format!("ALL TABLES IN SCHEMA {}", t.name), TABLE_PRIVILEGES),
+                (Some(t), "all_sequences") if t.kind == Kind::Schema => {
+                    (format!("ALL SEQUENCES IN SCHEMA {}", t.name), SEQUENCE_PRIVILEGES)
+                }
+                (Some(t), "all_functions") if t.kind == Kind::Schema => {
+                    (format!("ALL ROUTINES IN SCHEMA {}", t.name), &["EXECUTE"])
+                }
+                _ => return invalid("scope", "範圍必須是 object，或在 schema 上用 all_tables、all_sequences、all_functions"),
+            };
+            let privileges = privileges_ok(privileges, allowed)?;
+            let grantees = grantees_ok(client, roles).await?;
+            let sql = if *revoke {
+                format!("REVOKE {privileges} ON {what} FROM {grantees};")
+            } else {
+                let option = if *grant_option { " WITH GRANT OPTION" } else { "" };
+                format!("GRANT {privileges} ON {what} TO {grantees}{option};")
+            };
+            let verb = if *revoke { "撤銷權限" } else { "授權" };
+            built(sql, format!("{verb} {what}"))
+        }
+        DdlAction::DefaultPrivileges { scope, privileges, roles, for_role, revoke } => {
+            let t = need(target, &[Kind::Schema])?;
+            let (objects, allowed): (&str, &[&str]) = match scope.as_str() {
+                "tables" => ("TABLES", TABLE_PRIVILEGES),
+                "sequences" => ("SEQUENCES", SEQUENCE_PRIVILEGES),
+                "functions" => ("FUNCTIONS", &["EXECUTE"]),
+                "types" => ("TYPES", &["USAGE"]),
+                _ => return invalid("scope", "範圍必須是 tables、sequences、functions、types"),
+            };
+            let privileges = privileges_ok(privileges, allowed)?;
+            let grantees = grantees_ok(client, roles).await?;
+            let owner = match for_role.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                Some(role) => format!(" FOR ROLE {}", member_list(client, &[role.to_owned()]).await?),
+                None => String::new(),
+            };
+            let body = if *revoke {
+                format!("REVOKE {privileges} ON {objects} FROM {grantees}")
+            } else {
+                format!("GRANT {privileges} ON {objects} TO {grantees}")
+            };
+            built(
+                format!("ALTER DEFAULT PRIVILEGES{owner} IN SCHEMA {} {body};", t.name),
+                format!("設定預設權限{}", label(t)),
+            )
         }
         DdlAction::ResetStats => {
             let t = need(target, &[Kind::Table, Kind::MatView, Kind::Index])?;

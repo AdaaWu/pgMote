@@ -1943,6 +1943,7 @@ POST /api/links/{lid}/db/{db}/ddl/preview
 - 修改：`alter_sequence`、`add_enum_value`、`rename_enum_value`、`add_attribute`、`drop_attribute`、`domain_default`、`domain_not_null`、`add_domain_check`、`drop_constraint`、`validate_constraint`、`update_extension`、`refresh`、`attach_partition`、`detach_partition`。
 - 程式類（P2）：`create_function`、`create_procedure`、`create_trigger_function`（對象 schema）、`create_trigger`（對象資料表或檢視）、`enable_trigger`、`create_event_trigger`、`enable_event_trigger`、`create_language`（對象 `null`）。函式本體用不與內容衝突的錢號引號包住。
 - 安全與複寫類（P2）：`create_policy`、`row_security`（對象資料表）、`create_publication`、`create_subscription`（對象 `null`）、`publication_add_table`、`publication_drop_table`、`enable_subscription`、`refresh_subscription`。訂閱的連線字串只在預覽與執行時出現；
+- 權限管理（P2）：`create_role`（對象 `null`）、`alter_role`、`grant_membership`、`revoke_membership`、`reassign_owned`、`drop_owned`（對象角色）、`grant_privileges`（對象資料庫、schema、資料表類、序列、函式；可改為撤銷）、`default_privileges`（對象 schema）。密碼由伺服器先轉成 SCRAM 驗證碼再放進語句，預覽與執行的語句都看不到明文；擁有物件的轉移與清除只作用於連線的資料庫。
 - 維護（P2）：`vacuum`（可選 `full`、`freeze`、`analyze`）、`analyze`、`reindex`（可選 `concurrently`）、`cluster`（可指定索引）、`truncate`（可選 `cascade`、`restart_identity`）、`reset_stats`。對象為資料表、具體化檢視、索引、schema 或資料庫；對象是資料庫時連到該資料庫執行。這些語句不可在交易中執行，伺服器以單一語句送出。
 - 全文檢索類（P2）：`create_ts_config`、`create_ts_dictionary`、`create_ts_parser`、`create_ts_template`（對象 schema）、`ts_mapping`（對象設定，新增、取代或移除一組詞元類型的字典）、`set_options` 也用在字典。
 - 外部資料類（P2）：`create_fdw`、`create_server`（對象 `null`）、`create_user_mapping`、`import_foreign_schema`（對象外部伺服器）、`create_foreign_table`（對象 schema）、`set_options`（對象外部資料包裝器、伺服器、使用者對應、外部資料表）。選項以 `名稱=值` 逐行填寫，值留空代表移除；SQL 定義中名為 `password` 的選項換成星號。SQL 定義把密碼換成 `********` 並改為 `connect = false`，重放時不會連到來源。
@@ -2052,6 +2053,8 @@ Content-Type: text/csv
 | 匯入匯出分隔符號、引號 | 剛好一個字元，不可是換行 | 23.5 |
 | 匯入匯出編碼 | 資料庫認得的編碼名稱 | 23.3 |
 | 匯入匯出 NULL 字串 | 最多 100 位元組，不可換行 | 23.5 |
+| 授權權限 | 依物件種類的允許清單，例如資料表為 SELECT、INSERT、UPDATE、DELETE、TRUNCATE、REFERENCES、TRIGGER、ALL | 24.5 |
+| 角色有效期限 | 資料庫可解析的時間或 `infinity` | 24.1 |
 | 函式參數 | 0 到 10000 位元組；括號成對、不可含分號 | 18.1 |
 | 函式回傳型別 | 資料庫認得的型別，或 `SETOF 型別`、`TABLE(…)` | 18.1 |
 | 觸發器函式 | 必須存在且回傳 `trigger`（事件觸發器為 `event_trigger`） | 18.3 |
@@ -2554,6 +2557,19 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 23.7 | 同上，錯誤處理為略過（PostgreSQL 17 以上） | 成功，只寫入正確的列；PostgreSQL 14 回 422 |
 | 23.8 | 執行匯入與匯出 | 稽核有 `data.imported`、`data.exported`，含物件名稱與列數 |
 
+### 24 權限管理（P2）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 24.1 | 建立可登入、有密碼、屬於某群組的角色 | 語句中的密碼是 SCRAM 驗證碼；新角色可用該密碼登入 |
+| 24.2 | 修改角色屬性與連線上限，再改密碼 | 角色屬性隨之變動；新密碼可登入 |
+| 24.3 | 把角色加入群組、再移出 | 成員關係隨之變動 |
+| 24.4 | 對 schema 批次授權全部資料表的 SELECT 給兩個角色 | 兩個角色都能查詢該 schema 的每張資料表 |
+| 24.5 | 對序列授權 TRIGGER | 422，不執行 |
+| 24.6 | 設定 schema 的預設權限，之後新建資料表 | 新資料表自動帶有授權 |
+| 24.7 | 把角色擁有的物件轉給另一個角色，再清除並刪除角色 | 物件擁有者改變；角色刪除成功 |
+| 24.8 | 撤銷授權 | 角色不能再查詢 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -2606,6 +2622,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-11 · Claude（26）（1 則）
+
+- P2 權限管理：建立與修改角色、成員關係、批次授權與撤銷、預設權限、擁有物件的轉移與清除；新增驗收條件 24。
+  📍 [列出結構類物件](#49-列出結構類物件p2)
 
 ### 2026-12-10 · Claude（25）（1 則）
 

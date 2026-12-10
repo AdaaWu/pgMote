@@ -1079,6 +1079,76 @@ pub enum DdlAction {
         restart_identity: bool,
     },
     ResetStats,
+    /// 權限管理：密碼由伺服器轉成 SCRAM 驗證碼
+    CreateRole {
+        name: String,
+        #[serde(default)]
+        login: bool,
+        password: Option<String>,
+        #[serde(default)]
+        superuser: bool,
+        #[serde(default)]
+        createdb: bool,
+        #[serde(default)]
+        createrole: bool,
+        #[serde(default)]
+        replication: bool,
+        #[serde(default)]
+        bypassrls: bool,
+        connection_limit: Option<i64>,
+        valid_until: Option<String>,
+        #[serde(default)]
+        member_of: Vec<String>,
+    },
+    AlterRole {
+        login: Option<bool>,
+        superuser: Option<bool>,
+        createdb: Option<bool>,
+        createrole: Option<bool>,
+        inherit: Option<bool>,
+        replication: Option<bool>,
+        bypassrls: Option<bool>,
+        connection_limit: Option<i64>,
+        valid_until: Option<String>,
+    },
+    SetPassword {
+        password: Option<String>,
+    },
+    GrantMembership {
+        roles: Vec<String>,
+        #[serde(default)]
+        admin: bool,
+    },
+    RevokeMembership {
+        roles: Vec<String>,
+    },
+    ReassignOwned {
+        role: String,
+    },
+    DropOwned {
+        #[serde(default)]
+        cascade: bool,
+    },
+    /// 對單一物件，或 schema 內同類的全部物件授權或撤銷
+    GrantPrivileges {
+        privileges: Vec<String>,
+        roles: Vec<String>,
+        /// object、all_tables、all_sequences、all_functions
+        scope: Option<String>,
+        #[serde(default)]
+        grant_option: bool,
+        #[serde(default)]
+        revoke: bool,
+    },
+    DefaultPrivileges {
+        /// tables、sequences、functions、types
+        scope: String,
+        privileges: Vec<String>,
+        roles: Vec<String>,
+        for_role: Option<String>,
+        #[serde(default)]
+        revoke: bool,
+    },
     CreateLanguage {
         name: String,
         #[serde(default)]
