@@ -196,6 +196,7 @@ fn TreeNode(link: LinkInfo, node: NodeData, depth: usize, current_db: RwSignal<S
         if open {
             if matches!(node.with_value(|n| n.kind.clone()), NodeKind::Database) {
                 current_db.set(node.with_value(|n| n.label.clone()));
+                ws.tree_db.set(Some((link.with_value(|l| l.id.clone()), node.with_value(|n| n.label.clone()))));
             }
             if children.with_untracked(Option::is_none) {
                 fetch();

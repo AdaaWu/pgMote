@@ -3,6 +3,7 @@
 mod conn_dialog;
 mod hba_view;
 mod object_view;
+mod palette;
 mod sidebar;
 mod sql_tab;
 mod tree;
@@ -80,6 +81,9 @@ pub struct Ws {
     pub active: RwSignal<Option<u32>>,
     /// 快捷鍵送給某個分頁的指令
     pub command: RwSignal<Option<(u32, &'static str)>>,
+    pub palette: RwSignal<bool>,
+    /// 側欄最近展開的連線與資料庫
+    pub tree_db: RwSignal<Option<(String, String)>>,
     next_tab: StoredValue<u32>,
 }
 
@@ -92,6 +96,8 @@ impl Ws {
             tabs: RwSignal::new(Vec::new()),
             active: RwSignal::new(None),
             command: RwSignal::new(None),
+            palette: RwSignal::new(false),
+            tree_db: RwSignal::new(None),
             next_tab: StoredValue::new(1),
         }
     }
@@ -330,6 +336,10 @@ pub fn Workspace() -> impl IntoView {
             })
         };
         let handled = match (event.alt_key(), event.shift_key(), code.as_str()) {
+            (false, false, "KeyK") => {
+                ws.palette.update(|open| *open = !*open);
+                true
+            }
             (true, false, "KeyT") => {
                 ws.open_sql_here();
                 true
@@ -373,6 +383,7 @@ pub fn Workspace() -> impl IntoView {
                         <section class="page welcome">
                             <h1>"工作區"</h1>
                             <p class="muted">"從左側開啟連線，展開物件樹或用搜尋找到物件，點選後在這裡看它的定義；按連線下的「SQL」或 Ctrl+Alt+T 開 SQL 分頁。"</p>
+                            <p class="muted">"按 Ctrl+K（macOS 用 ⌘K）開指令面板，用鍵盤找指令、分頁與資料庫物件。"</p>
                         </section>
                     </Show>
                     <For each=move || ws.tabs.get() key=|tab| tab.id let:tab>
@@ -397,6 +408,9 @@ pub fn Workspace() -> impl IntoView {
                     </For>
                 </div>
             </main>
+            <Show when=move || ws.palette.get()>
+                <palette::Palette on_close=move |_| ws.palette.set(false) />
+            </Show>
         </div>
     }
 }

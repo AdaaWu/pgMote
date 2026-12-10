@@ -1412,3 +1412,94 @@ label.small-label {
 .wizard .steps li {
   margin: 10px 0;
 }
+
+/* 偏好設定 */
+.theme-pick {
+  display: flex;
+  gap: 16px;
+  margin: 10px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.theme-pick legend {
+  padding: 0 4px;
+  font-weight: 600;
+}
+
+/* 指令面板 */
+.palette-overlay {
+  align-items: flex-start;
+  padding-top: 12vh;
+}
+
+.palette {
+  width: min(640px, calc(100vw - 32px));
+  overflow: hidden;
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+}
+
+.palette-input {
+  width: 100%;
+  padding: 14px 16px;
+  font-size: 15px;
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+}
+
+.palette-input:focus-visible {
+  outline: none;
+  border-bottom-color: var(--accent);
+}
+
+.palette-list {
+  max-height: 50vh;
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.palette-item {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 7px 10px;
+  cursor: pointer;
+  border-radius: var(--radius);
+}
+
+.palette-item.selected {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.palette-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.palette-hint {
+  flex: none;
+  font-size: 12px;
+}
+
+.palette-empty {
+  padding: 10px;
+}
+
+.palette-foot {
+  margin: 0;
+  padding: 6px 14px;
+  font-size: 12px;
+  border-top: 1px solid var(--line);
+}

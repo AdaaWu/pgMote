@@ -28,6 +28,17 @@ pub struct Statement {
     pub from: u32,
 }
 
+thread_local! {
+    /// 目前存在的編輯器，切換主題時逐一更新
+    static LIVE: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 主題改變後更新所有編輯器
+pub fn refresh_theme() {
+    let dark = prefers_dark();
+    LIVE.with(|live| live.borrow().iter().for_each(|id| js_set_theme(*id, dark)));
+}
+
 type RunCallback = Closure<dyn Fn(String)>;
 type CancelCallback = Closure<dyn Fn() -> bool>;
 
@@ -67,6 +78,7 @@ impl Editor {
         let on_cancel = CancelCallback::new(on_cancel);
         let id = js_create(parent, doc, &style_nonce(), on_run.as_ref(), on_cancel.as_ref());
         js_set_theme(id, prefers_dark());
+        LIVE.with(|live| live.borrow_mut().push(id));
         Self { id, _callbacks: (on_run, on_cancel) }
     }
 
@@ -98,6 +110,7 @@ impl Editor {
 
 impl Drop for Editor {
     fn drop(&mut self) {
+        LIVE.with(|live| live.borrow_mut().retain(|id| *id != self.id));
         js_destroy(self.id);
     }
 }

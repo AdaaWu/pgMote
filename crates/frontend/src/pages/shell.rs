@@ -8,6 +8,7 @@ use crate::{
         audit::AuditView,
         auth::{PasswordDialog, logout},
     },
+    prefs::{Prefs, PrefsDialog},
     ui::Brand,
     workspace::Workspace,
 };
@@ -16,6 +17,8 @@ use crate::{
 pub fn Shell() -> impl IntoView {
     let route = ctx().route;
     let changing_password = RwSignal::new(false);
+    let prefs = Prefs::new();
+    provide_context(prefs);
     let on_audit = move || route.get() == "/audit";
 
     Effect::new(move |_| {
@@ -38,6 +41,9 @@ pub fn Shell() -> impl IntoView {
                     </button>
                 </nav>
                 <div class="topbar-end">
+                    <button class="btn ghost" title="主題與查詢列數上限" on:click=move |_| prefs.dialog.set(true)>
+                        "偏好設定"
+                    </button>
                     <button class="btn ghost" on:click=move |_| changing_password.set(true)>
                         "變更密碼"
                     </button>
@@ -56,6 +62,9 @@ pub fn Shell() -> impl IntoView {
                     </div>
                 </Show>
             </div>
+            <Show when=move || prefs.dialog.get()>
+                <PrefsDialog />
+            </Show>
             <Show when=move || changing_password.get()>
                 <PasswordDialog on_close=move |_| changing_password.set(false) />
             </Show>

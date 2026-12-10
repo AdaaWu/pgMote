@@ -6,6 +6,7 @@ mod ctx;
 mod editor;
 mod grid;
 mod pages;
+mod prefs;
 mod proto;
 mod ui;
 mod workspace;
@@ -51,5 +52,6 @@ fn main() {
         return;
     }
 
+    prefs::apply_saved_theme();
     mount_to_body(App);
 }
