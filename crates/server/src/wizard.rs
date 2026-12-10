@@ -39,7 +39,7 @@ async fn check(link: &Link, request: &WizardRequest) -> ApiResult<Checked> {
     fields.check(!name.starts_with("pg_"), "username", "pg_ 開頭的名稱保留給系統角色");
     fields.check(!name.contains('\0'), "username", "使用者名稱不可包含空字元");
     fields.check(request.password.chars().count() >= MIN_PASSWORD_CHARS, "password", "密碼至少 12 個字元");
-    fields.check(request.password.len() <= 1024, "password", "密碼最多 1024 個位元組");
+    fields.check(request.password.chars().count() <= 128, "password", "密碼最多 128 個字元");
     fields.check(!request.password.contains('\0'), "password", "密碼不可包含空字元");
     let privilege = Privilege::parse(&request.privilege);
     fields.check(privilege.is_some(), "privilege", "權限組合只能是 readonly、readwrite 或 all");
@@ -61,7 +61,8 @@ async fn check(link: &Link, request: &WizardRequest) -> ApiResult<Checked> {
             schemas.push(schema.clone());
         }
     }
-    fields.check(!schemas.is_empty() || privilege == Some(Privilege::All), "schemas", "至少選一個 schema");
+    fields.check(!schemas.is_empty(), "schemas", "至少選一個 schema");
+    fields.check(schemas.len() <= 50, "schemas", "最多 50 個 schema");
 
     let admin = link.default_client().await?;
     let database_ok = !request.database.is_empty()

@@ -170,6 +170,7 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
                                     spellcheck="false"
                                     required
                                     minlength="12"
+                                    maxlength="128"
                                     bind:value=password
                                 />
                                 <button
@@ -183,7 +184,7 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
                                     "重新產生"
                                 </button>
                             </div>
-                            <small>"至少 12 個字元；伺服器上只存 SCRAM 驗證碼，pgMote 不保留這組密碼。"</small>
+                            <small>"12 到 128 個字元；伺服器上只存 SCRAM 驗證碼，pgMote 不保留這組密碼。"</small>
                         </label>
                     </div>
                     <div class="row">
