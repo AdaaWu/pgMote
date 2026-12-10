@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use pgmote_core::connect::{self, ConnParams};
 use tokio_postgres::{Client, Config, NoTls};
 
 use crate::apply::HbaServer;
@@ -9,18 +10,32 @@ use crate::apply::HbaServer;
 const VERIFY_ATTEMPTS: u32 = 50;
 const VERIFY_INTERVAL: Duration = Duration::from_millis(100);
 
+/// 開新連線的方式：原型測試用連線字串，正式流程沿用 link 的連線參數與 TLS 設定
+enum Target {
+    Url(Config),
+    Params(ConnParams),
+}
+
 /// 套用期間保留的連線，重載後仍可用來還原
 pub struct PgHbaServer {
     client: Client,
-    config: Config,
+    target: Target,
     reload_requested_at: Option<f64>,
 }
 
 impl PgHbaServer {
     pub async fn connect(config: Config) -> Result<Self, String> {
-        let client = open(&config).await?;
+        Self::open_with(Target::Url(config)).await
+    }
 
-        Ok(Self { client, config, reload_requested_at: None })
+    pub async fn connect_params(params: ConnParams) -> Result<Self, String> {
+        Self::open_with(Target::Params(params)).await
+    }
+
+    async fn open_with(target: Target) -> Result<Self, String> {
+        let client = open(&target).await?;
+
+        Ok(Self { client, target, reload_requested_at: None })
     }
 }
 
@@ -29,11 +44,15 @@ fn describe(error: tokio_postgres::Error) -> String {
     error.as_db_error().map_or_else(|| error.to_string(), |db| db.message().to_owned())
 }
 
-async fn open(config: &Config) -> Result<Client, String> {
-    let (client, connection) = config.connect(NoTls).await.map_err(describe)?;
-    tokio::spawn(connection);
-
-    Ok(client)
+async fn open(target: &Target) -> Result<Client, String> {
+    match target {
+        Target::Url(config) => {
+            let (client, connection) = config.connect(NoTls).await.map_err(describe)?;
+            tokio::spawn(connection);
+            Ok(client)
+        }
+        Target::Params(params) => connect::connect(params).await.map(|c| c.client).map_err(|f| f.message),
+    }
 }
 
 async fn epoch(client: &Client, expression: &str) -> Result<f64, String> {
@@ -78,7 +97,7 @@ impl HbaServer for PgHbaServer {
         let requested_at = self.reload_requested_at.unwrap_or(0.0);
 
         for _ in 0..VERIFY_ATTEMPTS {
-            let client = open(&self.config).await?;
+            let client = open(&self.target).await?;
             if epoch(&client, "pg_conf_load_time()").await? > requested_at {
                 return Ok(());
             }

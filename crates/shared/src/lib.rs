@@ -33,6 +33,17 @@ pub struct ApiError {
     pub server_message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// 套用規則檔失敗的階段
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    /// 套用失敗後規則檔是否已還原
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restored: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<String>,
+    /// 還原失敗時手動還原用的備份檔
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<String>,
 }
 
 /// 連線失敗的診斷結果
@@ -403,4 +414,57 @@ pub struct WizardApplied {
 pub struct Preferences {
     pub theme: String,
     pub row_limit: i64,
+}
+
+/// 規則檔與 pgMote 的關係
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HbaFile {
+    pub mode: String,
+    pub path: Option<String>,
+    pub content: Option<String>,
+    pub sha256: Option<String>,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HbaContent {
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HbaDiffLine {
+    pub op: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HbaShadow {
+    pub line: usize,
+    pub by_line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HbaLineError {
+    pub line: usize,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HbaPreview {
+    pub diff: Vec<HbaDiffLine>,
+    pub errors: Vec<HbaLineError>,
+    pub shadowed: Vec<HbaShadow>,
+    pub unchanged: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HbaApplyRequest {
+    pub content: String,
+    pub base_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HbaApplied {
+    pub outcome: String,
+    pub backup: Option<String>,
 }

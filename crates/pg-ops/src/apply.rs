@@ -115,3 +115,45 @@ fn replace_file(path: &Path, content: &[u8]) -> io::Result<()> {
 
     file.sync_all()
 }
+
+/// 差異的一行
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffOp {
+    Same,
+    Add,
+    Remove,
+}
+
+/// 以行為單位比對兩份內容；行數超過上限時整份當成替換
+pub fn line_diff<'a>(old: &'a str, new: &'a str) -> Vec<(DiffOp, &'a str)> {
+    const MAX_LINES: usize = 2000;
+    let a: Vec<&str> = old.lines().collect();
+    let b: Vec<&str> = new.lines().collect();
+    if a.len() > MAX_LINES || b.len() > MAX_LINES {
+        return a.iter().map(|l| (DiffOp::Remove, *l)).chain(b.iter().map(|l| (DiffOp::Add, *l))).collect();
+    }
+    // 最長共同子序列，從尾端往前填表
+    let mut table = vec![vec![0u16; b.len() + 1]; a.len() + 1];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            table[i][j] = if a[i] == b[j] { table[i + 1][j + 1] + 1 } else { table[i + 1][j].max(table[i][j + 1]) };
+        }
+    }
+    let (mut i, mut j, mut out) = (0, 0, Vec::new());
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            out.push((DiffOp::Same, a[i]));
+            i += 1;
+            j += 1;
+        } else if table[i + 1][j] >= table[i][j + 1] {
+            out.push((DiffOp::Remove, a[i]));
+            i += 1;
+        } else {
+            out.push((DiffOp::Add, b[j]));
+            j += 1;
+        }
+    }
+    out.extend(a[i..].iter().map(|l| (DiffOp::Remove, *l)));
+    out.extend(b[j..].iter().map(|l| (DiffOp::Add, *l)));
+    out
+}

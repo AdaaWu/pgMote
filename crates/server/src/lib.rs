@@ -10,6 +10,7 @@ mod connections;
 mod crypto;
 mod error;
 mod guard;
+mod hba_file;
 mod hba_view;
 mod links;
 mod net;
@@ -64,6 +65,9 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/db/{db}/objects/{kind}/{oid}/dependencies", get(browser::dependencies))
         .route("/links/{lid}/db/{db}/search", get(browser::search))
         .route("/links/{lid}/hba", get(hba_view::list))
+        .route("/links/{lid}/hba/file", get(hba_file::file))
+        .route("/links/{lid}/hba/preview", post(hba_file::preview))
+        .route("/links/{lid}/hba/apply", post(hba_file::apply_rules))
         .route("/links/{lid}/wizard/preview", post(wizard::preview))
         .route("/links/{lid}/wizard/apply", post(wizard::apply))
         .route("/links/{lid}/tabs", post(tabs::open))
