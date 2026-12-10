@@ -10,18 +10,23 @@ fn quoted_after<'a>(message: &'a str, key: &str) -> Option<&'a str> {
     rest.split('"').next()
 }
 
+/// 存取規則檔中的名稱：不是全小寫的簡單名稱就加雙引號；含雙引號或控制字元時無法表示
+fn hba_name(name: &str) -> Option<String> {
+    if name.is_empty() || name.contains('"') || name.chars().any(char::is_control) {
+        return None;
+    }
+    let simple = name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && !matches!(name, "all" | "sameuser" | "samerole" | "samegroup" | "replication");
+    Some(if simple { name.to_owned() } else { format!("\"{name}\"") })
+}
+
 /// 由「沒有符合的存取規則」訊息組出建議加入的規則
 fn suggested_rule(message: &str) -> Option<String> {
     let host = quoted_after(message, "for host ")?;
-    let user = quoted_after(message, "user ")?;
-    let database = quoted_after(message, "database ")?;
+    let user = hba_name(quoted_after(message, "user ")?)?;
+    let database = hba_name(quoted_after(message, "database ")?)?;
     let address: std::net::IpAddr = host.parse().ok()?;
-    let safe = |name: &str| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if !safe(user) || !safe(database) {
-        return None;
-    }
-    let encrypted = !(message.contains("no encryption") || message.contains("SSL off"));
-    let conn_type = if encrypted { "hostssl" } else { "host" };
+    let conn_type = if message.contains("SSL encryption") || message.contains("SSL on") { "hostssl" } else { "host" };
     let prefix = if address.is_ipv4() { 32 } else { 128 };
     Some(format!("{conn_type}  {database}  {user}  {address}/{prefix}  scram-sha-256"))
 }
@@ -57,16 +62,20 @@ fn from_server(failure: &ConnectFailure) -> Diagnosis {
                 "hba",
                 "hba_no_entry",
                 "伺服器的存取規則沒有允許這個來源",
-                &match rule {
-                    Some(_) => {
-                        steps(&["在伺服器的存取規則檔加入下方規則", "執行 SELECT pg_reload_conf(); 重新載入設定"])
-                    }
-                    None => steps(&[
-                        "在伺服器的存取規則檔加入允許這個來源位址、使用者、資料庫的規則",
-                        "規則由上到下比對，新規則要放在會擋掉它的規則之前",
-                        "執行 SELECT pg_reload_conf(); 重新載入設定",
-                    ]),
-                },
+                &[
+                    match rule {
+                        Some(_) => "在伺服器的存取規則檔加入下方規則".to_owned(),
+                        None => "在伺服器的存取規則檔加入允許這個來源位址、使用者、資料庫的規則".to_owned(),
+                    },
+                    "規則由上到下比對，新規則要放在會擋掉它的規則之前".to_owned(),
+                    "執行 SELECT pg_reload_conf(); 重新載入設定".to_owned(),
+                    match quoted_after(message, "for host ") {
+                        Some(host) => format!(
+                            "伺服器看到的來源位址是 {host}；經過容器網路、NAT 或代理時，它會和 pgMote 主機的位址不同"
+                        ),
+                        None => "經過容器網路、NAT 或代理時，伺服器看到的來源位址會和 pgMote 主機不同".to_owned(),
+                    },
+                ],
             );
             diagnosis.suggested_rule = rule;
             diagnosis
