@@ -573,6 +573,10 @@ flowchart TD
 | 42 | POST | `/api/links/{lid}/db/{db}/editable` | 判斷查詢結果可否編輯（P1） | 14.8 |
 | 43 | POST | `/api/links/{lid}/db/{db}/create/preview` | 預覽建立語句（P1） | 15.1–15.4 |
 | 44 | POST | `/api/links/{lid}/db/{db}/create/apply` | 執行建立語句（P1） | 15.5–15.6 |
+| 45 | GET | `/api/links/{lid}/db/{db}/completion` | 補全清單（P2） | 16.1 |
+| 46 | POST | `/api/tabs/{tid}/explain` | 執行計畫（P2） | 16.2–16.3 |
+| 47 | GET、DELETE | `/api/history` | 查詢歷史（P2） | 16.4–16.5 |
+| 48 | GET、POST、PUT、DELETE | `/api/snippets`、`/api/snippets/{id}` | 常用語句（P2） | 16.6 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一。
 
@@ -1811,6 +1815,78 @@ POST /api/links/{lid}/db/{db}/create/apply
 
 **狀態碼**：`200`／`401`／`404`／`422`／`502 pg_error`
 
+#### 45 補全清單（P2）
+
+```
+GET /api/links/{lid}/db/{db}/completion
+```
+
+**Response (200)**：使用者看得到的資料表、檢視與欄位，最多 20000 個欄位；系統 schema 不列入。
+
+```json
+{ "tables": [{ "schema": "app", "name": "orders", "columns": ["id", "amount"] }], "truncated": false }
+```
+
+**狀態碼**：`200`／`401`／`404`／`502 pg_error`
+
+#### 46 執行計畫（P2）
+
+```
+POST /api/tabs/{tid}/explain
+```
+
+**Request**：`analyze` 為 true 時會實際執行，包在交易中執行完即復原；分頁在交易中時拒絕。
+
+```json
+{ "sql": "SELECT * FROM app.orders WHERE amount > 100", "analyze": true }
+```
+
+**Response (200)**：`plan` 是 PostgreSQL 回傳的 JSON 格式計畫原文（字串）；`tx` 是執行後的交易狀態。
+
+```json
+{ "plan": "[{\"Plan\": {\"Node Type\": \"Seq Scan\", \"Total Cost\": 35.5}}]", "analyze": true, "tx": "idle" }
+```
+
+**狀態碼**：`200`／`401`／`404`／`409 tab_busy`／`409 tab_in_tx`／`422`／`502 pg_error`
+
+#### 47 查詢歷史（P2）
+
+```
+GET /api/history?q=orders&limit=50
+DELETE /api/history
+```
+
+**Response (200)**：新到舊；`q` 比對語句文字，不分大小寫。
+
+```json
+{ "items": [{ "id": 12, "connection_name": "dev", "database": "shop", "sql": "SELECT 1", "ok": true, "elapsed_ms": 3, "executed_at": "2026-12-10T08:00:00Z" }] }
+```
+
+**狀態碼**：`200`／`401`／`422`（`limit` 不在 1 到 500）
+
+#### 48 常用語句（P2）
+
+```
+GET /api/snippets
+POST /api/snippets
+PUT /api/snippets/{id}
+DELETE /api/snippets/{id}
+```
+
+**Request（POST、PUT）**：`shortcut` 為 `Alt+1` 到 `Alt+9` 或 `null`，同一個快捷鍵只能綁一個語句。
+
+```json
+{ "name": "最近訂單", "sql": "SELECT * FROM app.orders ORDER BY id DESC LIMIT 50", "shortcut": "Alt+1" }
+```
+
+**Response (200)**：
+
+```json
+{ "id": 3, "name": "最近訂單", "sql": "SELECT …", "shortcut": "Alt+1" }
+```
+
+**狀態碼**：`200`／`401`／`404`／`409 shortcut_taken`／`422`
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -1850,6 +1926,9 @@ POST /api/links/{lid}/db/{db}/create/apply
 | 欄位型別 | 型別名稱加可選的長度與陣列標記，且伺服器認得這個型別 | 15.3 |
 | 欄位 | 資料表 1 到 200 個、名稱不重複；索引 1 到 32 個且都在資料表中 | 15.3 |
 | 索引方法 | `btree`、`hash`、`gist`、`gin`、`brin`、`spgist` | 15.2 |
+| 常用語句名稱 | 1 到 100 字元 | 16.6 |
+| 常用語句內容 | 1 到 100000 位元組 | 16.6 |
+| 快捷鍵 | `Alt+1` 到 `Alt+9` 或空值，不可重複 | 16.6 |
 
 ## 🎨 前端設計
 
@@ -2240,6 +2319,20 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 15.5 | 執行 15.1 到 15.4 | 物件建立成功；稽核有 `ddl.created` |
 | 15.6 | 建立已存在的名稱 | 502 `pg_error`，訊息來自資料庫 |
 
+### 16 查詢工具進階（P2）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 16.1 | 在 SQL 分頁輸入 `SELECT * FROM app.` | 提示 app 下的資料表；輸入資料表別名加點後提示欄位 |
+| 16.2 | 對單表查詢看執行計畫 | 圖形、表格、統計三種檢視；不實際執行 |
+| 16.3 | 勾選實際執行看 `DELETE` 的計畫 | 顯示實際時間與列數；資料沒有被刪除 |
+| 16.4 | 執行幾個語句後打開歷史 | 新到舊列出，可搜尋，點一下放回編輯器 |
+| 16.5 | 執行 `ALTER ROLE x PASSWORD '…'` | 歷史只記「含密碼，內容未保存」，找不到密碼 |
+| 16.6 | 新增常用語句並綁 `Alt+1` | 在編輯器按 `Alt+1` 插入語句；重複綁定回 409 |
+| 16.7 | 格式化一段單行查詢 | 子句分行、關鍵字大寫；字串與註解內容不變 |
+| 16.8 | 執行會 `RAISE NOTICE` 的語句 | 訊息分頁依序顯示通知與層級 |
+| 16.9 | 對查詢結果畫圖 | 選類別欄與數值欄，畫出長條圖或折線圖 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -2292,6 +2385,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-10 · Claude（18）（1 則）
+
+- P2 查詢工具進階：補全、執行計畫、查詢歷史、常用語句與快捷鍵、格式化、通知、結果圖表；新增端點 45 到 48 與驗收條件 16。
+  📍 [補全清單](#45-補全清單p2)
 
 ### 2026-12-10 · Claude（17）（1 則）
 
