@@ -1445,6 +1445,91 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             };
             built(sql, format!("修改詞元對應{}", label(t)))
         }
+        DdlAction::Vacuum { full, freeze, analyze } => {
+            let mut options = Vec::new();
+            for (on, word) in [(full, "FULL"), (freeze, "FREEZE"), (analyze, "ANALYZE")] {
+                if *on {
+                    options.push(word);
+                }
+            }
+            let options = if options.is_empty() { String::new() } else { format!(" ({})", options.join(", ")) };
+            let sql = match target {
+                None => format!("VACUUM{options};"),
+                Some(t) if matches!(t.kind, Kind::Table | Kind::MatView) => format!("VACUUM{options} {};", t.name),
+                _ => return invalid("action", "只有資料表、具體化檢視或整個資料庫可以 VACUUM"),
+            };
+            built(sql, format!("清理{}", target.map(label).unwrap_or_else(|| "整個資料庫".into())))
+        }
+        DdlAction::Analyze => {
+            let sql = match target {
+                None => "ANALYZE;".to_owned(),
+                Some(t) if matches!(t.kind, Kind::Table | Kind::MatView | Kind::ForeignTable) => {
+                    format!("ANALYZE {};", t.name)
+                }
+                _ => return invalid("action", "只有資料表、具體化檢視或整個資料庫可以 ANALYZE"),
+            };
+            built(sql, format!("更新統計{}", target.map(label).unwrap_or_else(|| "整個資料庫".into())))
+        }
+        DdlAction::Reindex { concurrently } => {
+            let concurrently = if *concurrently { " CONCURRENTLY" } else { "" };
+            let sql = match target {
+                None => {
+                    let db: String = client
+                        .query_one("SELECT pg_catalog.quote_ident(pg_catalog.current_database())", &[])
+                        .await?
+                        .get(0);
+                    format!("REINDEX DATABASE{concurrently} {db};")
+                }
+                Some(t) => match t.kind {
+                    Kind::Index => format!("REINDEX INDEX{concurrently} {};", t.name),
+                    Kind::Table | Kind::MatView => format!("REINDEX TABLE{concurrently} {};", t.name),
+                    Kind::Schema => format!("REINDEX SCHEMA{concurrently} {};", t.name),
+                    _ => return invalid("action", "只有索引、資料表、schema 或資料庫可以重建索引"),
+                },
+            };
+            built(sql, format!("重建索引{}", target.map(label).unwrap_or_else(|| "整個資料庫".into())))
+        }
+        DdlAction::Cluster { index } => {
+            let t = need(target, &[Kind::Table, Kind::MatView])?;
+            let sql = match index.as_deref().map(str::trim).filter(|i| !i.is_empty()) {
+                Some(index) => {
+                    let found: Option<String> = client
+                        .query_opt(
+                            "SELECT pg_catalog.quote_ident(c.relname) FROM pg_catalog.pg_index i
+                             JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+                             WHERE i.indrelid = $1 AND c.relname = $2",
+                            &[&t.oid, &index],
+                        )
+                        .await?
+                        .map(|row| row.get(0));
+                    let Some(found) = found else {
+                        return invalid("index", format!("這張資料表沒有索引「{index}」"));
+                    };
+                    format!("CLUSTER {} USING {found};", t.name)
+                }
+                None => format!("CLUSTER {};", t.name),
+            };
+            built(sql, format!("依索引重排{}", label(t)))
+        }
+        DdlAction::Truncate { cascade, restart_identity } => {
+            let t = need(target, &[Kind::Table])?;
+            let mut sql = format!("TRUNCATE TABLE {}", t.name);
+            if *restart_identity {
+                sql.push_str(" RESTART IDENTITY");
+            }
+            if *cascade {
+                sql.push_str(" CASCADE");
+            }
+            sql.push(';');
+            built(sql, format!("清空資料{}", label(t)))
+        }
+        DdlAction::ResetStats => {
+            let t = need(target, &[Kind::Table, Kind::MatView, Kind::Index])?;
+            built(
+                format!("SELECT pg_catalog.pg_stat_reset_single_table_counters({});", t.oid),
+                format!("重設統計{}", label(t)),
+            )
+        }
         DdlAction::DetachPartition => {
             let t = need(target, &[Kind::Table])?;
             let Some(parent) = t.table.as_deref() else {

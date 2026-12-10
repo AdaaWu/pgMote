@@ -1938,6 +1938,7 @@ POST /api/links/{lid}/db/{db}/ddl/preview
 - 修改：`alter_sequence`、`add_enum_value`、`rename_enum_value`、`add_attribute`、`drop_attribute`、`domain_default`、`domain_not_null`、`add_domain_check`、`drop_constraint`、`validate_constraint`、`update_extension`、`refresh`、`attach_partition`、`detach_partition`。
 - 程式類（P2）：`create_function`、`create_procedure`、`create_trigger_function`（對象 schema）、`create_trigger`（對象資料表或檢視）、`enable_trigger`、`create_event_trigger`、`enable_event_trigger`、`create_language`（對象 `null`）。函式本體用不與內容衝突的錢號引號包住。
 - 安全與複寫類（P2）：`create_policy`、`row_security`（對象資料表）、`create_publication`、`create_subscription`（對象 `null`）、`publication_add_table`、`publication_drop_table`、`enable_subscription`、`refresh_subscription`。訂閱的連線字串只在預覽與執行時出現；
+- 維護（P2）：`vacuum`（可選 `full`、`freeze`、`analyze`）、`analyze`、`reindex`（可選 `concurrently`）、`cluster`（可指定索引）、`truncate`（可選 `cascade`、`restart_identity`）、`reset_stats`。對象為資料表、具體化檢視、索引、schema 或資料庫；對象是資料庫時連到該資料庫執行。這些語句不可在交易中執行，伺服器以單一語句送出。
 - 全文檢索類（P2）：`create_ts_config`、`create_ts_dictionary`、`create_ts_parser`、`create_ts_template`（對象 schema）、`ts_mapping`（對象設定，新增、取代或移除一組詞元類型的字典）、`set_options` 也用在字典。
 - 外部資料類（P2）：`create_fdw`、`create_server`（對象 `null`）、`create_user_mapping`、`import_foreign_schema`（對象外部伺服器）、`create_foreign_table`（對象 schema）、`set_options`（對象外部資料包裝器、伺服器、使用者對應、外部資料表）。選項以 `名稱=值` 逐行填寫，值留空代表移除；SQL 定義中名為 `password` 的選項換成星號。SQL 定義把密碼換成 `********` 並改為 `connect = false`，重放時不會連到來源。
 
@@ -2487,6 +2488,18 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 21.5 | 展開 pg_catalog | 列出內建的設定、字典、解析器、樣板 |
 | 21.6 | 設定與字典看 SQL 定義 | 定義可直接在空資料庫重放 |
 
+### 22 維護與物件操作（P2）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 22.1 | 對資料表執行 VACUUM（含 ANALYZE） | 成功；`pg_stat_user_tables` 的最後清理時間更新 |
+| 22.2 | 對資料庫執行 ANALYZE | 成功 |
+| 22.3 | 對索引、資料表執行 REINDEX，含 CONCURRENTLY | 成功 |
+| 22.4 | 依指定索引 CLUSTER 資料表 | 成功；該索引標為叢集索引 |
+| 22.5 | TRUNCATE 有外鍵參照的資料表，不勾連帶 | 502；勾連帶與重設序號後成功，序號從 1 開始 |
+| 22.6 | 重設資料表統計 | 該表的掃描次數歸零 |
+| 22.7 | 對檢視送出 `vacuum` | 422 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -2539,6 +2552,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-10 · Claude（24）（1 則）
+
+- P2 維護與物件操作：VACUUM、ANALYZE、REINDEX、CLUSTER、TRUNCATE、重設統計；新增驗收條件 22。
+  📍 [列出結構類物件](#49-列出結構類物件p2)
 
 ### 2026-12-10 · Claude（23）（1 則）
 

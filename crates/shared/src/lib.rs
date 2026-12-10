@@ -1055,6 +1055,30 @@ pub enum DdlAction {
         #[serde(default)]
         dictionaries: Vec<String>,
     },
+    Vacuum {
+        #[serde(default)]
+        full: bool,
+        #[serde(default)]
+        freeze: bool,
+        #[serde(default)]
+        analyze: bool,
+    },
+    Analyze,
+    Reindex {
+        #[serde(default)]
+        concurrently: bool,
+    },
+    /// 不指定索引時沿用上次的叢集索引
+    Cluster {
+        index: Option<String>,
+    },
+    Truncate {
+        #[serde(default)]
+        cascade: bool,
+        #[serde(default)]
+        restart_identity: bool,
+    },
+    ResetStats,
     CreateLanguage {
         name: String,
         #[serde(default)]
