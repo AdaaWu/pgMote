@@ -1100,12 +1100,12 @@ GET /api/links/{lid}/db/{db}/schemas/{oid}/objects?kind=table
 }
 ```
 
-**Response (200)**（`kind=function`；`signature` 為參數型別清單，用來區分多載）：
+**Response (200)**（`kind=function`；`signature` 為參數清單（含參數名稱與模式），用來區分多載）：
 
 ```json
 {
   "items": [
-    { "oid": 16450, "kind": "function", "name": "order_total", "owner": "app_admin", "signature": "integer, date", "estimated_rows": null }
+    { "oid": 16450, "kind": "function", "name": "order_total", "owner": "app_admin", "signature": "p_customer integer, p_since date", "estimated_rows": null }
   ]
 }
 ```
@@ -1152,6 +1152,8 @@ GET /api/links/{lid}/db/{db}/objects/{kind}/{oid}/definition
 | `view`、`function`、`index` | 用伺服器內建的定義函式取得 |
 | `table` | 由 catalog 組出欄位、預設值、約束，後接註解與擁有者語句 |
 | `schema`、`database`、`role` | 由 catalog 組出建立語句；角色不輸出密碼 |
+
+`table` 的細節：`serial` 欄位還原為 `serial`；識別欄位、產生欄位、定序照原樣輸出；分割子表輸出 `PARTITION OF`；約束以外的索引接在資料表後面。
 
 **狀態碼**：`200`／`401`／`404`（含物件已不存在）／`502 pg_error`
 
@@ -1956,6 +1958,13 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-10 · Claude（6）（2 則）
+
+- 函式的 `signature` 改為含參數名稱的清單；同型別不同名稱的多載才分得開，也能直接貼進呼叫語句。
+  📍 [18 列出 schema 內的物件](#18-列出-schema-內的物件)
+- 資料表定義補上 serial 還原、分割子表、獨立索引的輸出規則。
+  📍 [20 取得 SQL 定義](#20-取得-sql-定義)
 
 ### 2026-12-10 · Claude（5）（2 則）
 
