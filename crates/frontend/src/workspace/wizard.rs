@@ -73,7 +73,6 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
     let error = RwSignal::new(None::<ApiError>);
     let busy = RwSignal::new(false);
     let preview = RwSignal::new(None::<(WizardRequest, WizardPreview)>);
-    let confirmed = RwSignal::new(false);
     let applied = RwSignal::new(None::<WizardApplied>);
 
     spawn_local(async move {
@@ -113,7 +112,6 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
         let body = request();
         error.set(None);
         applied.set(None);
-        confirmed.set(false);
         busy.set(true);
         spawn_local(async move {
             let url = format!("/api/links/{}/wizard/preview", api::enc(&link_id.get_value()));
@@ -140,7 +138,6 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
                 }
                 Err(e) => error.set(Some(e)),
             }
-            confirmed.set(false);
             busy.set(false);
         });
     };
@@ -297,17 +294,13 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
                                     <p class="muted small">
                                         "密碼以 *** 顯示；執行時送出的是 SCRAM 驗證碼。全部語句在同一個交易內執行，任何一句失敗就全部復原。"
                                     </p>
-                                    <label class="inline">
-                                        <input type="checkbox" bind:checked=confirmed />
-                                        "我已確認上面的語句"
-                                    </label>
                                     <div class="actions">
                                         <button
                                             class="btn primary"
-                                            disabled=move || busy.get() || !confirmed.get()
+                                            disabled=move || busy.get()
                                             on:click=run_apply
                                         >
-                                            {format!("執行這 {count} 句語句")}
+                                            {format!("確認並執行這 {count} 句語句")}
                                         </button>
                                     </div>
                                 </div>
