@@ -62,8 +62,11 @@ fn check(state: &AppState, req: &mut Request) -> Result<(), ApiErr> {
     let method = req.method().clone();
     let path = req.uri().path().to_owned();
 
+    // 資料匯入上傳的是檔案本體，大小與內容類型另外放寬
+    let import = method == Method::POST && path.starts_with("/api/links/") && path.ends_with("/import");
+    let limit = if import { state.config.import_body_limit } else { state.config.request_body_limit };
     let length = header(headers, &CONTENT_LENGTH).and_then(|v| v.parse::<usize>().ok());
-    if length.is_some_and(|n| n > state.config.request_body_limit) {
+    if length.is_some_and(|n| n > limit) {
         return Err(ApiErr::new(StatusCode::PAYLOAD_TOO_LARGE, "body_too_large", "請求內容超過上限"));
     }
 
@@ -90,7 +93,8 @@ fn check(state: &AppState, req: &mut Request) -> Result<(), ApiErr> {
 
         let content_type = header(headers, &CONTENT_TYPE).unwrap_or("").to_ascii_lowercase();
         let media = content_type.split(';').next().unwrap_or("").trim();
-        if media != "application/json" {
+        let file = import && matches!(media, "text/csv" | "text/plain" | "application/octet-stream");
+        if media != "application/json" && !file {
             return Err(ApiErr::new(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
                 "unsupported_media_type",

@@ -11,6 +11,7 @@ pub mod pool;
 pub mod query;
 pub mod sqlscan;
 pub mod structure;
+pub mod transfer;
 pub mod tls;
 
 pub use tokio_postgres;

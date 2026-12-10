@@ -22,6 +22,7 @@ mod preferences;
 mod state;
 mod storage;
 mod tabs;
+mod transfer;
 mod wizard;
 
 use std::{io::Write, time::Duration};
@@ -77,6 +78,8 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/db/{db}/editable", post(data::editable))
         .route("/links/{lid}/db/{db}/create/preview", post(create::preview))
         .route("/links/{lid}/db/{db}/create/apply", post(create::apply))
+        .route("/links/{lid}/db/{db}/tables/{oid}/export", get(transfer::export))
+        .route("/links/{lid}/db/{db}/tables/{oid}/import", post(transfer::import))
         .route("/links/{lid}/db/{db}/list", get(ddl_ops::list))
         .route("/links/{lid}/db/{db}/ddl/preview", post(ddl_ops::preview))
         .route("/links/{lid}/db/{db}/ddl/apply", post(ddl_ops::apply))

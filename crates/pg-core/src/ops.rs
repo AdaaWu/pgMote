@@ -318,7 +318,7 @@ async fn table_ok(client: &Client, field: &'static str, text: &str) -> OpResult<
 }
 
 /// 欄位都在資料表中，回傳加引號的欄位清單
-async fn columns_ok(client: &Client, field: &'static str, table: u32, columns: &[String]) -> OpResult<String> {
+pub(crate) async fn columns_ok(client: &Client, field: &'static str, table: u32, columns: &[String]) -> OpResult<String> {
     if columns.is_empty() || columns.len() > 32 {
         return invalid(field, "欄位必須是 1 到 32 個");
     }

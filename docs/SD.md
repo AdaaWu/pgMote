@@ -96,7 +96,8 @@ flowchart TD
 
 | 層 | 規則 |
 | --- | --- |
-| 內容大小 | 上限取設定值 `request_body_limit`，預設 2 MiB |
+| 內容大小 | 上限取設定值 `request_body_limit`，預設 2 MiB；資料匯入端點改用 `import_body_limit`，預設 1 GiB，串流時累計檢查 |
+| 內容類型 | 寫入請求必須是 `application/json`；資料匯入端點另接受 `text/csv`、`text/plain`、`application/octet-stream`（來源檢查照常） |
 | 主機名稱 | 只比對主機名稱、不比對埠號。允許清單 = `localhost`、`127.0.0.1`、`::1`、監聽位址（非萬用位址時）、設定值 `allowed_hosts` |
 | 來源檢查 | `Origin` 存在時：主機名稱在允許清單，且主機與埠號等於 `Host`。`Origin` 不存在時：`Sec-Fetch-Site` 必須是 `same-origin`。兩者都不存在就拒絕 |
 | 公開清單 | 靜態檔、`GET /api/health`、`GET /api/auth/state`、`POST /api/auth/setup`、`POST /api/auth/login` |
@@ -448,6 +449,8 @@ flowchart TD
 | `data.edited` | 儲存資料表變更成功或失敗 | 資料表名稱與新增、修改、刪除筆數 |
 | `ddl.created` | 執行建立語句成功或失敗 | 物件種類與名稱 |
 | `ddl.changed` | 執行物件操作語句成功或失敗 | 操作名稱、物件種類與名稱 |
+| `data.imported` | 匯入資料成功或失敗 | 資料表名稱與寫入列數 |
+| `data.exported` | 開始匯出資料 | 物件名稱與格式 |
 | `hba.applied` | 套用規則檔成功或失敗 | 失敗階段；成功時為備份檔名 |
 
 - 只可新增：更新一律被觸發器擋下；刪除只允許發生時間早於 30 天前的列。
@@ -581,6 +584,8 @@ flowchart TD
 | 49 | GET | `/api/links/{lid}/db/{db}/list?kind=&parent=` | 列出結構類物件（P2） | 17.1–17.3 |
 | 50 | POST | `/api/links/{lid}/db/{db}/ddl/preview` | 預覽物件操作語句（P2） | 17.4–17.9 |
 | 51 | POST | `/api/links/{lid}/db/{db}/ddl/apply` | 執行物件操作語句（P2） | 17.10–17.12 |
+| 52 | GET | `/api/links/{lid}/db/{db}/tables/{oid}/export` | 匯出資料表（P2） | 23.1–23.3 |
+| 53 | POST | `/api/links/{lid}/db/{db}/tables/{oid}/import` | 匯入資料表（P2） | 23.4–23.8 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`。
 
@@ -1966,6 +1971,37 @@ POST /api/links/{lid}/db/{db}/ddl/apply
 
 **狀態碼**：`200`／`401`／`404`／`422`／`502 pg_error`
 
+#### 52 匯出資料表（P2）
+
+```
+GET /api/links/{lid}/db/{db}/tables/{oid}/export?format=csv&header=true&delimiter=,&columns=id,name&encoding=UTF8&null=
+```
+
+**Query**：`format` 為 `csv` 或 `text`；`header`、`quote` 只用於 csv；`columns` 以逗號分隔，留空為全部欄位。資料表、檢視、具體化檢視、外部資料表都可匯出。
+
+**Response (200)**：檔案本體，以 `COPY (SELECT 欄位 FROM 物件) TO STDOUT` 串流輸出；`Content-Disposition` 為附件，檔名是物件名稱加副檔名。
+
+**狀態碼**：`200`／`401`／`404`／`422`／`502 pg_error`
+
+#### 53 匯入資料表（P2）
+
+```
+POST /api/links/{lid}/db/{db}/tables/{oid}/import?format=csv&header=true&on_error=stop
+Content-Type: text/csv
+```
+
+**Query**：與端點 52 相同，另有 `on_error`：`stop`（預設，任一列錯誤就整批不寫入）或 `ignore`（略過格式錯誤的列，需要 PostgreSQL 17 以上）。
+
+**Request**：檔案本體，以 `COPY 資料表 (欄位) FROM STDIN` 串流寫入；超過 `import_body_limit` 時中止，整批不寫入。
+
+**Response (200)**：
+
+```json
+{ "rows": 1200 }
+```
+
+**狀態碼**：`200`／`401`／`404`／`413 body_too_large`／`422`／`502 pg_error`
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -2013,6 +2049,9 @@ POST /api/links/{lid}/db/{db}/ddl/apply
 | 分割範圍 | `FOR VALUES` 開頭或等於 `DEFAULT` | 17.6 |
 | 列舉值、擴充套件版本 | 1 到 63 位元組 | 17.4 |
 | 序列數值 | 64 位元整數；遞增量不可為 0 | 17.4 |
+| 匯入匯出分隔符號、引號 | 剛好一個字元，不可是換行 | 23.5 |
+| 匯入匯出編碼 | 資料庫認得的編碼名稱 | 23.3 |
+| 匯入匯出 NULL 字串 | 最多 100 位元組，不可換行 | 23.5 |
 | 函式參數 | 0 到 10000 位元組；括號成對、不可含分號 | 18.1 |
 | 函式回傳型別 | 資料庫認得的型別，或 `SETOF 型別`、`TABLE(…)` | 18.1 |
 | 觸發器函式 | 必須存在且回傳 `trigger`（事件觸發器為 `event_trigger`） | 18.3 |
@@ -2163,6 +2202,8 @@ session_absolute_hours = 12
 audit_retention_days = 180
 # 資源上限
 request_body_limit = "2MiB"
+# 資料匯入的檔案上限
+import_body_limit = "1GiB"
 cell_limit = "1MiB"
 max_query_tabs = 10
 
@@ -2500,6 +2541,19 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 22.6 | 重設資料表統計 | 該表的掃描次數歸零 |
 | 22.7 | 對檢視送出 `vacuum` | 422 |
 
+### 23 資料匯入與匯出（P2）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 23.1 | 匯出資料表為含標題的 CSV | 下載檔第一行是欄名，列數與資料表相同 |
+| 23.2 | 只匯出兩個欄位、分隔符號 `;` | 每行兩個值、以 `;` 分隔 |
+| 23.3 | 以 BIG5 編碼匯出中文資料 | 檔案內容是 BIG5 位元組 |
+| 23.4 | 匯入含標題的 CSV | 回傳列數；資料表多出相同筆數 |
+| 23.5 | 分隔符號填兩個字元 | 422 |
+| 23.6 | 匯入的第 3 列型別錯誤，錯誤處理為停止 | 502，訊息指出第 3 列；資料表筆數不變 |
+| 23.7 | 同上，錯誤處理為略過（PostgreSQL 17 以上） | 成功，只寫入正確的列；PostgreSQL 14 回 422 |
+| 23.8 | 執行匯入與匯出 | 稽核有 `data.imported`、`data.exported`，含物件名稱與列數 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -2552,6 +2606,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-10 · Claude（25）（1 則）
+
+- P2 資料匯入與匯出：資料表層級的 CSV 與文字格式匯入匯出，可選欄位、分隔符號、編碼、錯誤處理；新增端點 52、53 與驗收條件 23。
+  📍 [匯出資料表](#52-匯出資料表p2)
 
 ### 2026-12-10 · Claude（24）（1 則）
 
