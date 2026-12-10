@@ -580,3 +580,53 @@ pub struct Editable {
     pub key: Vec<String>,
     pub reason: Option<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateColumn {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    #[serde(default)]
+    pub nullable: bool,
+    #[serde(default)]
+    pub default: Option<String>,
+    #[serde(default)]
+    pub primary_key: bool,
+    #[serde(default)]
+    pub identity: bool,
+}
+
+/// 建立精靈的請求；kind 為 table、index、schema
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CreateRequest {
+    pub kind: String,
+    #[serde(default)]
+    pub schema: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub columns: Vec<CreateColumn>,
+    #[serde(default)]
+    pub table: Option<String>,
+    #[serde(default)]
+    pub index_columns: Vec<String>,
+    #[serde(default)]
+    pub unique: bool,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub concurrently: bool,
+    #[serde(default)]
+    pub owner: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatePreview {
+    pub sql: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateApplied {
+    pub sql: String,
+    pub kind: String,
+    pub qualified_name: String,
+}

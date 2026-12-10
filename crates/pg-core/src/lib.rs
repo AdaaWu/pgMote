@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod connect;
+pub mod create;
 pub mod ddl;
 pub mod ident;
 pub mod passfile;

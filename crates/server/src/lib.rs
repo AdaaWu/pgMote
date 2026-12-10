@@ -7,6 +7,7 @@ mod browser;
 mod clock;
 pub mod config;
 mod connections;
+mod create;
 mod crypto;
 mod data;
 mod error;
@@ -68,6 +69,8 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/db/{db}/tables/{oid}/rows", post(data::rows))
         .route("/links/{lid}/db/{db}/tables/{oid}/edits", post(data::edits))
         .route("/links/{lid}/db/{db}/editable", post(data::editable))
+        .route("/links/{lid}/db/{db}/create/preview", post(create::preview))
+        .route("/links/{lid}/db/{db}/create/apply", post(create::apply))
         .route("/links/{lid}/hba", get(hba_view::list))
         .route("/links/{lid}/hba/file", get(hba_file::file))
         .route("/links/{lid}/hba/preview", post(hba_file::preview))
