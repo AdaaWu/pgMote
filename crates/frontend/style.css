@@ -1963,3 +1963,32 @@ table.data td.row-actions {
 .settings-panel .op-form {
     margin-bottom: 12px;
 }
+
+/* 監控分頁 */
+.stat-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 12px;
+    margin-bottom: 8px;
+}
+.stat-card {
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+    border-radius: 8px;
+    padding: 8px 10px;
+}
+.stat-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+}
+svg.spark {
+    width: 100%;
+    height: 50px;
+    color: var(--accent, #8b78ff);
+}
+td.query-cell {
+    max-width: 360px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}

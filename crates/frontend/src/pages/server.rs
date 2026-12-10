@@ -1,9 +1,9 @@
-//! 伺服器頁：參數管理
+//! 伺服器頁：參數管理、即時監控
 
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, Items, LinkInfo, SettingChange, SettingItem, SettingsApplied, SettingsPlan, SettingsRequest};
 
-use crate::{api, ui::ErrorBox};
+use crate::{api, pages::monitor::MonitorPanel, ui::ErrorBox};
 
 fn apply_label(apply: &str) -> (&'static str, &'static str) {
     match apply {
@@ -49,11 +49,18 @@ pub fn ServerView() -> impl IntoView {
             </Show>
             <div class="create-form">{link_picker(links, link)}</div>
             <nav class="subtabs">
-                <button class="nav-btn" class:active=move || tab.get() == 0 on:click=move |_| tab.set(0)>"參數"</button>
+                <button class="nav-btn" class:active=move || tab.get() == 0 on:click=move |_| tab.set(0)>"監控"</button>
+                <button class="nav-btn" class:active=move || tab.get() == 1 on:click=move |_| tab.set(1)>"參數"</button>
             </nav>
             {move || {
                 let id = link.get();
-                (!id.is_empty() && tab.get() == 0).then(|| view! { <SettingsPanel link_id=id /> })
+                if id.is_empty() {
+                    return None;
+                }
+                Some(match tab.get() {
+                    0 => view! { <MonitorPanel link_id=id /> }.into_any(),
+                    _ => view! { <SettingsPanel link_id=id /> }.into_any(),
+                })
             }}
         </section>
     }
