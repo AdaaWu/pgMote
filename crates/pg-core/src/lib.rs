@@ -5,6 +5,7 @@ pub mod connect;
 pub mod create;
 pub mod ddl;
 pub mod ident;
+pub mod monitor;
 pub mod ops;
 pub mod passfile;
 pub mod pool;

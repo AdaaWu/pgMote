@@ -19,6 +19,7 @@ mod hba_view;
 mod history;
 mod jobs;
 mod links;
+mod monitor;
 mod net;
 mod preferences;
 mod settings;
@@ -95,6 +96,10 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/restore", post(backup::restore))
         .route("/jobs/{id}", get(jobs::detail).delete(jobs::remove))
         .route("/jobs/{id}/cancel", post(jobs::cancel))
+        .route("/links/{lid}/monitor/stats", get(monitor::stats))
+        .route("/links/{lid}/monitor/activity", get(monitor::activity))
+        .route("/links/{lid}/monitor/sessions/{pid}/{action}", post(monitor::signal))
+        .route("/links/{lid}/monitor/log", get(monitor::log))
         .route("/links/{lid}/settings", get(settings::list))
         .route("/links/{lid}/settings/preview", post(settings::preview))
         .route("/links/{lid}/settings/apply", post(settings::apply))

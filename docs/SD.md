@@ -455,6 +455,8 @@ flowchart TD
 | `backup.restored` | 還原完成或失敗 | 檔名與目標資料庫 |
 | `backup.deleted` | 刪除備份檔 | 檔名 |
 | `settings.changed` | 套用伺服器參數 | 參數名稱清單 |
+| `session.cancelled` | 取消其他 session 的語句 | pid 與使用者 |
+| `session.terminated` | 終止其他 session | pid 與使用者 |
 | `hba.applied` | 套用規則檔成功或失敗 | 失敗階段；成功時為備份檔名 |
 
 - 只可新增：更新一律被觸發器擋下；刪除只允許發生時間早於 30 天前的列。
@@ -605,6 +607,10 @@ flowchart TD
 | 66 | GET | `/api/links/{lid}/settings` | 列出伺服器參數（P3） | 27.1 |
 | 67 | POST | `/api/links/{lid}/settings/preview` | 預覽參數變更（P3） | 27.2–27.4 |
 | 68 | POST | `/api/links/{lid}/settings/apply` | 套用參數變更（P3） | 27.2–27.6 |
+| 69 | GET | `/api/links/{lid}/monitor/stats` | 監控統計快照（P3） | 28.1–28.2 |
+| 70 | GET | `/api/links/{lid}/monitor/activity` | Session、鎖定、預備交易（P3） | 28.3–28.4 |
+| 71 | POST | `/api/links/{lid}/monitor/sessions/{pid}/{action}` | 取消或終止 session（P3） | 28.5–28.6 |
+| 72 | GET | `/api/links/{lid}/monitor/log` | 伺服器日誌（P3） | 28.7 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`。
 
@@ -2124,6 +2130,37 @@ POST /api/links/{lid}/db/{db}/ddl/job
 - 稽核 `settings.changed`，內容為參數名稱清單，不含值。
 - 需要 superuser 或被授予 ALTER SYSTEM 權限的角色；權限不足時資料庫回錯誤（502）。
 
+#### 69 監控統計快照（P3）
+
+**Response (200)**：
+
+```json
+{ "at": "2026-12-11T08:00:00Z", "connections": { "total": 12, "active": 2, "idle": 9, "idle_in_transaction": 1, "waiting": 0 },
+  "max_connections": 100, "xact_commit": 123456, "xact_rollback": 12, "blks_hit": 99999, "blks_read": 100,
+  "tup_returned": 1, "tup_fetched": 1, "tup_inserted": 1, "tup_updated": 1, "tup_deleted": 1,
+  "temp_bytes": 0, "deadlocks": 0, "database_bytes": 123456789, "wal_bytes": 16777216, "uptime_seconds": 3600 }
+```
+
+- 累計數字取全部資料庫加總；交易率、快取命中率由前端用兩次快照相減算出，每 2 秒一次。
+- `wal_bytes` 需要讀取 WAL 目錄的權限，沒有權限時為 `null`。
+- 作業系統層的 CPU 與記憶體需要 system_stats 擴充套件，這一版不提供（D50）。
+
+#### 70 Session、鎖定、預備交易（P3）
+
+**Response (200)**：`{ "sessions": [ { "pid", "user", "database", "application", "client", "backend_type", "state", "wait", "blocked_by": [pid], "backend_start", "xact_start", "query_start", "query" } ], "locks": [ { "pid", "locktype", "relation", "mode", "granted" } ], "prepared": [ { "gid", "owner", "database", "prepared" } ] }`
+
+- 查詢文字最多 2000 字元；自己的監控連線會標示 `self: true`。
+
+#### 71 取消或終止 session（P3）
+
+- `action` 為 `cancel`（pg_cancel_backend，只取消執行中的語句）或 `terminate`（pg_terminate_backend，中斷連線）。
+- **Response (200)**：`{ "ok": true }`；資料庫回傳 false（pid 不存在或無權限）時 `ok` 為 false。稽核 `session.cancelled`、`session.terminated`，內容為 pid 與使用者。
+
+#### 72 伺服器日誌（P3）
+
+- 讀 `pg_current_logfile()` 指向的檔案最後 `bytes`（預設 64 KiB，上限 1 MiB）。
+- **Response (200)**：`{ "file": "log/postgresql-….log", "content": "…", "note": null }`；沒有開啟 logging_collector 或沒有讀檔權限時 `content` 為空字串，`note` 寫原因。
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -2731,6 +2768,18 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 27.5 | 值為 `'; DROP TABLE t; --` 的字串參數 | 值原樣寫入參數或被資料庫拒絕，不執行其他語句 |
 | 27.6 | 把前面改過的參數恢復預設 | 自動設定檔不再有這些參數 |
 
+### 28 即時監控（P3）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 28.1 | 讀取統計快照兩次 | 第二次的交易累計大於等於第一次；連線數與 max_connections 合理 |
+| 28.2 | 監控頁開著 10 秒 | 連線數、交易率、快取命中率的圖持續更新 |
+| 28.3 | 另一條連線執行 `pg_sleep(60)` | session 清單出現該查詢，狀態 active |
+| 28.4 | 兩條連線搶同一列的鎖 | 被擋的 session 顯示 blocked_by；鎖定清單有未取得的鎖 |
+| 28.5 | 取消執行中的 `pg_sleep` | 對方的語句被取消，連線仍在 |
+| 28.6 | 終止 session | 對方連線中斷；稽核有紀錄 |
+| 28.7 | 讀取日誌（容器未開 logging_collector） | content 為空，note 說明原因 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -2783,6 +2832,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-11 · Claude（30）（1 則）
+
+- P3 即時監控：連線數、交易率、快取命中率圖表，session、鎖定、預備交易清單，取消與終止 session，伺服器日誌；新增端點 69 到 72 與驗收條件 28。
+  📍 [監控統計快照](#69-監控統計快照p3)
 
 ### 2026-12-11 · Claude（29）（1 則）
 

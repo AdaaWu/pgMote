@@ -1174,6 +1174,94 @@ pub struct DdlPreview {
     pub summary: String,
 }
 
+/// 監控：連線數分類
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionCounts {
+    pub total: i64,
+    pub active: i64,
+    pub idle: i64,
+    pub idle_in_transaction: i64,
+    pub waiting: i64,
+}
+
+/// 監控統計快照，累計數字由前端相減算出速率
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorStats {
+    pub at: String,
+    pub connections: ConnectionCounts,
+    pub max_connections: i64,
+    pub xact_commit: i64,
+    pub xact_rollback: i64,
+    pub blks_hit: i64,
+    pub blks_read: i64,
+    pub tup_returned: i64,
+    pub tup_fetched: i64,
+    pub tup_inserted: i64,
+    pub tup_updated: i64,
+    pub tup_deleted: i64,
+    pub temp_bytes: i64,
+    pub deadlocks: i64,
+    pub database_bytes: Option<i64>,
+    pub wal_bytes: Option<i64>,
+    pub uptime_seconds: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionItem {
+    pub pid: i32,
+    pub user: Option<String>,
+    pub database: Option<String>,
+    pub application: Option<String>,
+    pub client: Option<String>,
+    pub backend_type: Option<String>,
+    pub state: Option<String>,
+    pub wait: Option<String>,
+    pub blocked_by: Vec<i32>,
+    pub backend_start: Option<String>,
+    pub xact_start: Option<String>,
+    pub query_start: Option<String>,
+    pub query: Option<String>,
+    /// 監控自己用的連線
+    #[serde(rename = "self")]
+    pub is_self: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockItem {
+    pub pid: Option<i32>,
+    pub locktype: String,
+    pub relation: Option<String>,
+    pub mode: String,
+    pub granted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreparedItem {
+    pub gid: String,
+    pub owner: String,
+    pub database: String,
+    pub prepared: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorActivity {
+    pub sessions: Vec<SessionItem>,
+    pub locks: Vec<LockItem>,
+    pub prepared: Vec<PreparedItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionActionResult {
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerLog {
+    pub file: Option<String>,
+    pub content: String,
+    pub note: Option<String>,
+}
+
 /// 伺服器參數
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingItem {
