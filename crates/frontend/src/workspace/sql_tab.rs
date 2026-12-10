@@ -4,11 +4,15 @@ use std::sync::Arc;
 
 use leptos::{html, prelude::*, task::spawn_local};
 use pgmote_shared::{
-    AutocommitRequest, AutocommitResult, CancelResult, Empty, ExecEvent, ExecuteRequest, TxRequest, TxResult,
+    AutocommitRequest, AutocommitResult, CancelResult, DataRow, Editable, EditableRequest, Empty, ExecEvent,
+    ExecuteRequest, TxRequest, TxResult,
 };
 use wasm_bindgen_futures::JsFuture;
 
-use super::{SqlRef, Ws};
+use super::{
+    SqlRef, Ws,
+    data_view::{DataEditor, EdColumn},
+};
 use crate::{
     api,
     editor::Editor,
@@ -106,6 +110,8 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
     // 選中的結果；None 為訊息
     let shown = RwSignal::new(None::<usize>);
     let file_name = RwSignal::new("query.sql".to_owned());
+    let ran_sql = StoredValue::new(String::new());
+    let edit = RwSignal::new(None::<Editable>);
     let sql = StoredValue::new(sql);
     let editor = StoredValue::new_local(None::<Editor>);
     let abort = StoredValue::new_local(None::<web_sys::AbortController>);
@@ -149,6 +155,8 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
             return;
         }
 
+        ran_sql.set_value(text.clone());
+        edit.set(None);
         running.set(true);
         elapsed.set(None);
         results.set(Vec::new());
@@ -352,6 +360,26 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
     });
 
     let info = sql.get_value();
+    let start_edit = {
+        let target = StoredValue::new((info.link_id.clone(), info.database.clone()));
+        move || {
+            let (link_id, database) = target.get_value();
+            let url = format!("/api/links/{}/db/{}/editable", api::enc(&link_id), api::enc(&database));
+            spawn_local(async move {
+                match api::post::<_, Editable>(&url, &EditableRequest { sql: ran_sql.get_value() }).await {
+                    Ok(found) if found.editable => edit.set(Some(found)),
+                    Ok(found) => {
+                        note(Note::Info(format!("這個結果不能編輯：{}", found.reason.unwrap_or_default())));
+                        shown.set(None);
+                    }
+                    Err(e) => {
+                        note(Note::Info(format!("無法判斷能否編輯：{}", e.message)));
+                        shown.set(None);
+                    }
+                }
+            });
+        }
+    };
     let can_finish = move || tx.get() != "idle" && !running.get();
 
     view! {
@@ -437,6 +465,24 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                         }}
                     </button>
                     <span class="spacer"></span>
+                    <Show when=move || {
+                        shown.get() == Some(0) && results.with(Vec::len) == 1 && !running.get() && edit.get().is_none()
+                    }>
+                        <button
+                            class="btn small"
+                            disabled=move || tx.get() != "idle"
+                            title=move || {
+                                if tx.get() == "idle" {
+                                    "單表且含主鍵的查詢結果可直接修改"
+                                } else {
+                                    "交易進行中不能編輯結果，請先提交或復原"
+                                }
+                            }
+                            on:click=move |_| start_edit()
+                        >
+                            "編輯結果"
+                        </button>
+                    </Show>
                     <Show when=move || shown.get().is_some()>
                         <button class="btn small ghost" on:click=move |_| export(false)>
                             "匯出 CSV"
@@ -458,7 +504,66 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                     <span class="muted small">{format!("{} · {}", info.link_name, info.database)}</span>
                 </div>
                 <div class="result-body">
-                    {move || match shown.get().and_then(|i| results.with(|list| list.get(i).cloned())) {
+                    {move || match (shown.get(), edit.get()) {
+                        (Some(0), Some(found)) => {
+                            let rows = results.with_untracked(|list| {
+                                list.first()
+                                    .map(|set| {
+                                        set.rows.iter().map(|r| DataRow { v: r.values.clone(), cut: r.cut.clone() }).collect()
+                                    })
+                                    .unwrap_or_default()
+                            });
+                            let columns = found
+                                .columns
+                                .iter()
+                                .zip(&found.types)
+                                .map(|(name, type_name)| EdColumn {
+                                    name: name.clone(),
+                                    type_name: type_name.clone(),
+                                    editable: true,
+                                })
+                                .collect();
+                            let url = format!(
+                                "/api/links/{}/db/{}/tables/{}/edits",
+                                api::enc(&info.link_id),
+                                api::enc(&info.database),
+                                found.table_oid.unwrap_or_default(),
+                            );
+                            view! {
+                                <div class="result-edit">
+                                    <p class="muted small">
+                                        "正在編輯 " <span class="mono">{found.table.clone().unwrap_or_default()}</span>
+                                        " 的查詢結果，儲存後重新執行查詢可看到最新資料 · "
+                                        <button class="link-btn" on:click=move |_| edit.set(None)>
+                                            "離開編輯"
+                                        </button>
+                                    </p>
+                                    <DataEditor
+                                        edits_url=url
+                                        columns
+                                        key=found.key.clone()
+                                        rows
+                                        readonly_reason=None
+                                        on_saved=move |done: pgmote_shared::EditsDone| {
+                                            edit.set(None);
+                                            note(
+                                                Note::Info(
+                                                    format!(
+                                                        "已儲存：新增 {}、修改 {}、刪除 {} 列；重新執行查詢可看到最新資料",
+                                                        done.inserted,
+                                                        done.updated,
+                                                        done.deleted,
+                                                    ),
+                                                ),
+                                            );
+                                            shown.set(None);
+                                        }
+                                    />
+                                </div>
+                            }
+                                .into_any()
+                        }
+                        _ => match shown.get().and_then(|i| results.with(|list| list.get(i).cloned())) {
                         Some(set) => {
                             let rows = set.rows.clone();
                             let incomplete = set.discarded;
@@ -528,6 +633,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                             }
                                 .into_any()
                         }
+                        },
                     }}
                 </div>
             </div>

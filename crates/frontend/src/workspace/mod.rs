@@ -1,6 +1,7 @@
 //! 工作區：連線側欄與主區
 
 mod conn_dialog;
+mod data_view;
 mod hba_view;
 mod object_view;
 mod palette;

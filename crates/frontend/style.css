@@ -1540,3 +1540,122 @@ label.small-label {
   margin: 0 0 8px;
   font-size: 15px;
 }
+
+.data-view {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.data-filters,
+.data-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.data-filters select,
+.data-filters input {
+  height: 30px;
+}
+
+.chip {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 2px 4px 2px 10px;
+  background: var(--accent-soft);
+  border-radius: 999px;
+  font-size: 13px;
+}
+
+.chip-x {
+  padding: 0 6px;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.data-wrap {
+  max-height: calc(100vh - 260px);
+}
+
+table.data-edit th.sortable {
+  cursor: pointer;
+  user-select: none;
+}
+
+table.data-edit .col-type {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+table.data-edit td.cell {
+  max-width: 320px;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 13px;
+  text-overflow: ellipsis;
+}
+
+table.data-edit td.cell.changed {
+  background: var(--warn-soft);
+}
+
+table.data-edit td.cell .null {
+  font-style: italic;
+  color: var(--null);
+}
+
+table.data-edit td.cell .cut {
+  color: var(--muted);
+}
+
+table.data-edit tr.new-row td {
+  background: var(--ok-soft);
+}
+
+table.data-edit tr.deleted td {
+  color: var(--muted);
+  text-decoration: line-through;
+  background: var(--danger-soft);
+}
+
+table.data-edit .row-actions {
+  width: 1%;
+}
+
+.cell-edit {
+  display: flex;
+  gap: 4px;
+}
+
+.cell-input {
+  min-width: 160px;
+  padding: 2px 6px;
+  font-size: 13px;
+  color: var(--text);
+  background: var(--field);
+  border: 1px solid var(--focus);
+  border-radius: 4px;
+}
+
+.btn.tiny {
+  padding: 1px 6px;
+  font-size: 11px;
+}
+
+.result-edit {
+  padding: 8px 12px;
+  overflow: auto;
+}
+
+.notice.error {
+  color: var(--danger);
+  background: var(--danger-soft);
+}

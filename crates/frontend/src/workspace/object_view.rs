@@ -3,7 +3,7 @@
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, Definition, Dependencies, DependencyItem};
 
-use super::{ObjectRef, Ws, tree::kind_icon};
+use super::{ObjectRef, Ws, data_view::DataView, tree::kind_icon};
 use crate::{
     api,
     ui::{ErrorBox, copy_text},
@@ -94,7 +94,9 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
     let definition = RwSignal::new(None::<Definition>);
     let dependencies = RwSignal::new(None::<Dependencies>);
     let error = RwSignal::new(None::<ApiError>);
-    let show_deps = RwSignal::new(false);
+    let has_data = matches!(object.kind.as_str(), "table" | "view");
+    // 0 資料、1 SQL 定義、2 相依關係
+    let sub = RwSignal::new(if has_data { 0_u8 } else { 1 });
     let copied = RwSignal::new(false);
     let object = StoredValue::new(object);
 
@@ -140,15 +142,31 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                 </button>
             </header>
             <nav class="subtabs">
-                <button class="nav-btn" class:active=move || !show_deps.get() on:click=move |_| show_deps.set(false)>
+                {has_data
+                    .then(|| {
+                        view! {
+                            <button class="nav-btn" class:active=move || sub.get() == 0 on:click=move |_| sub.set(0)>
+                                "資料"
+                            </button>
+                        }
+                    })}
+                <button class="nav-btn" class:active=move || sub.get() == 1 on:click=move |_| sub.set(1)>
                     "SQL 定義"
                 </button>
-                <button class="nav-btn" class:active=move || show_deps.get() on:click=move |_| show_deps.set(true)>
+                <button class="nav-btn" class:active=move || sub.get() == 2 on:click=move |_| sub.set(2)>
                     "相依關係"
                 </button>
             </nav>
             <ErrorBox error=error />
-            <div class="object-body" class:hidden=move || show_deps.get()>
+            {has_data
+                .then(|| {
+                    view! {
+                        <div class="object-body" class:hidden=move || sub.get() != 0>
+                            <DataView link_id=info.link_id.clone() db=info.db.clone() oid=info.oid />
+                        </div>
+                    }
+                })}
+            <div class="object-body" class:hidden=move || sub.get() != 1>
                 <div class="code-actions">
                     <span class="muted">"可直接執行的建立語句"</span>
                     <button
@@ -165,7 +183,7 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                 </div>
                 <pre class="code">{move || definition.get().map(|d| d.sql).unwrap_or_else(|| "載入中…".into())}</pre>
             </div>
-            <div class="object-body" class:hidden=move || !show_deps.get()>
+            <div class="object-body" class:hidden=move || sub.get() != 2>
                 {move || match dependencies.get() {
                     None => view! { <p class="muted">"載入中…"</p> }.into_any(),
                     Some(found) => {
