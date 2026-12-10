@@ -346,3 +346,18 @@ pub struct AutocommitResult {
     pub autocommit: bool,
     pub tx: String,
 }
+
+/// 存取規則檢視的一列
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HbaRuleItem {
+    pub line: i32,
+    #[serde(rename = "type")]
+    pub conn_type: Option<String>,
+    pub databases: Vec<String>,
+    pub users: Vec<String>,
+    pub address: Option<String>,
+    pub method: Option<String>,
+    pub options: Vec<String>,
+    pub error: Option<String>,
+    pub shadowed_by: Option<i32>,
+}

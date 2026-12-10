@@ -10,6 +10,7 @@ mod connections;
 mod crypto;
 mod error;
 mod guard;
+mod hba_view;
 mod links;
 mod net;
 mod state;
@@ -59,6 +60,7 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/db/{db}/objects/{kind}/{oid}/definition", get(browser::definition))
         .route("/links/{lid}/db/{db}/objects/{kind}/{oid}/dependencies", get(browser::dependencies))
         .route("/links/{lid}/db/{db}/search", get(browser::search))
+        .route("/links/{lid}/hba", get(hba_view::list))
         .route("/links/{lid}/tabs", post(tabs::open))
         .route("/tabs", get(tabs::list))
         .route("/tabs/{tid}", delete(tabs::close))

@@ -350,3 +350,80 @@ fn address_covers(first: Option<&Address>, second: Option<&Address>) -> bool {
         _ => false,
     }
 }
+
+/// 由伺服器規則檢視的一列組成規則；連線類型或位址無法辨識時回傳 None
+#[allow(clippy::too_many_arguments)]
+pub fn rule_from_view(
+    line: usize,
+    conn_type: &str,
+    databases: &[String],
+    users: &[String],
+    address: Option<&str>,
+    netmask: Option<&str>,
+    method: &str,
+    options: &[String],
+) -> Option<Rule> {
+    let conn_type = match conn_type {
+        "local" => ConnType::Local,
+        "host" => ConnType::Host,
+        "hostssl" => ConnType::HostSsl,
+        "hostnossl" => ConnType::HostNoSsl,
+        "hostgssenc" => ConnType::HostGssEnc,
+        "hostnogssenc" => ConnType::HostNoGssEnc,
+        _ => return None,
+    };
+    // 檢視中被引號包住的名稱保留引號，表示它不是關鍵字
+    let names = |list: &[String]| {
+        list.iter()
+            .map(|text| match text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+                Some(inner) => Name { text: inner.to_owned(), quoted: true },
+                None => Name { text: text.clone(), quoted: false },
+            })
+            .collect::<Vec<_>>()
+    };
+    let address = match (conn_type, address) {
+        (ConnType::Local, _) => None,
+        (_, None) => return None,
+        (_, Some("all")) => Some(Address::All),
+        (_, Some("samehost")) => Some(Address::SameHost),
+        (_, Some("samenet")) => Some(Address::SameNet),
+        (_, Some(text)) => match text.parse::<IpAddr>() {
+            Ok(addr) => {
+                let prefix = match netmask.and_then(|mask| mask.parse::<IpAddr>().ok()) {
+                    Some(mask) => mask_prefix(&addr, &mask)?,
+                    None if addr.is_ipv4() => 32,
+                    None => 128,
+                };
+                Some(Address::Cidr { addr, prefix })
+            }
+            Err(_) => Some(Address::Hostname(text.to_owned())),
+        },
+    };
+    let options = options
+        .iter()
+        .map(|option| match option.split_once('=') {
+            Some((key, value)) => (key.to_owned(), value.to_owned()),
+            None => (option.clone(), String::new()),
+        })
+        .collect();
+    Some(Rule {
+        line,
+        conn_type,
+        databases: names(databases),
+        users: names(users),
+        address,
+        method: method.to_owned(),
+        options,
+    })
+}
+
+/// 位址欄的顯示文字：位址加遮罩時改寫成 CIDR
+pub fn address_text(address: &Address) -> String {
+    match address {
+        Address::All => "all".into(),
+        Address::SameHost => "samehost".into(),
+        Address::SameNet => "samenet".into(),
+        Address::Cidr { addr, prefix } => format!("{addr}/{prefix}"),
+        Address::Hostname(name) => name.clone(),
+    }
+}
