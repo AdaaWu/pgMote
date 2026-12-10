@@ -1503,3 +1503,28 @@ label.small-label {
   font-size: 12px;
   border-top: 1px solid var(--line);
 }
+
+/* 規則檔編輯 */
+.hba-editor {
+  margin: 12px 0;
+}
+
+.hba-editor textarea {
+  width: 100%;
+  min-height: 240px;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+  background: var(--field);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+}
+
+.code.diff .diff-add {
+  color: var(--ok);
+}
+
+.code.diff .diff-remove {
+  color: var(--danger);
+}

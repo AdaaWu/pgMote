@@ -40,6 +40,8 @@ pub fn ErrorBox(#[prop(into)] error: Signal<Option<ApiError>>) -> impl IntoView 
                                         .map(|f| view! { <li>{field_label(&f.field)} "：" {f.message.clone()}</li> })
                                         .collect_view()}
                                 </ul>
+                                {(!e.details.is_empty()).then(|| view! { <pre class="error-raw">{e.details.join("\n")}</pre> })}
+                                {e.backup.clone().map(|path| view! { <p>"備份檔：" <code class="mono">{path}</code></p> })}
                                 {e.server_message.clone().map(|text| view! { <pre class="error-raw">{text}</pre> })}
                                 {sqlstate.map(|text| view! { <p class="muted">{text}</p> })}
                                 {e.hint.clone().map(|text| view! { <p>"下一步：" {text}</p> })}
@@ -80,6 +82,8 @@ pub fn field_label(field: &str) -> String {
         "theme" => "主題",
         "sql" => "SQL",
         "q" => "搜尋文字",
+        "content" => "規則檔",
+        "base_sha256" => "讀取時的版本",
         other => other,
     };
     label.to_owned()
