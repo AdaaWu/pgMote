@@ -676,3 +676,18 @@ pub struct Completion {
     pub tables: Vec<CompletionTable>,
     pub truncated: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplainRequest {
+    pub sql: String,
+    #[serde(default)]
+    pub analyze: bool,
+}
+
+/// 執行計畫：plan 是 PostgreSQL 回傳的 JSON 原文
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplainResult {
+    pub plan: String,
+    pub analyze: bool,
+    pub tx: String,
+}

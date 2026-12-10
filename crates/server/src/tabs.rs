@@ -21,12 +21,15 @@ use pgmote_core::{
     connect::{self, Canceller, Notice},
     query::{self, Limits, Outcome, Sink},
     sqlscan,
-    tokio_postgres::Client,
+    tokio_postgres::{
+        Client,
+        types::{FromSql, Type},
+    },
 };
 use pgmote_ops::doctor;
 use pgmote_shared::{
-    AutocommitRequest, AutocommitResult, CancelResult, Empty, ExecEvent, ExecuteRequest, IdResponse, Items,
-    OpenTabRequest, TabInfo, TxRequest, TxResult,
+    AutocommitRequest, AutocommitResult, CancelResult, Empty, ExecEvent, ExecuteRequest, ExplainRequest, ExplainResult,
+    IdResponse, Items, OpenTabRequest, TabInfo, TxRequest, TxResult,
 };
 use rusqlite::OptionalExtension;
 use tokio::sync::mpsc;
@@ -289,6 +292,58 @@ pub async fn execute(
         .header(header::CACHE_CONTROL, "no-store")
         .body(Body::from_stream(stream))
         .map_err(ApiErr::internal)
+}
+
+/// json 型別的欄位原文
+struct JsonText(String);
+
+impl<'a> FromSql<'a> for JsonText {
+    fn from_sql(_: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Self(String::from_utf8(raw.to_vec())?))
+    }
+
+    fn accepts(ty: &Type) -> bool {
+        *ty == Type::JSON
+    }
+}
+
+pub async fn explain(
+    State(state): State<AppState>,
+    Extension(Owner(owner)): Extension<Owner>,
+    Path(tid): Path<String>,
+    ApiJson(request): ApiJson<ExplainRequest>,
+) -> ApiResult<Json<ExplainResult>> {
+    let tab = state.tabs.get(&owner, &tid)?;
+    let statements = sqlscan::split(&request.sql);
+    let [statement] = statements.as_slice() else {
+        return Err(ApiErr::field("sql", "一次只能看一個語句的執行計畫"));
+    };
+    let guard = tab.claim()?;
+    if request.analyze && tab.state().tx != "idle" {
+        return Err(ApiErr::new(StatusCode::CONFLICT, "tab_in_tx", "交易進行中不能實際執行，請先提交或復原"));
+    }
+    let options = if request.analyze { "ANALYZE, BUFFERS, FORMAT JSON" } else { "FORMAT JSON" };
+    let sql = format!("EXPLAIN ({options}) {}", statement.trim().trim_end_matches(';'));
+    let analyze = request.analyze;
+
+    // 獨立執行，請求中斷時仍會復原實際執行的變更
+    tokio::spawn(async move {
+        let tab = guard.0.clone();
+        if analyze {
+            tab.client.batch_execute("BEGIN").await.map_err(|e| ApiErr::pg(&e))?;
+        }
+        // 延伸查詢協定只接受單一語句
+        let result = tab.client.query_one(sql.as_str(), &[]).await;
+        if analyze {
+            let _ = tab.client.batch_execute("ROLLBACK").await;
+        }
+        let tx = tab.refresh_tx().await;
+        drop(guard);
+        let plan = result.map_err(|e| ApiErr::pg(&e))?.try_get::<_, JsonText>(0).map_err(ApiErr::internal)?.0;
+        Ok(Json(ExplainResult { plan, analyze, tx: tx.into() }))
+    })
+    .await
+    .map_err(ApiErr::internal)?
 }
 
 pub async fn cancel(
