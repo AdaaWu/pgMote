@@ -1953,3 +1953,13 @@ table.data td.row-actions {
     gap: 6px;
     white-space: nowrap;
 }
+
+/* 伺服器頁 */
+.actions.left {
+    justify-content: flex-start;
+    align-items: center;
+    gap: 12px;
+}
+.settings-panel .op-form {
+    margin-bottom: 12px;
+}

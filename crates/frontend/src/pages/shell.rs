@@ -9,6 +9,7 @@ use crate::{
         auth::{PasswordDialog, logout},
         backups::BackupsView,
         jobs::JobsView,
+        server::ServerView,
     },
     prefs::{Prefs, PrefsDialog},
     ui::Brand,
@@ -24,10 +25,11 @@ pub fn Shell() -> impl IntoView {
     let on_audit = move || route.get() == "/audit";
     let on_jobs = move || route.get() == "/jobs";
     let on_backups = move || route.get() == "/backups";
+    let on_server = move || route.get() == "/server";
 
     Effect::new(move |_| {
         let path = route.get();
-        if path != "/" && path != "/audit" && path != "/jobs" && path != "/backups" {
+        if path != "/" && path != "/audit" && path != "/jobs" && path != "/backups" && path != "/server" {
             navigate("/");
         }
     });
@@ -37,7 +39,7 @@ pub fn Shell() -> impl IntoView {
             <header class="topbar">
                 <Brand />
                 <nav>
-                    <button class="nav-btn" class:active=move || !on_audit() && !on_jobs() && !on_backups() on:click=move |_| navigate("/")>
+                    <button class="nav-btn" class:active=move || !on_audit() && !on_jobs() && !on_backups() && !on_server() on:click=move |_| navigate("/")>
                         "工作區"
                     </button>
                     <button class="nav-btn" class:active=on_audit on:click=move |_| navigate("/audit")>
@@ -48,6 +50,9 @@ pub fn Shell() -> impl IntoView {
                     </button>
                     <button class="nav-btn" class:active=on_backups on:click=move |_| navigate("/backups")>
                         "備份還原"
+                    </button>
+                    <button class="nav-btn" class:active=on_server on:click=move |_| navigate("/server")>
+                        "伺服器"
                     </button>
                 </nav>
                 <div class="topbar-end">
@@ -63,7 +68,7 @@ pub fn Shell() -> impl IntoView {
                 </div>
             </header>
             <div class="shell-body">
-                <div class="shell-pane" class:hidden=move || on_audit() || on_jobs() || on_backups()>
+                <div class="shell-pane" class:hidden=move || on_audit() || on_jobs() || on_backups() || on_server()>
                     <Workspace />
                 </div>
                 <Show when=on_audit>
@@ -79,6 +84,11 @@ pub fn Shell() -> impl IntoView {
                 <Show when=on_backups>
                     <div class="shell-pane">
                         <BackupsView />
+                    </div>
+                </Show>
+                <Show when=on_server>
+                    <div class="shell-pane">
+                        <ServerView />
                     </div>
                 </Show>
             </div>

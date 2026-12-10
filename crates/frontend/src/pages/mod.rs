@@ -4,4 +4,5 @@ pub mod audit;
 pub mod auth;
 pub mod backups;
 pub mod jobs;
+pub mod server;
 pub mod shell;

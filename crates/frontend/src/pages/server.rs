@@ -1,0 +1,303 @@
+//! 伺服器頁：參數管理
+
+use leptos::{prelude::*, task::spawn_local};
+use pgmote_shared::{ApiError, Items, LinkInfo, SettingChange, SettingItem, SettingsApplied, SettingsPlan, SettingsRequest};
+
+use crate::{api, ui::ErrorBox};
+
+fn apply_label(apply: &str) -> (&'static str, &'static str) {
+    match apply {
+        "restart" => ("tag fail", "需重啟"),
+        "readonly" => ("tag", "唯讀"),
+        _ => ("tag ok", "重載生效"),
+    }
+}
+
+/// 選連線；回傳目前選到的 link id
+fn link_picker(links: RwSignal<Vec<LinkInfo>>, link: RwSignal<String>) -> impl IntoView {
+    view! {
+        <label class="field">
+            <span>"連線"</span>
+            <select prop:value=move || link.get() on:change=move |e| link.set(event_target_value(&e))>
+                {move || links.get().into_iter().map(|l| view! { <option value=l.id.clone()>{l.name.clone()}</option> }).collect_view()}
+            </select>
+        </label>
+    }
+}
+
+#[component]
+pub fn ServerView() -> impl IntoView {
+    let links = RwSignal::new(Vec::<LinkInfo>::new());
+    let link = RwSignal::new(String::new());
+    let tab = RwSignal::new(0u8);
+    spawn_local(async move {
+        if let Ok(list) = api::get::<Items<LinkInfo>>("/api/links").await {
+            if let Some(first) = list.items.first() {
+                link.set(first.id.clone());
+            }
+            links.set(list.items);
+        }
+    });
+
+    view! {
+        <section class="page">
+            <header class="page-head">
+                <h1>"伺服器"</h1>
+            </header>
+            <Show when=move || links.with(Vec::is_empty)>
+                <p class="empty">"先在工作區開啟一個連線。"</p>
+            </Show>
+            <div class="create-form">{link_picker(links, link)}</div>
+            <nav class="subtabs">
+                <button class="nav-btn" class:active=move || tab.get() == 0 on:click=move |_| tab.set(0)>"參數"</button>
+            </nav>
+            {move || {
+                let id = link.get();
+                (!id.is_empty() && tab.get() == 0).then(|| view! { <SettingsPanel link_id=id /> })
+            }}
+        </section>
+    }
+}
+
+#[component]
+fn SettingsPanel(link_id: String) -> impl IntoView {
+    let base = StoredValue::new(format!("/api/links/{}/settings", api::enc(&link_id)));
+    let items = RwSignal::new(Vec::<SettingItem>::new());
+    let search = RwSignal::new(String::new());
+    let only_changed = RwSignal::new(false);
+    let editing = RwSignal::new(None::<SettingItem>);
+    let value = RwSignal::new(String::new());
+    let pending = RwSignal::new(Vec::<SettingChange>::new());
+    let plan = RwSignal::new(None::<SettingsPlan>);
+    let error = RwSignal::new(None::<ApiError>);
+    let notice = RwSignal::new(None::<String>);
+    let busy = RwSignal::new(false);
+
+    let load = move || {
+        spawn_local(async move {
+            match api::get::<Items<SettingItem>>(&base.get_value()).await {
+                Ok(list) => items.set(list.items),
+                Err(e) => error.set(Some(e)),
+            }
+        });
+    };
+    load();
+
+    let filtered = move || {
+        let needle = search.get().to_lowercase();
+        let changed = only_changed.get();
+        items
+            .get()
+            .into_iter()
+            .filter(|i| {
+                (needle.is_empty()
+                    || i.name.to_lowercase().contains(&needle)
+                    || i.category.to_lowercase().contains(&needle)
+                    || i.description.to_lowercase().contains(&needle))
+                    && (!changed || i.file_value.is_some() || i.pending_restart || (i.source != "default" && i.source != "override"))
+            })
+            .collect::<Vec<_>>()
+    };
+
+    let queue = move |change: SettingChange| {
+        pending.update(|list| {
+            list.retain(|c| c.name != change.name);
+            list.push(change);
+        });
+        plan.set(None);
+        editing.set(None);
+    };
+
+    let do_preview = move |_| {
+        error.set(None);
+        notice.set(None);
+        let request = SettingsRequest { changes: pending.get_untracked() };
+        busy.set(true);
+        spawn_local(async move {
+            match api::post::<_, SettingsPlan>(&format!("{}/preview", base.get_value()), &request).await {
+                Ok(found) => plan.set(Some(found)),
+                Err(e) => error.set(Some(e)),
+            }
+            busy.set(false);
+        });
+    };
+    let do_apply = move |_| {
+        error.set(None);
+        let request = SettingsRequest { changes: pending.get_untracked() };
+        busy.set(true);
+        spawn_local(async move {
+            match api::post::<_, SettingsApplied>(&format!("{}/apply", base.get_value()), &request).await {
+                Ok(applied) => {
+                    let text = if applied.restart_required.is_empty() {
+                        "✓ 已套用並重載設定".to_owned()
+                    } else {
+                        format!("✓ 已寫入；{} 要重啟伺服器才會生效", applied.restart_required.join("、"))
+                    };
+                    notice.set(Some(text));
+                    pending.set(Vec::new());
+                    plan.set(None);
+                    load();
+                }
+                Err(e) => error.set(Some(e)),
+            }
+            busy.set(false);
+        });
+    };
+
+    view! {
+        <div class="settings-panel">
+            <div class="actions left">
+                <input
+                    class="mono"
+                    placeholder="搜尋名稱、分類或說明"
+                    prop:value=move || search.get()
+                    on:input=move |e| search.set(event_target_value(&e))
+                />
+                <label class="check">
+                    <input type="checkbox" prop:checked=move || only_changed.get() on:change=move |e| only_changed.set(event_target_checked(&e)) />
+                    "只看改過的"
+                </label>
+                <span class="muted small">{move || format!("{} 個參數", filtered().len())}</span>
+            </div>
+            <ErrorBox error=error />
+            {move || notice.get().map(|text| view! { <p class="notice ok">{text}</p> })}
+
+            <Show when=move || !pending.with(Vec::is_empty)>
+                <div class="op-form">
+                    <h3>"待套用的變更"</h3>
+                    <ul class="plain">
+                        {move || {
+                            pending
+                                .get()
+                                .into_iter()
+                                .map(|c| {
+                                    let name = c.name.clone();
+                                    view! {
+                                        <li class="mono">
+                                            {format!("{} → {}", c.name, c.value.clone().unwrap_or_else(|| "恢復預設".into()))}
+                                            " "
+                                            <button class="btn small" on:click=move |_| {
+                                                pending.update(|list| list.retain(|x| x.name != name));
+                                                plan.set(None);
+                                            }>"移除"</button>
+                                        </li>
+                                    }
+                                })
+                                .collect_view()
+                        }}
+                    </ul>
+                    <div class="actions">
+                        <button class="btn" disabled=move || busy.get() on:click=do_preview>"預覽語句"</button>
+                    </div>
+                    {move || {
+                        plan.get().map(|found| {
+                            view! {
+                                <pre class="code">{found.statements.join("\n")}</pre>
+                                {(!found.restart_required.is_empty())
+                                    .then(|| view! { <p class="notice fail">{format!("需要重啟伺服器才會生效：{}", found.restart_required.join("、"))}</p> })}
+                                <div class="actions">
+                                    <button class="btn primary" disabled=move || busy.get() on:click=do_apply>"確認並套用"</button>
+                                </div>
+                            }
+                        })
+                    }}
+                </div>
+            </Show>
+
+            {move || {
+                editing.get().map(|item| {
+                    let name = item.name.clone();
+                    let reset_name = item.name.clone();
+                    let input = match item.vartype.as_str() {
+                        "bool" => view! {
+                            <select prop:value=move || value.get() on:change=move |e| value.set(event_target_value(&e))>
+                                <option value="on">"on"</option>
+                                <option value="off">"off"</option>
+                            </select>
+                        }
+                        .into_any(),
+                        "enum" => {
+                            let options = item.enumvals.clone();
+                            view! {
+                                <select prop:value=move || value.get() on:change=move |e| value.set(event_target_value(&e))>
+                                    {options.into_iter().map(|v| view! { <option value=v.clone()>{v.clone()}</option> }).collect_view()}
+                                </select>
+                            }
+                            .into_any()
+                        }
+                        _ => view! {
+                            <input class="mono" prop:value=move || value.get() on:input=move |e| value.set(event_target_value(&e)) />
+                        }
+                        .into_any(),
+                    };
+                    let range = match (&item.min, &item.max) {
+                        (Some(min), Some(max)) => format!("範圍 {min} 到 {max}{}", item.unit.as_deref().map(|u| format!("（單位 {u}）")).unwrap_or_default()),
+                        _ => String::new(),
+                    };
+                    view! {
+                        <div class="op-form">
+                            <h3 class="mono">{item.name.clone()}</h3>
+                            <p class="muted small">{item.description.clone()}</p>
+                            <p class="muted small">{format!("目前 {} · 預設 {}{} · 來源 {} {range}", item.setting, item.boot_value.clone().unwrap_or_default(), item.unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default(), item.source)}</p>
+                            <label class="field">
+                                <span>"新值"</span>
+                                {input}
+                            </label>
+                            <div class="actions">
+                                <button class="btn" on:click=move |_| editing.set(None)>"取消"</button>
+                                <button class="btn" on:click=move |_| queue(SettingChange { name: reset_name.clone(), value: None })>"恢復預設"</button>
+                                <button class="btn primary" on:click=move |_| queue(SettingChange { name: name.clone(), value: Some(value.get_untracked()) })>"加入變更"</button>
+                            </div>
+                        </div>
+                    }
+                })
+            }}
+
+            <div class="table-wrap">
+                <table class="data">
+                    <thead>
+                        <tr>
+                            <th>"名稱"</th>
+                            <th>"目前值"</th>
+                            <th>"生效方式"</th>
+                            <th>"來源"</th>
+                            <th>"自動設定檔"</th>
+                            <th>"分類"</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <For each=filtered key=|i| (i.name.clone(), i.setting.clone(), i.file_value.clone(), i.pending_restart) let:item>
+                            {
+                                let (class, label) = apply_label(&item.apply);
+                                let readonly = item.apply == "readonly";
+                                let pick = item.clone();
+                                view! {
+                                    <tr
+                                        class:clickable=!readonly
+                                        title=item.description.clone()
+                                        on:click=move |_| {
+                                            if !readonly {
+                                                value.set(pick.setting.clone());
+                                                editing.set(Some(pick.clone()));
+                                            }
+                                        }
+                                    >
+                                        <td class="mono">{item.name.clone()}</td>
+                                        <td class="mono">
+                                            {item.setting.clone()}
+                                            {item.pending_restart.then(|| view! { " " <span class="tag fail">"待重啟"</span> })}
+                                        </td>
+                                        <td><span class=class>{label}</span></td>
+                                        <td>{item.source.clone()}</td>
+                                        <td class="mono">{item.file_value.clone().unwrap_or_default()}</td>
+                                        <td class="muted small">{item.category.clone()}</td>
+                                    </tr>
+                                }
+                            }
+                        </For>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    }
+}
