@@ -1344,3 +1344,71 @@ label.small-label {
   padding: 1px 7px;
   font-size: 11px;
 }
+
+/* 使用者與網段精靈 */
+.wizard-body {
+  max-width: 860px;
+}
+
+.input-group {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.input-group input {
+  flex: 1;
+  min-width: 0;
+}
+
+.schema-pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 10px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.schema-pick legend {
+  padding: 0 4px;
+  font-weight: 600;
+}
+
+.schema-pick label.inline {
+  margin: 2px 0;
+}
+
+.wizard-preview {
+  margin-top: 20px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.wizard-preview h2 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+.copy-line {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin: 6px 0;
+  padding: 6px 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.copy-line code {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.wizard .steps li {
+  margin: 10px 0;
+}

@@ -6,6 +6,7 @@ mod object_view;
 mod sidebar;
 mod sql_tab;
 mod tree;
+mod wizard;
 
 use leptos::{ev, prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, ConnectionInfo, Items, LinkInfo, OpenTabRequest, TabInfo};
@@ -39,6 +40,7 @@ pub enum TabKind {
     Object(ObjectRef),
     Sql(SqlRef),
     Hba { link_id: String, link_name: String, database: String },
+    Wizard { link_id: String, link_name: String, database: String },
 }
 
 impl TabKind {
@@ -46,7 +48,7 @@ impl TabKind {
         match self {
             Self::Object(object) => &object.link_id,
             Self::Sql(sql) => &sql.link_id,
-            Self::Hba { link_id, .. } => link_id,
+            Self::Hba { link_id, .. } | Self::Wizard { link_id, .. } => link_id,
         }
     }
 
@@ -55,7 +57,7 @@ impl TabKind {
         match self {
             Self::Object(object) => (&object.link_id, &object.db),
             Self::Sql(sql) => (&sql.link_id, &sql.database),
-            Self::Hba { link_id, database, .. } => (link_id, database),
+            Self::Hba { link_id, database, .. } | Self::Wizard { link_id, database, .. } => (link_id, database),
         }
     }
 }
@@ -141,11 +143,22 @@ impl Ws {
     pub fn open_hba(self, link: &LinkInfo) {
         let kind =
             TabKind::Hba { link_id: link.id.clone(), link_name: link.name.clone(), database: link.database.clone() };
+        self.open_unique(format!("存取規則 @ {}", link.name), kind);
+    }
+
+    /// 開啟連線的使用者與網段精靈；已經開著就切過去
+    pub fn open_wizard(self, link: &LinkInfo) {
+        let kind =
+            TabKind::Wizard { link_id: link.id.clone(), link_name: link.name.clone(), database: link.database.clone() };
+        self.open_unique(format!("新增使用者 @ {}", link.name), kind);
+    }
+
+    fn open_unique(self, title: String, kind: TabKind) {
         let existing = self.tabs.with_untracked(|tabs| tabs.iter().find(|tab| tab.kind == kind).map(|tab| tab.id));
         match existing {
             Some(id) => self.active.set(Some(id)),
             None => {
-                self.open_tab(format!("存取規則 @ {}", link.name), kind);
+                self.open_tab(title, kind);
             }
         }
     }
@@ -266,6 +279,7 @@ fn TabBar() -> impl IntoView {
                         TabKind::Object(object) => tree::kind_icon(&object.kind),
                         TabKind::Sql(_) => "SQL",
                         TabKind::Hba { .. } => "HBA",
+                        TabKind::Wizard { .. } => "USR",
                     };
                     view! {
                         <div
@@ -371,6 +385,10 @@ pub fn Workspace() -> impl IntoView {
                                         TabKind::Sql(sql) => view! { <sql_tab::SqlTab sql=sql ui_id=id /> }.into_any(),
                                         TabKind::Hba { link_id, link_name, .. } => {
                                             view! { <hba_view::HbaView link_id=link_id link_name=link_name /> }.into_any()
+                                        }
+                                        TabKind::Wizard { link_id, link_name, database } => {
+                                            view! { <wizard::WizardView link_id=link_id link_name=link_name database=database /> }
+                                                .into_any()
                                         }
                                     }}
                                 </div>

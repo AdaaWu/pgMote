@@ -438,6 +438,13 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
                 >
                     "規則"
                 </button>
+                <button
+                    class="btn small ghost"
+                    title="建立使用者、授權資料庫並產生存取規則"
+                    on:click=move |_| ws.open_wizard(&stored.get_value())
+                >
+                    "精靈"
+                </button>
                 <button class="icon-btn" title="重新整理資料庫清單" on:click=move |_| fetch()>
                     "↻"
                 </button>
