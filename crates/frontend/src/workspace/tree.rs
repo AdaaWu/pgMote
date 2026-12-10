@@ -412,7 +412,7 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
 
     let roles =
         NodeData { label: "角色".into(), note: None, icon: "", dim: false, kind: NodeKind::Roles, target: None };
-    let version = format!("PostgreSQL {}", link.server_version);
+    let version = format!("PG {}", link.server_version);
 
     view! {
         <div class="link-tree">
@@ -430,6 +430,13 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
                     on:click=move |_| ws.open_sql(stored.get_value(), current_db.get_untracked())
                 >
                     "SQL"
+                </button>
+                <button
+                    class="btn small ghost"
+                    title="檢視伺服器的存取規則（pg_hba.conf）"
+                    on:click=move |_| ws.open_hba(&stored.get_value())
+                >
+                    "規則"
                 </button>
                 <button class="icon-btn" title="重新整理資料庫清單" on:click=move |_| fetch()>
                     "↻"

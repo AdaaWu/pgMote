@@ -1304,3 +1304,43 @@ label.small-label {
   font-family: var(--mono);
   font-size: 12.5px;
 }
+
+/* 存取規則 */
+.hba-table tr.shadowed td {
+  color: var(--muted);
+}
+
+.hba-table tr.shadowed td:not(:last-child) {
+  text-decoration: line-through;
+  text-decoration-color: var(--line-strong);
+}
+
+.hba-table tr.broken td:first-child {
+  box-shadow: inset 3px 0 0 var(--danger);
+}
+
+.hba-table .tag.fail {
+  display: inline-block;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+.link-meta > * {
+  flex: none;
+  white-space: nowrap;
+}
+
+.link-meta > span:first-child {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.link-meta .btn.small {
+  padding: 1px 7px;
+  font-size: 11px;
+}

@@ -1,6 +1,7 @@
 //! 工作區：連線側欄與主區
 
 mod conn_dialog;
+mod hba_view;
 mod object_view;
 mod sidebar;
 mod sql_tab;
@@ -37,6 +38,7 @@ pub struct SqlRef {
 pub enum TabKind {
     Object(ObjectRef),
     Sql(SqlRef),
+    Hba { link_id: String, link_name: String, database: String },
 }
 
 impl TabKind {
@@ -44,6 +46,7 @@ impl TabKind {
         match self {
             Self::Object(object) => &object.link_id,
             Self::Sql(sql) => &sql.link_id,
+            Self::Hba { link_id, .. } => link_id,
         }
     }
 
@@ -52,6 +55,7 @@ impl TabKind {
         match self {
             Self::Object(object) => (&object.link_id, &object.db),
             Self::Sql(sql) => (&sql.link_id, &sql.database),
+            Self::Hba { link_id, database, .. } => (link_id, database),
         }
     }
 }
@@ -131,6 +135,19 @@ impl Ws {
         self.tabs.update(|tabs| tabs.push(Tab { id, title, kind }));
         self.active.set(Some(id));
         id
+    }
+
+    /// 開啟連線的存取規則分頁；已經開著就切過去
+    pub fn open_hba(self, link: &LinkInfo) {
+        let kind =
+            TabKind::Hba { link_id: link.id.clone(), link_name: link.name.clone(), database: link.database.clone() };
+        let existing = self.tabs.with_untracked(|tabs| tabs.iter().find(|tab| tab.kind == kind).map(|tab| tab.id));
+        match existing {
+            Some(id) => self.active.set(Some(id)),
+            None => {
+                self.open_tab(format!("存取規則 @ {}", link.name), kind);
+            }
+        }
     }
 
     /// 開啟物件的定義分頁；已經開著就切過去
@@ -248,6 +265,7 @@ fn TabBar() -> impl IntoView {
                     let icon = match &tab.kind {
                         TabKind::Object(object) => tree::kind_icon(&object.kind),
                         TabKind::Sql(_) => "SQL",
+                        TabKind::Hba { .. } => "HBA",
                     };
                     view! {
                         <div
@@ -351,6 +369,9 @@ pub fn Workspace() -> impl IntoView {
                                     {match tab.kind.clone() {
                                         TabKind::Object(object) => view! { <object_view::ObjectView object=object /> }.into_any(),
                                         TabKind::Sql(sql) => view! { <sql_tab::SqlTab sql=sql ui_id=id /> }.into_any(),
+                                        TabKind::Hba { link_id, link_name, .. } => {
+                                            view! { <hba_view::HbaView link_id=link_id link_name=link_name /> }.into_any()
+                                        }
                                     }}
                                 </div>
                             }
