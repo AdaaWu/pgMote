@@ -400,6 +400,58 @@ const ENABLE_SUBSCRIPTION: Op =
 const REFRESH_SUBSCRIPTION: Op = op("refresh_subscription", "重新讀取來源資料表清單", &[]);
 const DETACH_SLOT: Op = Op { action: "detach_slot", label: "解除複寫槽", danger: true, fields: &[] };
 
+const OPTIONS_HINT: &str = "選項（每行一個 名稱=值）";
+const CREATE_FDW: Op = op(
+    "create_fdw",
+    "建立外部資料包裝器",
+    &[
+        NAME,
+        f("handler", "處理函式", Ty::Opt),
+        f("validator", "檢查函式", Ty::Opt),
+        f("options", OPTIONS_HINT, Ty::Lines),
+    ],
+);
+const CREATE_SERVER: Op = op(
+    "create_server",
+    "建立外部伺服器",
+    &[
+        NAME,
+        f("fdw", "外部資料包裝器，例如 postgres_fdw", Ty::Text),
+        f("server_type", "類型", Ty::Opt),
+        f("version", "版本", Ty::Opt),
+        f("options", "選項（每行一個 名稱=值，例如 host=10.0.0.5、dbname=shop、port=5432）", Ty::Lines),
+    ],
+);
+const CREATE_USER_MAPPING: Op = op(
+    "create_user_mapping",
+    "建立使用者對應",
+    &[
+        f("role", "本機角色、PUBLIC 或 CURRENT_USER", Ty::Text),
+        f("options", "選項（每行一個 名稱=值，例如 user=remote、password=…）", Ty::Lines),
+    ],
+);
+const IMPORT_FOREIGN_SCHEMA: Op = op(
+    "import_foreign_schema",
+    "匯入外部 schema",
+    &[
+        f("remote_schema", "來源 schema", Ty::Text),
+        f("local_schema", "匯入到本機 schema", Ty::Text),
+        f("limit_to", "只匯入這些資料表（逗號分隔，留空全部）", Ty::Csv),
+    ],
+);
+const CREATE_FOREIGN_TABLE: Op = op(
+    "create_foreign_table",
+    "建立外部資料表",
+    &[
+        NAME,
+        f("server", "外部伺服器", Ty::Text),
+        f("columns", "欄位（每行一個：名稱 型別）", Ty::Lines),
+        f("options", "選項（每行一個 名稱=值，例如 schema_name=public、table_name=orders）", Ty::Lines),
+    ],
+);
+const SET_OPTIONS: Op =
+    op("set_options", "修改選項", &[f("options", "選項（每行一個 名稱=值；值留空代表移除）", Ty::Lines)]);
+
 /// 物件種類可做的操作；第一組是建立，第二組是修改與通用操作
 fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
     let owner = matches!(
@@ -419,6 +471,9 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
             | "language"
             | "publication"
             | "subscription"
+            | "fdw"
+            | "foreign_server"
+            | "foreign_table"
     );
     let set_schema = matches!(
         kind,
@@ -432,8 +487,9 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
             | "collation"
             | "statistics"
             | "extension"
+            | "foreign_table"
     );
-    let rename = !matches!(kind, "extension" | "cast" | "database" | "role");
+    let rename = !matches!(kind, "extension" | "cast" | "database" | "role" | "user_mapping");
     let (create, own): (Vec<&'static Op>, Vec<&'static Op>) = match kind {
         "database" => (
             vec![
@@ -444,6 +500,8 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
                 &CREATE_LANGUAGE,
                 &CREATE_PUBLICATION,
                 &CREATE_SUBSCRIPTION,
+                &CREATE_FDW,
+                &CREATE_SERVER,
             ],
             vec![],
         ),
@@ -459,6 +517,7 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
                 &CREATE_FUNCTION,
                 &CREATE_PROCEDURE,
                 &CREATE_TRIGGER_FUNCTION,
+                &CREATE_FOREIGN_TABLE,
             ],
             vec![],
         ),
@@ -477,6 +536,8 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
         ),
         "view" => (vec![&CREATE_TRIGGER], vec![]),
         "trigger" => (vec![], vec![&ENABLE_TRIGGER]),
+        "foreign_server" => (vec![&CREATE_USER_MAPPING, &IMPORT_FOREIGN_SCHEMA], vec![&SET_OPTIONS]),
+        "fdw" | "user_mapping" | "foreign_table" => (vec![], vec![&SET_OPTIONS]),
         "publication" => (vec![], vec![&PUBLICATION_ADD, &PUBLICATION_DROP]),
         "subscription" => (vec![], vec![&ENABLE_SUBSCRIPTION, &REFRESH_SUBSCRIPTION, &DETACH_SLOT]),
         "event_trigger" => (vec![], vec![&ENABLE_EVENT_TRIGGER]),
@@ -501,7 +562,9 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
     if set_schema {
         alter.push(&SET_SCHEMA);
     }
-    alter.push(&COMMENT);
+    if kind != "user_mapping" {
+        alter.push(&COMMENT);
+    }
     alter.push(&DROP);
     (create, alter)
 }

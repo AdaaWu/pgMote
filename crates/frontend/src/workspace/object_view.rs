@@ -40,6 +40,10 @@ pub fn kind_label(kind: &str) -> &'static str {
         "policy" => "原則",
         "publication" => "發布",
         "subscription" => "訂閱",
+        "fdw" => "外部資料包裝器",
+        "foreign_server" => "外部伺服器",
+        "foreign_table" => "外部資料表",
+        "user_mapping" => "使用者對應",
         _ => "物件",
     }
 }

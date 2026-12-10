@@ -35,6 +35,11 @@ enum NodeKind {
         db: String,
         kind: &'static str,
     },
+    /// 外部伺服器下的使用者對應
+    Server {
+        db: String,
+        oid: u32,
+    },
     Roles,
     Leaf,
 }
@@ -76,6 +81,10 @@ pub fn kind_icon(kind: &str) -> &'static str {
         "policy" => "Po",
         "publication" => "Pb",
         "subscription" => "Sb",
+        "fdw" => "W",
+        "foreign_server" => "Sv",
+        "foreign_table" => "FT",
+        "user_mapping" => "U",
         _ => "·",
     }
 }
@@ -131,6 +140,8 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
                     group("程序語言", NodeKind::DbGroup { db: db.to_owned(), kind: "language" }),
                     group("發布", NodeKind::DbGroup { db: db.to_owned(), kind: "publication" }),
                     group("訂閱", NodeKind::DbGroup { db: db.to_owned(), kind: "subscription" }),
+                    group("外部資料包裝器", NodeKind::DbGroup { db: db.to_owned(), kind: "fdw" }),
+                    group("外部伺服器", NodeKind::DbGroup { db: db.to_owned(), kind: "foreign_server" }),
                 ])
                 .collect())
         }
@@ -138,6 +149,7 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
             ("table", "資料表"),
             ("view", "檢視"),
             ("matview", "具體化檢視"),
+            ("foreign_table", "外部資料表"),
             ("function", "函式"),
             ("procedure", "程序"),
             ("trigger_function", "觸發函式"),
@@ -221,8 +233,28 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
                     note: o.note.clone(),
                     icon: kind_icon(kind),
                     dim: false,
-                    kind: NodeKind::Leaf,
+                    kind: if *kind == "foreign_server" {
+                        NodeKind::Server { db: db.clone(), oid: o.oid }
+                    } else {
+                        NodeKind::Leaf
+                    },
                     target: target(db, kind, o.oid, o.name),
+                })
+                .collect())
+        }
+        NodeKind::Server { db, oid } => {
+            let url = format!("{base}/db/{}/list?kind=user_mapping&parent={oid}", api::enc(db));
+            let list = api::get::<Items<ObjectItem>>(&url).await?;
+            Ok(list
+                .items
+                .into_iter()
+                .map(|o| NodeData {
+                    label: format!("使用者對應：{}", o.name),
+                    note: None,
+                    icon: kind_icon("user_mapping"),
+                    dim: false,
+                    kind: NodeKind::Leaf,
+                    target: target(db, "user_mapping", o.oid, o.name),
                 })
                 .collect())
         }
