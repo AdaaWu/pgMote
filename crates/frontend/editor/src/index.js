@@ -1,4 +1,4 @@
-// pgMote 的 SQL 編輯器橋接：只對外提供建立、銷毀、取文、設文、取語句、標示位置、設定主題
+// pgMote 的 SQL 編輯器橋接：建立、銷毀、取文、設文、插入、取語句、標示位置、設定主題與補全清單
 import { EditorState, Compartment } from "@codemirror/state";
 import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
@@ -57,8 +57,9 @@ function find(id) {
 }
 
 /** 建立編輯器，回傳識別碼 */
-export function create(parent, doc, nonce, onRun, onCancel) {
+export function create(parent, doc, nonce, onRun, onCancel, onShortcut) {
   const dark = new Compartment();
+  const language = new Compartment();
   const view = new EditorView({
     parent,
     state: EditorState.create({
@@ -68,11 +69,12 @@ export function create(parent, doc, nonce, onRun, onCancel) {
         lineNumbers(), highlightActiveLineGutter(), highlightSpecialChars(), history(), drawSelection(),
         indentOnInput(), bracketMatching(), closeBrackets(), autocompletion(), rectangularSelection(),
         highlightActiveLine(), highlightSelectionMatches(), placeholder("輸入 SQL，Ctrl+Enter 執行游標所在語句"),
-        sql({ dialect: PostgreSQL }), syntaxHighlighting(highlight), theme, dark.of([]),
+        language.of(sql({ dialect: PostgreSQL })), syntaxHighlighting(highlight), theme, dark.of([]),
         keymap.of([
           { key: "Mod-Enter", run: () => { onRun("statement"); return true; } },
           { key: "Shift-Mod-Enter", run: () => { onRun("all"); return true; } },
           { key: "Escape", run: () => onCancel() === true },
+          ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ key: `Alt-${n}`, run: () => onShortcut(n) === true })),
           ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab,
         ]),
       ],
@@ -80,6 +82,7 @@ export function create(parent, doc, nonce, onRun, onCancel) {
   });
   const id = nextId++;
   view.pgmoteDark = dark;
+  view.pgmoteLanguage = language;
   views.set(id, view);
   return id;
 }
@@ -149,4 +152,19 @@ export function markPosition(id, from, position) {
   const end = Math.min(line.to, offset + Math.max(1, /^\w+/.exec(doc.slice(offset))?.[0].length ?? 1));
   view.dispatch({ selection: { anchor: offset, head: end }, scrollIntoView: true });
   view.focus();
+}
+
+/** 在游標處插入文字，有選取就取代選取範圍 */
+export function insertText(id, text) {
+  const view = find(id);
+  view.dispatch(view.state.replaceSelection(text));
+  view.focus();
+}
+
+/** 設定補全用的資料表與欄位：{ schema: { table: [column] } } */
+export function setSchema(id, namespace) {
+  const view = find(id);
+  view.dispatch({
+    effects: view.pgmoteLanguage.reconfigure(sql({ dialect: PostgreSQL, schema: namespace, defaultSchema: "public" })),
+  });
 }

@@ -4,6 +4,7 @@ mod conn_dialog;
 mod create_view;
 mod data_view;
 mod hba_view;
+mod library;
 mod object_view;
 mod palette;
 mod sidebar;

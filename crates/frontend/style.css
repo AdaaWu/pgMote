@@ -1709,3 +1709,84 @@ table.data-edit .row-actions {
 .create-view > .btn {
   align-self: flex-start;
 }
+
+.sql-editor-row {
+  display: flex;
+  min-height: 0;
+}
+
+.sql-editor-row > .sql-editor {
+  flex: 1;
+  min-width: 0;
+}
+
+.sql-side {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 320px;
+  padding: 8px;
+  overflow: auto;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+}
+
+.side-head,
+.side-tools,
+.side-form {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.side-tools input,
+.side-form input {
+  flex: 1;
+  min-width: 0;
+}
+
+.side-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.side-row {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+.side-item {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 8px;
+  overflow: hidden;
+  color: var(--text);
+  text-align: left;
+  white-space: nowrap;
+  background: none;
+  border: 0;
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.side-item > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.side-item:hover {
+  background: var(--surface-2);
+}
+
+.notice-line .tag.warn {
+  color: var(--warn);
+  background: var(--warn-soft);
+}

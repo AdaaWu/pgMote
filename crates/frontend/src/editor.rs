@@ -5,7 +5,14 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen(js_namespace = pgmoteEditor)]
 extern "C" {
     #[wasm_bindgen(js_name = create)]
-    fn js_create(parent: &web_sys::HtmlElement, doc: &str, nonce: &str, on_run: &JsValue, on_cancel: &JsValue) -> u32;
+    fn js_create(
+        parent: &web_sys::HtmlElement,
+        doc: &str,
+        nonce: &str,
+        on_run: &JsValue,
+        on_cancel: &JsValue,
+        on_shortcut: &JsValue,
+    ) -> u32;
     #[wasm_bindgen(js_name = destroy)]
     fn js_destroy(id: u32);
     #[wasm_bindgen(js_name = getText)]
@@ -20,6 +27,10 @@ extern "C" {
     fn js_get_statement(id: u32) -> JsValue;
     #[wasm_bindgen(js_name = markPosition)]
     fn js_mark_position(id: u32, from: u32, position: u32);
+    #[wasm_bindgen(js_name = insertText)]
+    fn js_insert_text(id: u32, text: &str);
+    #[wasm_bindgen(js_name = setSchema)]
+    fn js_set_schema(id: u32, namespace: &JsValue);
 }
 
 /// 要執行的文字與它在編輯器中的起點
@@ -41,11 +52,12 @@ pub fn refresh_theme() {
 
 type RunCallback = Closure<dyn Fn(String)>;
 type CancelCallback = Closure<dyn Fn() -> bool>;
+type ShortcutCallback = Closure<dyn Fn(u32) -> bool>;
 
 /// 一個編輯器實例；釋放時一併銷毀
 pub struct Editor {
     id: u32,
-    _callbacks: (RunCallback, CancelCallback),
+    _callbacks: (RunCallback, CancelCallback, ShortcutCallback),
 }
 
 fn style_nonce() -> String {
@@ -73,13 +85,15 @@ impl Editor {
         doc: &str,
         on_run: impl Fn(String) + 'static,
         on_cancel: impl Fn() -> bool + 'static,
+        on_shortcut: impl Fn(u32) -> bool + 'static,
     ) -> Self {
         let on_run = RunCallback::new(on_run);
         let on_cancel = CancelCallback::new(on_cancel);
-        let id = js_create(parent, doc, &style_nonce(), on_run.as_ref(), on_cancel.as_ref());
+        let on_shortcut = ShortcutCallback::new(on_shortcut);
+        let id = js_create(parent, doc, &style_nonce(), on_run.as_ref(), on_cancel.as_ref(), on_shortcut.as_ref());
         js_set_theme(id, prefers_dark());
         LIVE.with(|live| live.borrow_mut().push(id));
-        Self { id, _callbacks: (on_run, on_cancel) }
+        Self { id, _callbacks: (on_run, on_cancel, on_shortcut) }
     }
 
     pub fn text(&self) -> String {
@@ -105,6 +119,16 @@ impl Editor {
 
     pub fn mark_position(&self, from: u32, position: u32) {
         js_mark_position(self.id, from, position);
+    }
+
+    /// 在游標處插入文字
+    pub fn insert(&self, text: &str) {
+        js_insert_text(self.id, text);
+    }
+
+    /// 設定補全清單：schema 對應資料表，資料表對應欄位
+    pub fn set_schema(&self, namespace: &JsValue) {
+        js_set_schema(self.id, namespace);
     }
 }
 

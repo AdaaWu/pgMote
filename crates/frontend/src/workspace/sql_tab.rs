@@ -4,14 +4,15 @@ use std::sync::Arc;
 
 use leptos::{html, prelude::*, task::spawn_local};
 use pgmote_shared::{
-    AutocommitRequest, AutocommitResult, CancelResult, DataRow, Editable, EditableRequest, Empty, ExecEvent,
-    ExecuteRequest, TxRequest, TxResult,
+    AutocommitRequest, AutocommitResult, CancelResult, Completion, DataRow, Editable, EditableRequest, Empty,
+    ExecEvent, ExecuteRequest, Snippet, TxRequest, TxResult,
 };
 use wasm_bindgen_futures::JsFuture;
 
 use super::{
     SqlRef, Ws,
     data_view::{DataEditor, EdColumn},
+    library::{Library, load_snippets},
 };
 use crate::{
     api,
@@ -112,6 +113,9 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
     let shown = RwSignal::new(None::<usize>);
     let file_name = RwSignal::new("query.sql".to_owned());
     let ran_sql = StoredValue::new(String::new());
+    let side = RwSignal::new(None::<&'static str>);
+    let snippets = RwSignal::new(Vec::<Snippet>::new());
+    load_snippets(snippets);
     let edit = RwSignal::new(None::<Editable>);
     let sql = StoredValue::new(sql);
     let editor = StoredValue::new_local(None::<Editor>);
@@ -325,15 +329,67 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
         }
     };
 
+    // 補全清單：schema 對應資料表，資料表對應欄位
+    let load_completion = move || {
+        let url =
+            sql.with_value(|s| format!("/api/links/{}/db/{}/completion", api::enc(&s.link_id), api::enc(&s.database)));
+        spawn_local(async move {
+            let Ok(found) = api::get::<Completion>(&url).await else { return };
+            let mut namespace = serde_json::Map::new();
+            for table in found.tables {
+                let schema = namespace.entry(table.schema).or_insert_with(|| serde_json::json!({}));
+                schema[table.name] = serde_json::json!(table.columns);
+            }
+            let Ok(value) = js_sys::JSON::parse(&serde_json::Value::Object(namespace).to_string()) else { return };
+            editor.with_value(|e| {
+                if let Some(e) = e {
+                    e.set_schema(&value);
+                }
+            });
+        });
+    };
+    let format_sql = move || {
+        editor.with_value(|e| {
+            if let Some(e) = e {
+                e.set_text(&pgmote_shared::sqlformat::format(&e.text()));
+                e.focus();
+            }
+        });
+    };
+    let insert = move |text: String| {
+        editor.with_value(|e| {
+            if let Some(e) = e {
+                e.insert(&text);
+            }
+        });
+    };
+    let current_text = move |_: ()| editor.with_value(|e| e.as_ref().map(Editor::text)).unwrap_or_default();
+
     // 建立編輯器
     Effect::new(move |_| {
         let Some(el) = host.get() else { return };
         if editor.with_value(Option::is_some) {
             return;
         }
-        let created = Editor::new(&el, "", run, cancel);
+        // Alt+數字插入綁定的常用語句
+        let shortcut = move |n: u32| {
+            let key = format!("Alt+{n}");
+            let Some(sql) = snippets.with_untracked(|list| {
+                list.iter().find(|s| s.shortcut.as_deref() == Some(key.as_str())).map(|s| s.sql.clone())
+            }) else {
+                return false;
+            };
+            editor.with_value(|e| {
+                if let Some(e) = e {
+                    e.insert(&sql);
+                }
+            });
+            true
+        };
+        let created = Editor::new(&el, "", run, cancel, shortcut);
         created.focus();
         editor.set_value(Some(created));
+        load_completion();
     });
     on_cleanup(move || {
         if let Some(Some(controller)) = abort.try_update_value(Option::take) {
@@ -430,6 +486,26 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                     "復原"
                 </button>
                 <span class=move || tx_label(&tx.get()).1>{move || tx_label(&tx.get()).0}</span>
+                <span class="toolbar-sep"></span>
+                <button class="btn small ghost" title="整理縮排與換行，關鍵字改大寫" on:click=move |_| format_sql()>
+                    "格式化"
+                </button>
+                <button
+                    class="btn small ghost"
+                    class:active=move || side.get() == Some("history")
+                    title="查詢歷史"
+                    on:click=move |_| side.update(|s| *s = if *s == Some("history") { None } else { Some("history") })
+                >
+                    "歷史"
+                </button>
+                <button
+                    class="btn small ghost"
+                    class:active=move || side.get() == Some("snippets")
+                    title="常用語句與快捷鍵"
+                    on:click=move |_| side.update(|s| *s = if *s == Some("snippets") { None } else { Some("snippets") })
+                >
+                    "常用"
+                </button>
                 <span class="spacer"></span>
                 <span class="muted small mono" title="正在編輯的檔案名稱">{move || file_name.get()}</span>
                 <button class="btn small ghost" title="開啟 SQL 檔（Ctrl+O）" on:click=move |_| open_file()>
@@ -440,7 +516,12 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                 </button>
                 <input class="hidden" type="file" accept=".sql,.txt,text/plain" node_ref=file_input on:change=on_file />
             </div>
-            <div class="sql-editor" node_ref=host></div>
+            <div class="sql-editor-row">
+                <div class="sql-editor" node_ref=host></div>
+                <Show when=move || side.get().is_some()>
+                    <Library panel=side snippets on_pick=insert current=current_text />
+                </Show>
+            </div>
             <div class="sql-results">
                 <div class="result-tabs">
                     <For
