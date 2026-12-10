@@ -461,3 +461,21 @@ pub async fn test(
     };
     Ok(Json(result))
 }
+
+/// 連線設定是「儲存密碼」且帳號相同時，換成新密碼；回傳是否有更新
+pub async fn store_new_password(state: &AppState, id: i64, username: &str, password: &str) -> ApiResult<bool> {
+    let existing = state.store.call(move |conn| find(conn, id)).await?.ok_or_else(ApiErr::not_found)?;
+    if existing.info.password_mode != "stored" || existing.info.username != username {
+        return Ok(false);
+    }
+    let key = dek(state)?;
+    let sealed = crypto::seal(&key, &aad(id, "password"), password.as_bytes());
+    let now = clock::now();
+    state
+        .store
+        .call(move |conn| {
+            conn.execute("UPDATE connections SET password_enc = ?1, updated_at = ?2 WHERE id = ?3", params![sealed, now, id])
+        })
+        .await?;
+    Ok(true)
+}

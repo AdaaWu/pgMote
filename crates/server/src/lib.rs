@@ -22,6 +22,7 @@ mod links;
 mod monitor;
 mod net;
 mod preferences;
+mod server_ops;
 mod settings;
 mod state;
 mod storage;
@@ -100,6 +101,11 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/monitor/activity", get(monitor::activity))
         .route("/links/{lid}/monitor/sessions/{pid}/{action}", post(monitor::signal))
         .route("/links/{lid}/monitor/log", get(monitor::log))
+        .route("/links/{lid}/server/status", get(server_ops::status))
+        .route("/links/{lid}/server/reload", post(server_ops::reload))
+        .route("/links/{lid}/server/restore-point", post(server_ops::restore_point))
+        .route("/links/{lid}/server/replay", post(server_ops::replay))
+        .route("/links/{lid}/server/password", post(server_ops::password))
         .route("/links/{lid}/settings", get(settings::list))
         .route("/links/{lid}/settings/preview", post(settings::preview))
         .route("/links/{lid}/settings/apply", post(settings::apply))

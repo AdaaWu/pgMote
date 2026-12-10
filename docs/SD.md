@@ -457,6 +457,10 @@ flowchart TD
 | `settings.changed` | 套用伺服器參數 | 參數名稱清單 |
 | `session.cancelled` | 取消其他 session 的語句 | pid 與使用者 |
 | `session.terminated` | 終止其他 session | pid 與使用者 |
+| `server.reloaded` | 重載設定 | 無 |
+| `server.restore_point` | 建立還原點 | 還原點名稱 |
+| `server.replay` | 暫停或恢復重播 | 動作 |
+| `server.password_changed` | 變更連線角色密碼 | 角色名稱 |
 | `hba.applied` | 套用規則檔成功或失敗 | 失敗階段；成功時為備份檔名 |
 
 - 只可新增：更新一律被觸發器擋下；刪除只允許發生時間早於 30 天前的列。
@@ -611,6 +615,11 @@ flowchart TD
 | 70 | GET | `/api/links/{lid}/monitor/activity` | Session、鎖定、預備交易（P3） | 28.3–28.4 |
 | 71 | POST | `/api/links/{lid}/monitor/sessions/{pid}/{action}` | 取消或終止 session（P3） | 28.5–28.6 |
 | 72 | GET | `/api/links/{lid}/monitor/log` | 伺服器日誌（P3） | 28.7 |
+| 73 | GET | `/api/links/{lid}/server/status` | 伺服器狀態（P3） | 29.1 |
+| 74 | POST | `/api/links/{lid}/server/reload` | 重載設定（P3） | 29.2 |
+| 75 | POST | `/api/links/{lid}/server/restore-point` | 建立還原點（P3） | 29.3–29.4 |
+| 76 | POST | `/api/links/{lid}/server/replay` | 暫停或恢復重播（P3） | 29.5 |
+| 77 | POST | `/api/links/{lid}/server/password` | 變更連線角色的密碼（P3） | 29.6–29.7 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`。
 
@@ -2161,6 +2170,15 @@ POST /api/links/{lid}/db/{db}/ddl/job
 - 讀 `pg_current_logfile()` 指向的檔案最後 `bytes`（預設 64 KiB，上限 1 MiB）。
 - **Response (200)**：`{ "file": "log/postgresql-….log", "content": "…", "note": null }`；沒有開啟 logging_collector 或沒有讀檔權限時 `content` 為空字串，`note` 寫原因。
 
+#### 73–77 伺服器層操作（P3）
+
+- 73 回傳 `{ "in_recovery": false, "replay_paused": null, "wal_level": "replica", "user": "postgres", "is_superuser": true, "version": "…" }`；`replay_paused` 只在復原模式（備援伺服器）有值。
+- 74 執行 `pg_reload_conf()`，回 `{ "ok": true }`。
+- 75 Request `{ "name": "before-upgrade" }`，名稱 1 到 63 位元組、不可有控制字元，以參數帶入 `pg_create_restore_point`；回 `{ "lsn": "0/3000090" }`。wal_level 為 minimal 或在備援伺服器上時資料庫回錯誤（502）。
+- 76 Request `{ "paused": true }`，執行 `pg_wal_replay_pause` 或 `pg_wal_replay_resume`；不在復原模式時回 409。
+- 77 Request `{ "password": "…" }`：以 SCRAM 驗證碼變更目前連線角色的密碼；若這條連線來自「儲存密碼」的連線設定且帳號相同，同時更新儲存的密碼。成功後關閉這條 link，回 `{ "saved": true }`，前端提示重新開啟連線。
+- 稽核：`server.reloaded`、`server.restore_point`（名稱）、`server.replay`（暫停或恢復）、`server.password_changed`（角色名稱，不含密碼）。
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -2780,6 +2798,18 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 28.6 | 終止 session | 對方連線中斷；稽核有紀錄 |
 | 28.7 | 讀取日誌（容器未開 logging_collector） | content 為空，note 說明原因 |
 
+### 29 伺服器層操作（P3）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 29.1 | 讀取伺服器狀態 | in_recovery 為 false，wal_level 與使用者正確 |
+| 29.2 | 重載設定 | 200；稽核有紀錄 |
+| 29.3 | 建立還原點 `before-29` | 回傳 LSN；稽核有名稱 |
+| 29.4 | 還原點名稱 64 位元組或含換行 | 422 |
+| 29.5 | 在主伺服器暫停重播 | 409 |
+| 29.6 | 變更連線角色密碼（儲存密碼的連線） | 新密碼可登入、舊密碼不行；link 已關閉；重新開啟連線成功 |
+| 29.7 | 密碼空白 | 422 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -2832,6 +2862,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-11 · Claude（31）（1 則）
+
+- P3 伺服器層操作：伺服器狀態、重載設定、建立還原點、暫停與恢復重播、變更連線角色密碼；新增端點 73 到 77 與驗收條件 29。
+  📍 [伺服器層操作](#7377-伺服器層操作p3)
 
 ### 2026-12-11 · Claude（30）（1 則）
 
