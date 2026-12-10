@@ -36,6 +36,7 @@ use crate::{
     auth::{ClientIp, Owner, SessionId},
     crypto,
     error::{ApiErr, ApiJson, ApiResult},
+    history,
     state::AppState,
 };
 
@@ -260,6 +261,16 @@ pub async fn execute(
         };
 
         watcher.abort();
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        history::record(
+            &tabs_state,
+            &tab.link_name,
+            &tab.database,
+            &request.sql,
+            outcome == Outcome::Finished,
+            elapsed_ms,
+        )
+        .await;
         let tx = if outcome == Outcome::ConnectionLost || tab.client.is_closed() {
             tabs_state.tabs.remove_where(|candidate| candidate.id == tab.id);
             "idle"

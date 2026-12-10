@@ -9,7 +9,8 @@ use std::{
 use rusqlite::Connection;
 
 /// 依序套用的結構遷移，序號即 `user_version`
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
 CREATE TABLE admin (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     password_hash TEXT NOT NULL,
@@ -64,7 +65,28 @@ CREATE TABLE preferences (
     key TEXT PRIMARY KEY CHECK (key IN ('theme', 'row_limit')),
     value TEXT NOT NULL
 );
-"];
+",
+    "
+CREATE TABLE query_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    executed_at TEXT NOT NULL,
+    connection_name TEXT NOT NULL,
+    database TEXT NOT NULL,
+    sql TEXT NOT NULL,
+    ok INTEGER NOT NULL,
+    elapsed_ms INTEGER NOT NULL
+);
+
+CREATE TABLE snippets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    sql TEXT NOT NULL,
+    shortcut TEXT UNIQUE,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+",
+];
 
 /// 單一連線加互斥鎖，在阻塞執行緒池執行
 #[derive(Clone)]

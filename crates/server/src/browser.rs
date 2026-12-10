@@ -9,7 +9,8 @@ use pgmote_core::{
     ddl,
 };
 use pgmote_shared::{
-    DatabaseItem, Definition, Dependencies, IndexItem, Items, ObjectItem, RoleItem, SchemaItem, SearchResult,
+    Completion, CompletionTable, DatabaseItem, Definition, Dependencies, IndexItem, Items, ObjectItem, RoleItem,
+    SchemaItem, SearchResult,
 };
 use serde::Deserialize;
 
@@ -130,4 +131,40 @@ pub async fn search(
     };
     let client = state.links.get(&owner, &lid)?.client(&db).await?;
     catalog::search(&client, &text, limit).await.map(Json).map_err(|e| ApiErr::pg(&e))
+}
+
+/// 補全清單最多帶的欄位數
+const COMPLETION_COLUMNS: usize = 20_000;
+
+pub async fn completion(
+    State(state): State<AppState>,
+    Extension(Owner(owner)): Extension<Owner>,
+    Path((lid, db)): Path<(String, String)>,
+) -> ApiResult<Json<Completion>> {
+    let client = state.links.get(&owner, &lid)?.client(&db).await?;
+    let rows = client
+        .query(
+            "SELECT n.nspname, c.relname, array_agg(a.attname::text ORDER BY a.attnum) \
+             FROM pg_catalog.pg_class c \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped \
+             WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f') \
+               AND n.nspname NOT IN ('pg_catalog', 'information_schema') \
+               AND n.nspname NOT LIKE 'pg\\_toast%' AND n.nspname NOT LIKE 'pg\\_temp%' \
+             GROUP BY n.nspname, c.relname ORDER BY n.nspname, c.relname",
+            &[],
+        )
+        .await
+        .map_err(|e| ApiErr::pg(&e))?;
+    let (mut tables, mut total, mut truncated) = (Vec::new(), 0, false);
+    for row in rows {
+        let columns: Vec<String> = row.get(2);
+        if total + columns.len() > COMPLETION_COLUMNS {
+            truncated = true;
+            break;
+        }
+        total += columns.len();
+        tables.push(CompletionTable { schema: row.get(0), name: row.get(1), columns });
+    }
+    Ok(Json(Completion { tables, truncated }))
 }

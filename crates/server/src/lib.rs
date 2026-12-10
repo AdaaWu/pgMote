@@ -14,6 +14,7 @@ mod error;
 mod guard;
 mod hba_file;
 mod hba_view;
+mod history;
 mod links;
 mod net;
 mod preferences;
@@ -53,6 +54,9 @@ fn app(state: AppState) -> Router {
         .route("/auth/password", post(auth::change_password))
         .route("/audit", get(audit::list))
         .route("/preferences", get(preferences::get).put(preferences::put))
+        .route("/history", get(history::list).delete(history::clear))
+        .route("/snippets", get(history::snippets).post(history::create_snippet))
+        .route("/snippets/{id}", put(history::update_snippet).delete(history::delete_snippet))
         .route("/connections", get(connections::list).post(connections::create))
         .route("/connections/test", post(connections::test))
         .route("/connections/{id}", put(connections::update).delete(connections::delete))
@@ -66,6 +70,7 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/db/{db}/objects/{kind}/{oid}/definition", get(browser::definition))
         .route("/links/{lid}/db/{db}/objects/{kind}/{oid}/dependencies", get(browser::dependencies))
         .route("/links/{lid}/db/{db}/search", get(browser::search))
+        .route("/links/{lid}/db/{db}/completion", get(browser::completion))
         .route("/links/{lid}/db/{db}/tables/{oid}/rows", post(data::rows))
         .route("/links/{lid}/db/{db}/tables/{oid}/edits", post(data::edits))
         .route("/links/{lid}/db/{db}/editable", post(data::editable))

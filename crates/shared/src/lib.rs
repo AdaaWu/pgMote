@@ -1,5 +1,7 @@
 //! 前後端共用的資料結構與 API 契約
 
+pub mod sqlformat;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -633,4 +635,44 @@ pub struct CreateApplied {
     pub sql: String,
     pub kind: String,
     pub qualified_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryItem {
+    pub id: i64,
+    pub connection_name: String,
+    pub database: String,
+    pub sql: String,
+    pub ok: bool,
+    pub elapsed_ms: i64,
+    pub executed_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnippetInput {
+    pub name: String,
+    pub sql: String,
+    #[serde(default)]
+    pub shortcut: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snippet {
+    pub id: i64,
+    pub name: String,
+    pub sql: String,
+    pub shortcut: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompletionTable {
+    pub schema: String,
+    pub name: String,
+    pub columns: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Completion {
+    pub tables: Vec<CompletionTable>,
+    pub truncated: bool,
 }
