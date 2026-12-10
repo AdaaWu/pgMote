@@ -457,6 +457,7 @@ flowchart TD
 | `settings.changed` | 套用伺服器參數 | 參數名稱清單 |
 | `session.cancelled` | 取消其他 session 的語句 | pid 與使用者 |
 | `session.terminated` | 終止其他 session | pid 與使用者 |
+| `ssh.profile_changed` | 儲存或刪除 SSH 設定 | 動作 |
 | `ssh.host_trusted` | 確認主機金鑰 | 主機與指紋 |
 | `ssh.host_mismatch` | 主機金鑰與記住的不同 | 主機與新指紋 |
 | `ssh.file_applied` | 套用遠端設定檔 | 檔案種類與備份路徑 |
@@ -2276,6 +2277,18 @@ POST /api/links/{lid}/db/{db}/ddl/job
 - 稽核：`ssh.file_applied`（檔案種類與備份路徑）、`ssh.file_restored`。
 - 只有從「儲存的連線」開啟且有 SSH 設定的 link 能用；臨時連線回 409。
 - 連線逾時 10 秒；每次操作開一條 SSH 連線，做完就關。
+
+**請求與回應格式**
+
+- 81 回 `{ "host", "port", "username", "auth", "has_private_key", "has_passphrase", "has_password", "fingerprint" }`；沒設定回 404。
+- 82 Request `{ "host", "port", "username", "auth", "private_key"?, "passphrase"?, "password"? }`，密鑰欄位沒送代表沿用已存的；回應同 81。83、85 回 `{ "ok": true }`。
+- 86 另外回 `sha256`（內容雜湊）；88 Request `{ "content", "base_sha256" }`，內容沒變時回 `{ "backup": "", "reloaded": false }`。
+- 87 的回應與同機模式的預覽相同（diff、errors、shadowed、unchanged）；參數檔的 shadowed 為空。
+- 錯誤碼：409 `ssh_not_configured`（臨時連線或沒有 SSH 設定）、`ssh_path_unknown`、`ssh_probe_mismatch`（確認的指紋與主機目前的不同）、`ssh_file_changed`（有人同時改過）；502 `ssh_connect_failed`、`ssh_auth_failed`、`ssh_sftp_failed`；500 `ssh_restore_failed`。
+- `ssh_host_changed` 的新舊指紋放在錯誤的 details 兩行。套用失敗的 502 帶 stage、restored、backup，與同機模式相同。
+- 85 會重新探測一次，主機目前的指紋等於請求的值才儲存。
+- 參數檔裡需要重啟才生效的參數，資料庫會回報「無法套用」，這版一律視為失敗並還原；這類參數請用「參數」分頁修改。
+- 儲存與刪除 SSH 設定寫稽核 `ssh.profile_changed`。
 
 **畫面**
 

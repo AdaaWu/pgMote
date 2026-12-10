@@ -25,6 +25,8 @@ mod net;
 mod preferences;
 mod server_ops;
 mod settings;
+mod ssh;
+mod ssh_remote;
 mod state;
 mod storage;
 mod tabs;
@@ -68,6 +70,12 @@ fn app(state: AppState) -> Router {
         .route("/connections", get(connections::list).post(connections::create))
         .route("/connections/test", post(connections::test))
         .route("/connections/{id}", put(connections::update).delete(connections::delete))
+        .route("/connections/{id}/ssh", get(ssh::get).put(ssh::put).delete(ssh::delete))
+        .route("/connections/{id}/ssh/probe", post(ssh::probe))
+        .route("/connections/{id}/ssh/trust", post(ssh::trust))
+        .route("/links/{lid}/remote/{file}", get(ssh_remote::read))
+        .route("/links/{lid}/remote/{file}/preview", post(ssh_remote::preview))
+        .route("/links/{lid}/remote/{file}/apply", post(ssh_remote::apply))
         .route("/links", get(links::list).post(links::open))
         .route("/links/{lid}", delete(links::close))
         .route("/links/{lid}/databases", get(browser::databases))

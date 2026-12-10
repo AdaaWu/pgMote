@@ -86,6 +86,18 @@ CREATE TABLE snippets (
     updated_at TEXT NOT NULL
 );
 ",
+    "
+CREATE TABLE ssh_profiles (
+    connection_id INTEGER PRIMARY KEY REFERENCES connections (id) ON DELETE CASCADE,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    username TEXT NOT NULL,
+    auth TEXT NOT NULL CHECK (auth IN ('key', 'password')),
+    secret_enc BLOB NOT NULL,
+    fingerprint TEXT,
+    updated_at TEXT NOT NULL
+);
+",
 ];
 
 /// 單一連線加互斥鎖，在阻塞執行緒池執行

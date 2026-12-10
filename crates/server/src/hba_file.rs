@@ -128,7 +128,7 @@ pub async fn preview(
 }
 
 /// 新內容對目前內容的差異、語法錯誤與遮蔽
-fn build_preview(current: &str, content: &str) -> HbaPreview {
+pub(crate) fn build_preview(current: &str, content: &str) -> HbaPreview {
     let (errors, shadowed) = match hba::parse(content) {
         Ok(entries) => (
             Vec::new(),
