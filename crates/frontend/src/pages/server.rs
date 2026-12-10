@@ -5,7 +5,7 @@ use pgmote_shared::{ApiError, Items, LinkInfo, SettingChange, SettingItem, Setti
 
 use crate::{
     api,
-    pages::{monitor::MonitorPanel, server_ops::ServerOpsPanel},
+    pages::{monitor::MonitorPanel, remote_files::RemoteFilesPanel, server_ops::ServerOpsPanel},
     ui::ErrorBox,
 };
 
@@ -62,6 +62,7 @@ pub fn ServerView() -> impl IntoView {
                 <button class="nav-btn" class:active=move || tab.get() == 0 on:click=move |_| tab.set(0)>"監控"</button>
                 <button class="nav-btn" class:active=move || tab.get() == 1 on:click=move |_| tab.set(1)>"參數"</button>
                 <button class="nav-btn" class:active=move || tab.get() == 2 on:click=move |_| tab.set(2)>"操作"</button>
+                <button class="nav-btn" class:active=move || tab.get() == 3 on:click=move |_| tab.set(3)>"遠端設定檔"</button>
             </nav>
             {move || {
                 let id = link.get();
@@ -71,6 +72,10 @@ pub fn ServerView() -> impl IntoView {
                 Some(match tab.get() {
                     0 => view! { <MonitorPanel link_id=id /> }.into_any(),
                     1 => view! { <SettingsPanel link_id=id /> }.into_any(),
+                    3 => {
+                        let temporary = links.with(|list| list.iter().find(|l| l.id == id).is_some_and(|l| l.connection_id.is_none()));
+                        view! { <RemoteFilesPanel link_id=id temporary=temporary /> }.into_any()
+                    }
                     _ => view! { <ServerOpsPanel link_id=id on_closed=on_closed /> }.into_any(),
                 })
             }}

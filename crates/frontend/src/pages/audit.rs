@@ -35,6 +35,11 @@ const EVENTS: &[(&str, &str)] = &[
     ("server.restore_point", "建立還原點"),
     ("server.replay", "暫停或恢復重播"),
     ("server.password_changed", "變更連線角色密碼"),
+    ("ssh.profile_changed", "變更 SSH 設定"),
+    ("ssh.host_trusted", "確認 SSH 主機金鑰"),
+    ("ssh.host_mismatch", "SSH 主機金鑰不符"),
+    ("ssh.file_applied", "套用遠端設定檔"),
+    ("ssh.file_restored", "遠端設定檔套用失敗後還原"),
 ];
 
 fn event_label(code: &str) -> &str {

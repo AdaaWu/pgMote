@@ -3,6 +3,7 @@
 use leptos::{ev, prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, ConnectionInfo, ConnectionInput, LinkInfo, OpenLinkRequest, TestRequest, TestResult};
 
+use super::ssh_section::SshSection;
 use crate::{
     api,
     ui::{DiagnosisView, ErrorBox, Modal},
@@ -222,6 +223,7 @@ pub fn ConnectionDialog(
                         <small>"私鑰加密後儲存，之後不會再顯示。"</small>
                     </label>
                 </details>
+                {edit_id.map(|id| view! { <SshSection id=id /> })}
                 <ErrorBox error=error />
                 {move || {
                     test_result

@@ -2011,3 +2011,24 @@ textarea.erd-design {
 .page.wide {
     max-width: none;
 }
+
+/* SSH 遠端設定檔 */
+.ssh-section {
+  margin: 12px 0;
+}
+
+.ssh-probe {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+}
+
+.ssh-changed {
+  border: 2px solid var(--danger);
+  font-weight: 600;
+}
+
+.remote-files .hba-editor {
+  margin-top: 12px;
+}

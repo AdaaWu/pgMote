@@ -12,6 +12,7 @@ mod palette;
 mod plan_view;
 mod sidebar;
 mod sql_tab;
+pub mod ssh_section;
 mod transfer_view;
 mod tree;
 mod wizard;
