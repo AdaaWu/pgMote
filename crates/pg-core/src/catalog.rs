@@ -32,10 +32,14 @@ pub enum Kind {
     Policy,
     Publication,
     Subscription,
+    Fdw,
+    ForeignServer,
+    ForeignTable,
+    UserMapping,
 }
 
 /// 全部種類
-pub const KINDS: [Kind; 24] = [
+pub const KINDS: [Kind; 28] = [
     Kind::Database,
     Kind::Schema,
     Kind::Table,
@@ -60,6 +64,10 @@ pub const KINDS: [Kind; 24] = [
     Kind::Policy,
     Kind::Publication,
     Kind::Subscription,
+    Kind::Fdw,
+    Kind::ForeignServer,
+    Kind::ForeignTable,
+    Kind::UserMapping,
 ];
 
 impl Kind {
@@ -93,6 +101,10 @@ impl Kind {
             Self::Policy => "policy",
             Self::Publication => "publication",
             Self::Subscription => "subscription",
+            Self::Fdw => "fdw",
+            Self::ForeignServer => "foreign_server",
+            Self::ForeignTable => "foreign_table",
+            Self::UserMapping => "user_mapping",
         }
     }
 
@@ -118,6 +130,10 @@ impl Kind {
             Self::Policy => "pg_policy",
             Self::Publication => "pg_publication",
             Self::Subscription => "pg_subscription",
+            Self::Fdw => "pg_foreign_data_wrapper",
+            Self::ForeignServer => "pg_foreign_server",
+            Self::ForeignTable => "pg_class",
+            Self::UserMapping => "pg_user_mapping",
         }
     }
 }
@@ -283,7 +299,8 @@ resolved AS (
 ),
 named AS (
     SELECT CASE WHEN c.relkind IN ('r', 'p') THEN 'table' WHEN c.relkind = 'v' THEN 'view'
-                WHEN c.relkind = 'm' THEN 'matview' WHEN c.relkind = 'S' THEN 'sequence' ELSE 'index' END
+                WHEN c.relkind = 'm' THEN 'matview' WHEN c.relkind = 'S' THEN 'sequence'
+                WHEN c.relkind = 'f' THEN 'foreign_table' ELSE 'index' END
                AS kind,
            c.oid,
            pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname) AS qualified_name,
@@ -291,7 +308,7 @@ named AS (
     FROM resolved x
     JOIN pg_catalog.pg_class c ON x.classid = 'pg_catalog.pg_class'::regclass AND c.oid = x.objid
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE c.relkind IN ('r', 'p', 'v', 'm', 'i', 'I', 'S')
+    WHERE c.relkind IN ('r', 'p', 'v', 'm', 'i', 'I', 'S', 'f')
     UNION ALL
     SELECT CASE WHEN t.typtype = 'd' THEN 'domain' ELSE 'type' END, t.oid,
            pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(t.typname), x.deptype
@@ -347,6 +364,14 @@ named AS (
     SELECT 'publication', b.oid, pg_catalog.quote_ident(b.pubname), x.deptype
     FROM resolved x
     JOIN pg_catalog.pg_publication b ON x.classid = 'pg_catalog.pg_publication'::regclass AND b.oid = x.objid
+    UNION ALL
+    SELECT 'fdw', w.oid, pg_catalog.quote_ident(w.fdwname), x.deptype
+    FROM resolved x
+    JOIN pg_catalog.pg_foreign_data_wrapper w ON x.classid = 'pg_catalog.pg_foreign_data_wrapper'::regclass AND w.oid = x.objid
+    UNION ALL
+    SELECT 'foreign_server', v.oid, pg_catalog.quote_ident(v.srvname), x.deptype
+    FROM resolved x
+    JOIN pg_catalog.pg_foreign_server v ON x.classid = 'pg_catalog.pg_foreign_server'::regclass AND v.oid = x.objid
     UNION ALL
     SELECT 'schema', n.oid, pg_catalog.quote_ident(n.nspname), x.deptype
     FROM resolved x
@@ -446,7 +471,7 @@ pub async fn search(client: &Client, text: &str, limit: i64) -> Result<SearchRes
                         c.oid, n.nspname, c.relname
                  FROM pg_catalog.pg_class c
                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                 WHERE c.relkind IN ('r', 'p', 'v', 'm', 'i', 'I', 'S')
+                 WHERE c.relkind IN ('r', 'p', 'v', 'm', 'i', 'I', 'S', 'f')
                  UNION ALL
                  SELECT CASE WHEN t.typtype = 'd' THEN 'domain' ELSE 'type' END, t.oid, n.nspname, t.typname
                  FROM pg_catalog.pg_type t

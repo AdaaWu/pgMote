@@ -983,6 +983,46 @@ pub enum DdlAction {
     RefreshSubscription,
     /// 讓訂閱不再對應來源的複寫槽，之後刪除訂閱不需連到來源
     DetachSlot,
+    /// 選項每行一個「名稱=值」
+    CreateFdw {
+        name: String,
+        handler: Option<String>,
+        validator: Option<String>,
+        #[serde(default)]
+        options: Vec<String>,
+    },
+    CreateServer {
+        name: String,
+        fdw: String,
+        server_type: Option<String>,
+        version: Option<String>,
+        #[serde(default)]
+        options: Vec<String>,
+    },
+    CreateUserMapping {
+        /// 角色名稱、PUBLIC 或 CURRENT_USER
+        role: String,
+        #[serde(default)]
+        options: Vec<String>,
+    },
+    ImportForeignSchema {
+        remote_schema: String,
+        local_schema: String,
+        #[serde(default)]
+        limit_to: Vec<String>,
+    },
+    /// 欄位每行一個「名稱 型別」
+    CreateForeignTable {
+        name: String,
+        server: String,
+        columns: Vec<String>,
+        #[serde(default)]
+        options: Vec<String>,
+    },
+    /// 值留空代表移除該選項
+    SetOptions {
+        options: Vec<String>,
+    },
     CreateLanguage {
         name: String,
         #[serde(default)]

@@ -34,6 +34,11 @@ pub enum ListKind {
     /// 資料庫層
     Publication,
     Subscription,
+    /// 資料庫層
+    Fdw,
+    ForeignServer,
+    /// 外部伺服器層
+    UserMapping,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +73,10 @@ impl ListKind {
             "policy" => Self::Policy,
             "publication" => Self::Publication,
             "subscription" => Self::Subscription,
+            "fdw" => Self::Fdw,
+            "foreign_server" => Self::ForeignServer,
+            "foreign_table" => Self::InSchema(Kind::ForeignTable),
+            "user_mapping" => Self::UserMapping,
             _ => return None,
         })
     }
@@ -146,6 +155,15 @@ pub async fn list(client: &Client, kind: ListKind, parent: u32) -> Result<Vec<Ob
              WHERE c.collnamespace = $1
              ORDER BY 2",
             "collation",
+        ),
+        ListKind::InSchema(Kind::ForeignTable) => (
+            "SELECT c.oid, c.relname::text, pg_catalog.pg_get_userbyid(c.relowner)::text, s.srvname::text
+             FROM pg_catalog.pg_class c
+             JOIN pg_catalog.pg_foreign_table f ON f.ftrelid = c.oid
+             JOIN pg_catalog.pg_foreign_server s ON s.oid = f.ftserver
+             WHERE c.relnamespace = $1 AND c.relkind = 'f'
+             ORDER BY 2",
+            "foreign_table",
         ),
         ListKind::InSchema(_) => (
             "SELECT s.oid, s.stxname::text, pg_catalog.pg_get_userbyid(s.stxowner)::text,
@@ -312,6 +330,29 @@ pub async fn list(client: &Client, kind: ListKind, parent: u32) -> Result<Vec<Ob
                AND $1::oid IS NOT NULL
              ORDER BY 2",
             "subscription",
+        ),
+        ListKind::Fdw => (
+            "SELECT w.oid, w.fdwname::text, pg_catalog.pg_get_userbyid(w.fdwowner)::text,
+                    (SELECT pg_catalog.count(*) FROM pg_catalog.pg_foreign_server s WHERE s.srvfdw = w.oid) || ' 台伺服器'
+             FROM pg_catalog.pg_foreign_data_wrapper w
+             WHERE $1::oid IS NOT NULL
+             ORDER BY 2",
+            "fdw",
+        ),
+        ListKind::ForeignServer => (
+            "SELECT s.oid, s.srvname::text, pg_catalog.pg_get_userbyid(s.srvowner)::text, w.fdwname::text
+             FROM pg_catalog.pg_foreign_server s
+             JOIN pg_catalog.pg_foreign_data_wrapper w ON w.oid = s.srvfdw
+             WHERE $1::oid IS NOT NULL
+             ORDER BY 2",
+            "foreign_server",
+        ),
+        ListKind::UserMapping => (
+            "SELECT u.umid, CASE WHEN u.umuser = 0 THEN 'PUBLIC' ELSE u.usename::text END, ''::text, NULL::text
+             FROM pg_catalog.pg_user_mappings u
+             WHERE u.srvid = $1
+             ORDER BY 2",
+            "user_mapping",
         ),
     };
     let rows = client.query(sql, &[&parent]).await?;
@@ -951,6 +992,155 @@ async fn subscription(client: &Client, oid: u32) -> Result<Option<Definition>, E
     Ok(Some(definition(Kind::Subscription, oid, name, sql)))
 }
 
+/// 選項陣列轉成 OPTIONS 子句；密碼換成星號
+fn options_clause(options: Option<Vec<String>>) -> String {
+    let options = options.unwrap_or_default();
+    if options.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = options
+        .iter()
+        .map(|option| {
+            let (key, value) = option.split_once('=').unwrap_or((option, ""));
+            let value = if key == "password" { "********" } else { value };
+            format!("{} {}", quote(key), literal(value))
+        })
+        .collect();
+    format!("\n    OPTIONS ({})", parts.join(", "))
+}
+
+async fn fdw(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(w.fdwname),
+                    NULLIF(w.fdwhandler, 0)::pg_catalog.regproc::text, NULLIF(w.fdwvalidator, 0)::pg_catalog.regproc::text,
+                    w.fdwoptions, pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(w.fdwowner)),
+                    pg_catalog.obj_description(w.oid, 'pg_foreign_data_wrapper'),
+                    (SELECT pg_catalog.quote_ident(x.extname) FROM pg_catalog.pg_depend d
+                     JOIN pg_catalog.pg_extension x ON x.oid = d.refobjid
+                     WHERE d.classid = 'pg_catalog.pg_foreign_data_wrapper'::regclass AND d.objid = w.oid
+                       AND d.refclassid = 'pg_catalog.pg_extension'::regclass AND d.deptype = 'e')
+             FROM pg_catalog.pg_foreign_data_wrapper w
+             WHERE w.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    if let Some(extension) = row.get::<_, Option<String>>(6) {
+        let sql = format!("-- {name} 由擴充套件 {extension} 提供\nCREATE EXTENSION IF NOT EXISTS {extension};\n");
+        return Ok(Some(definition(Kind::Fdw, oid, name, sql)));
+    }
+    let mut sql = format!("CREATE FOREIGN DATA WRAPPER {name}");
+    for (index, word) in [(1, "HANDLER"), (2, "VALIDATOR")] {
+        if let Some(function) = row.get::<_, Option<String>>(index) {
+            sql.push_str(&format!("\n    {word} {function}"));
+        }
+    }
+    sql.push_str(&options_clause(row.get(3)));
+    sql.push_str(";\n");
+    sql.push_str(&tail("FOREIGN DATA WRAPPER", &name, row.get(4), row.get(5)));
+    Ok(Some(definition(Kind::Fdw, oid, name, sql)))
+}
+
+async fn foreign_server(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(s.srvname), s.srvtype, s.srvversion, pg_catalog.quote_ident(w.fdwname),
+                    s.srvoptions, pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(s.srvowner)),
+                    pg_catalog.obj_description(s.oid, 'pg_foreign_server')
+             FROM pg_catalog.pg_foreign_server s
+             JOIN pg_catalog.pg_foreign_data_wrapper w ON w.oid = s.srvfdw
+             WHERE s.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    let mut sql = format!("CREATE SERVER {name}");
+    for (index, word) in [(1, "TYPE"), (2, "VERSION")] {
+        if let Some(text) = row.get::<_, Option<String>>(index) {
+            sql.push_str(&format!(" {word} {}", literal(&text)));
+        }
+    }
+    sql.push_str(&format!("\n    FOREIGN DATA WRAPPER {}", row.get::<_, String>(3)));
+    sql.push_str(&options_clause(row.get(4)));
+    sql.push_str(";\n");
+    sql.push_str(&tail("SERVER", &name, row.get(5), row.get(6)));
+    Ok(Some(definition(Kind::ForeignServer, oid, name, sql)))
+}
+
+async fn user_mapping(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT CASE WHEN u.umuser = 0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident(u.usename) END,
+                    pg_catalog.quote_ident(u.srvname), u.umoptions
+             FROM pg_catalog.pg_user_mappings u WHERE u.umid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let (role, server): (String, String) = (row.get(0), row.get(1));
+    let options: Option<Vec<String>> = row.get(2);
+    let mut sql = String::new();
+    if options.as_ref().is_some_and(|o| o.iter().any(|x| x.starts_with("password="))) {
+        sql.push_str("-- 密碼已遮蔽，重放前請改成實際密碼\n");
+    }
+    sql.push_str(&format!("CREATE USER MAPPING FOR {role} SERVER {server}"));
+    sql.push_str(&options_clause(options));
+    sql.push_str(";\n");
+    Ok(Some(definition(Kind::UserMapping, oid, format!("{role} @ {server}"), sql)))
+}
+
+async fn foreign_table(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname),
+                    pg_catalog.quote_ident(s.srvname), f.ftoptions,
+                    pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(c.relowner)),
+                    pg_catalog.obj_description(c.oid, 'pg_class')
+             FROM pg_catalog.pg_class c
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             JOIN pg_catalog.pg_foreign_table f ON f.ftrelid = c.oid
+             JOIN pg_catalog.pg_foreign_server s ON s.oid = f.ftserver
+             WHERE c.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    let columns = client
+        .query(
+            "SELECT pg_catalog.quote_ident(a.attname), pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull,
+                    a.attfdwoptions
+             FROM pg_catalog.pg_attribute a
+             WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped
+             ORDER BY a.attnum",
+            &[&oid],
+        )
+        .await?;
+    let lines: Vec<String> = columns
+        .iter()
+        .map(|c| {
+            let mut line = format!("    {} {}", c.get::<_, String>(0), c.get::<_, String>(1));
+            let options = options_clause(c.get(3));
+            if !options.is_empty() {
+                line.push_str(&format!(" {}", options.trim_start()));
+            }
+            if c.get::<_, bool>(2) {
+                line.push_str(" NOT NULL");
+            }
+            line
+        })
+        .collect();
+    let mut sql =
+        format!("CREATE FOREIGN TABLE {name} (\n{}\n)\n    SERVER {}", lines.join(",\n"), row.get::<_, String>(1));
+    sql.push_str(&options_clause(row.get(2)));
+    sql.push_str(";\n");
+    sql.push_str(&tail("FOREIGN TABLE", &name, row.get(3), row.get(4)));
+    Ok(Some(definition(Kind::ForeignTable, oid, name, sql)))
+}
+
 async fn statistics(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
     let row = client
         .query_opt(
@@ -989,6 +1179,10 @@ pub async fn definition_of(client: &Client, kind: Kind, oid: u32) -> Result<Opti
         Kind::Policy => policy(client, oid).await,
         Kind::Publication => publication(client, oid).await,
         Kind::Subscription => subscription(client, oid).await,
+        Kind::Fdw => fdw(client, oid).await,
+        Kind::ForeignServer => foreign_server(client, oid).await,
+        Kind::ForeignTable => foreign_table(client, oid).await,
+        Kind::UserMapping => user_mapping(client, oid).await,
         _ => Ok(None),
     }
 }

@@ -76,13 +76,17 @@ pub fn kind_label(kind: Kind) -> &'static str {
         Kind::Policy => "原則",
         Kind::Publication => "發布",
         Kind::Subscription => "訂閱",
+        Kind::Fdw => "外部資料包裝器",
+        Kind::ForeignServer => "外部伺服器",
+        Kind::ForeignTable => "外部資料表",
+        Kind::UserMapping => "使用者對應",
     }
 }
 
 /// 由 oid 查出物件
 pub async fn resolve(client: &Client, kind: Kind, oid: u32) -> Result<Option<Target>, Error> {
     let sql = match kind {
-        Kind::Table | Kind::View | Kind::MatView | Kind::Index | Kind::Sequence => {
+        Kind::Table | Kind::View | Kind::MatView | Kind::Index | Kind::Sequence | Kind::ForeignTable => {
             "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname),
                     pg_catalog.quote_ident(n.nspname),
                     (SELECT pg_catalog.quote_ident(pn.nspname) || '.' || pg_catalog.quote_ident(p.relname)
@@ -196,6 +200,19 @@ pub async fn resolve(client: &Client, kind: Kind, oid: u32) -> Result<Option<Tar
         Kind::Subscription => {
             "SELECT pg_catalog.quote_ident(s.subname), NULL::text, NULL::text, ''::text, s.subname::text
              FROM pg_catalog.pg_subscription s WHERE s.oid = $1"
+        }
+        Kind::Fdw => {
+            "SELECT pg_catalog.quote_ident(w.fdwname), NULL::text, NULL::text, ''::text, w.fdwname::text
+             FROM pg_catalog.pg_foreign_data_wrapper w WHERE w.oid = $1"
+        }
+        Kind::ForeignServer => {
+            "SELECT pg_catalog.quote_ident(v.srvname), NULL::text, NULL::text, ''::text, v.srvname::text
+             FROM pg_catalog.pg_foreign_server v WHERE v.oid = $1"
+        }
+        Kind::UserMapping => {
+            "SELECT CASE WHEN u.umuser = 0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident(u.usename) END,
+                    NULL::text, pg_catalog.quote_ident(u.srvname), ''::text, u.usename || ' @ ' || u.srvname
+             FROM pg_catalog.pg_user_mappings u WHERE u.umid = $1"
         }
         Kind::Database | Kind::Role => return Ok(None),
     };
@@ -431,6 +448,54 @@ fn publish_ok(publish: &[String]) -> OpResult<Option<String>> {
     Ok(Some(publish.join(", ")))
 }
 
+/// 「名稱=值」逐行解析；值為空代表移除
+fn options_ok(lines: &[String]) -> OpResult<Vec<(String, String, Option<String>)>> {
+    let mut list = Vec::new();
+    for line in lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+        let (key, value) = line.split_once('=').unwrap_or((line, ""));
+        let (key, value) = (key.trim(), value.trim());
+        if key.is_empty() || key.len() > 63 || key.contains('\0') {
+            return invalid("options", "選項名稱必須是 1 到 63 位元組");
+        }
+        if value.len() > 10_000 || value.contains('\0') {
+            return invalid("options", "選項值最多 10000 位元組");
+        }
+        let value = (!value.is_empty()).then(|| literal(value));
+        list.push((key.to_owned(), quote(key), value));
+    }
+    Ok(list)
+}
+
+/// 建立時的 OPTIONS 子句
+fn create_options(lines: &[String]) -> OpResult<String> {
+    let list = options_ok(lines)?;
+    if list.is_empty() {
+        return Ok(String::new());
+    }
+    let mut parts = Vec::new();
+    for (_, key, value) in list {
+        let Some(value) = value else {
+            return invalid("options", "建立時每個選項都要有值");
+        };
+        parts.push(format!("{key} {value}"));
+    }
+    Ok(format!("\nOPTIONS ({})", parts.join(", ")))
+}
+
+async fn server_ok(client: &Client, text: &str) -> OpResult<String> {
+    let found: Option<String> = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(s.srvname) FROM pg_catalog.pg_foreign_server s WHERE s.srvname = $1",
+            &[&text.trim()],
+        )
+        .await?
+        .map(|row| row.get(0));
+    match found {
+        Some(name) => Ok(name),
+        None => invalid("server", format!("找不到外部伺服器「{}」", text.trim())),
+    }
+}
+
 /// ALTER、DROP、COMMENT 用的物件關鍵字；約束、規則、轉型另外處理
 fn word(target: &Target) -> Option<&'static str> {
     Some(match target.kind {
@@ -452,6 +517,9 @@ fn word(target: &Target) -> Option<&'static str> {
         Kind::Language => "LANGUAGE",
         Kind::Publication => "PUBLICATION",
         Kind::Subscription => "SUBSCRIPTION",
+        Kind::Fdw => "FOREIGN DATA WRAPPER",
+        Kind::ForeignServer => "SERVER",
+        Kind::ForeignTable => "FOREIGN TABLE",
         _ => return None,
     })
 }
@@ -493,6 +561,18 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                     format!("DROP RULE {} ON {}{cascade_text};", t.name, t.table.as_deref().unwrap_or_default())
                 }
                 (Kind::Cast, _) => format!("DROP CAST {}{cascade_text};", t.name),
+                (Kind::Trigger, _) => {
+                    format!("DROP TRIGGER {} ON {}{cascade_text};", t.name, t.table.as_deref().unwrap_or_default())
+                }
+                (Kind::Policy, _) => {
+                    format!("DROP POLICY {} ON {}{cascade_text};", t.name, t.table.as_deref().unwrap_or_default())
+                }
+                (Kind::UserMapping | Kind::Subscription, _) if *cascade => {
+                    return invalid("cascade", "這種物件不支援連帶刪除");
+                }
+                (Kind::UserMapping, _) => {
+                    format!("DROP USER MAPPING FOR {} SERVER {};", t.name, t.table.as_deref().unwrap_or_default())
+                }
                 (Kind::Tablespace, _) if *cascade => return invalid("cascade", "表空間不支援連帶刪除"),
                 (_, Some(word)) => format!("DROP {word} {}{cascade_text};", t.name),
                 _ => return invalid("action", "這種物件不支援這個操作"),
@@ -542,6 +622,9 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                     Kind::Language,
                     Kind::Publication,
                     Kind::Subscription,
+                    Kind::Fdw,
+                    Kind::ForeignServer,
+                    Kind::ForeignTable,
                 ],
             )?;
             let role = name_ok("role", role)?;
@@ -564,6 +647,7 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                     Kind::Collation,
                     Kind::Statistics,
                     Kind::Extension,
+                    Kind::ForeignTable,
                 ],
             )?;
             let schema = name_ok("schema", schema)?;
@@ -1036,6 +1120,144 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
         DdlAction::DetachSlot => {
             let t = need(target, &[Kind::Subscription])?;
             built(format!("ALTER SUBSCRIPTION {} SET (slot_name = NONE);", t.name), format!("解除複寫槽{}", label(t)))
+        }
+        DdlAction::CreateFdw { name, handler, validator, options } => {
+            if target.is_some() {
+                return invalid("action", "這種物件不支援這個操作");
+            }
+            let quoted = name_ok("name", name)?;
+            let mut sql = format!("CREATE FOREIGN DATA WRAPPER {quoted}");
+            for (field, value, args, word) in
+                [("handler", handler, "()", "HANDLER"), ("validator", validator, "(text[], oid)", "VALIDATOR")]
+            {
+                if let Some(text) = value.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                    let found: Option<String> = client
+                        .query_one("SELECT pg_catalog.to_regprocedure($1 || $2)::text", &[&text, &args])
+                        .await?
+                        .get(0);
+                    let Some(found) = found else {
+                        return invalid(field, format!("找不到函式「{text}」"));
+                    };
+                    sql.push_str(&format!("\n{word} {}", found.split('(').next().unwrap_or_default()));
+                }
+            }
+            sql.push_str(&create_options(options)?);
+            sql.push(';');
+            built(sql, format!("建立外部資料包裝器 {name}"))
+        }
+        DdlAction::CreateServer { name, fdw, server_type, version, options } => {
+            if target.is_some() {
+                return invalid("action", "這種物件不支援這個操作");
+            }
+            let quoted = name_ok("name", name)?;
+            let fdw_name: Option<String> = client
+                .query_opt(
+                    "SELECT pg_catalog.quote_ident(w.fdwname) FROM pg_catalog.pg_foreign_data_wrapper w WHERE w.fdwname = $1",
+                    &[&fdw.trim()],
+                )
+                .await?
+                .map(|row| row.get(0));
+            let Some(fdw_name) = fdw_name else {
+                return invalid("fdw", format!("找不到外部資料包裝器「{}」", fdw.trim()));
+            };
+            let mut sql = format!("CREATE SERVER {quoted}");
+            for (value, word) in [(server_type, "TYPE"), (version, "VERSION")] {
+                if let Some(text) = value.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                    if text.len() > 200 {
+                        return invalid("server_type", "最多 200 位元組");
+                    }
+                    sql.push_str(&format!(" {word} {}", literal(text)));
+                }
+            }
+            sql.push_str(&format!("\nFOREIGN DATA WRAPPER {fdw_name}"));
+            sql.push_str(&create_options(options)?);
+            sql.push(';');
+            built(sql, format!("建立外部伺服器 {name}"))
+        }
+        DdlAction::CreateUserMapping { role, options } => {
+            let t = need(target, &[Kind::ForeignServer])?;
+            let role = roles_ok(client, std::slice::from_ref(role)).await?;
+            if role.is_empty() || role.contains(',') {
+                return invalid("role", "填一個角色名稱、PUBLIC 或 CURRENT_USER");
+            }
+            let mut sql = format!("CREATE USER MAPPING FOR {role} SERVER {}", t.name);
+            sql.push_str(&create_options(options)?);
+            sql.push(';');
+            built(sql, format!("建立使用者對應{}", label(t)))
+        }
+        DdlAction::ImportForeignSchema { remote_schema, local_schema, limit_to } => {
+            let t = need(target, &[Kind::ForeignServer])?;
+            let remote = name_ok("remote_schema", remote_schema.trim())?;
+            let local = name_ok("local_schema", local_schema.trim())?;
+            let mut sql = format!("IMPORT FOREIGN SCHEMA {remote}");
+            let names: Vec<&str> = limit_to.iter().map(|n| n.trim()).filter(|n| !n.is_empty()).collect();
+            if !names.is_empty() {
+                let mut list = Vec::new();
+                for name in names {
+                    list.push(name_ok("limit_to", name)?);
+                }
+                sql.push_str(&format!("\nLIMIT TO ({})", list.join(", ")));
+            }
+            sql.push_str(&format!("\nFROM SERVER {}\nINTO {local};", t.name));
+            built(sql, format!("匯入外部 schema{}", label(t)))
+        }
+        DdlAction::CreateForeignTable { name, server, columns, options } => {
+            let t = need(target, &[Kind::Schema])?;
+            let quoted = name_ok("name", name)?;
+            let server = server_ok(client, server).await?;
+            if columns.is_empty() || columns.len() > 1600 {
+                return invalid("columns", "欄位必須是 1 到 1600 個");
+            }
+            let mut lines = Vec::new();
+            for line in columns.iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+                let Some((column, type_name)) = line.split_once(char::is_whitespace) else {
+                    return invalid("columns", "每行寫欄位名稱、空白、型別");
+                };
+                let column = name_ok("columns", column)?;
+                let type_name = type_ok(client, "columns", type_name).await?;
+                lines.push(format!("    {column} {type_name}"));
+            }
+            let mut sql =
+                format!("CREATE FOREIGN TABLE {}.{quoted} (\n{}\n)\nSERVER {server}", t.name, lines.join(",\n"));
+            sql.push_str(&create_options(options)?);
+            sql.push(';');
+            built(sql, format!("建立外部資料表 {}.{name}", t.display))
+        }
+        DdlAction::SetOptions { options } => {
+            let t = need(target, &[Kind::Fdw, Kind::ForeignServer, Kind::UserMapping, Kind::ForeignTable])?;
+            let list = options_ok(options)?;
+            if list.is_empty() {
+                return invalid("options", "至少填一個選項");
+            }
+            let current_sql = match t.kind {
+                Kind::Fdw => "SELECT w.fdwoptions FROM pg_catalog.pg_foreign_data_wrapper w WHERE w.oid = $1",
+                Kind::ForeignServer => "SELECT v.srvoptions FROM pg_catalog.pg_foreign_server v WHERE v.oid = $1",
+                Kind::UserMapping => "SELECT u.umoptions FROM pg_catalog.pg_user_mappings u WHERE u.umid = $1",
+                _ => "SELECT f.ftoptions FROM pg_catalog.pg_foreign_table f WHERE f.ftrelid = $1",
+            };
+            let current: Vec<String> = client
+                .query_opt(current_sql, &[&t.oid])
+                .await?
+                .and_then(|row| row.get::<_, Option<Vec<String>>>(0))
+                .unwrap_or_default();
+            let keys: Vec<&str> = current.iter().map(|o| o.split_once('=').map_or(o.as_str(), |(k, _)| k)).collect();
+            let mut parts = Vec::new();
+            for (raw, key, value) in list {
+                let exists = keys.contains(&raw.as_str());
+                parts.push(match (exists, value) {
+                    (true, Some(value)) => format!("SET {key} {value}"),
+                    (false, Some(value)) => format!("ADD {key} {value}"),
+                    (true, None) => format!("DROP {key}"),
+                    (false, None) => return invalid("options", format!("選項「{raw}」原本就沒有設定")),
+                });
+            }
+            let what = match t.kind {
+                Kind::UserMapping => {
+                    format!("USER MAPPING FOR {} SERVER {}", t.name, t.table.as_deref().unwrap_or_default())
+                }
+                _ => format!("{} {}", word(t).unwrap_or_default(), t.name),
+            };
+            built(format!("ALTER {what} OPTIONS ({});", parts.join(", ")), format!("修改選項{}", label(t)))
         }
         DdlAction::DetachPartition => {
             let t = need(target, &[Kind::Table])?;
