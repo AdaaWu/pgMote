@@ -34,6 +34,9 @@ pub fn kind_label(kind: &str) -> &'static str {
         "collation" => "定序",
         "cast" => "轉型",
         "statistics" => "擴充統計",
+        "trigger" => "觸發器",
+        "event_trigger" => "事件觸發器",
+        "language" => "程序語言",
         _ => "物件",
     }
 }

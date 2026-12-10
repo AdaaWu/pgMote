@@ -70,6 +70,9 @@ pub fn kind_icon(kind: &str) -> &'static str {
         "collation" => "Co",
         "cast" => "→",
         "statistics" => "St",
+        "trigger" => "Tg",
+        "event_trigger" => "Ev",
+        "language" => "L",
         _ => "·",
     }
 }
@@ -88,7 +91,7 @@ fn group(label: &str, kind: NodeKind) -> NodeData {
 
 /// 舊版端點列出的種類，其餘走結構類清單端點
 fn listed_by_objects(kind: &str) -> bool {
-    matches!(kind, "table" | "view" | "function")
+    matches!(kind, "table" | "view")
 }
 
 async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<NodeData>> {
@@ -121,6 +124,8 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
                 .chain([
                     group("擴充套件", NodeKind::DbGroup { db: db.to_owned(), kind: "extension" }),
                     group("轉型", NodeKind::DbGroup { db: db.to_owned(), kind: "cast" }),
+                    group("事件觸發器", NodeKind::DbGroup { db: db.to_owned(), kind: "event_trigger" }),
+                    group("程序語言", NodeKind::DbGroup { db: db.to_owned(), kind: "language" }),
                 ])
                 .collect())
         }
@@ -129,6 +134,8 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
             ("view", "檢視"),
             ("matview", "具體化檢視"),
             ("function", "函式"),
+            ("procedure", "程序"),
+            ("trigger_function", "觸發函式"),
             ("sequence", "序列"),
             ("type", "型別"),
             ("domain", "Domain"),
@@ -153,17 +160,21 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
                         Some(signature) => format!("{}({signature})", o.name),
                         None => o.name.clone(),
                     };
+                    let display = match &o.note {
+                        Some(args) if o.kind == "function" && args.starts_with('(') => format!("{label}{args}"),
+                        _ => label.clone(),
+                    };
                     NodeData {
                         label: label.clone(),
                         note: o.note.clone().or_else(|| rows_note(o.estimated_rows)),
-                        icon: kind_icon(kind),
+                        icon: kind_icon(&o.kind),
                         dim: false,
                         kind: if *kind == "table" {
                             NodeKind::Table { db: db.clone(), oid: o.oid }
                         } else {
                             NodeKind::Leaf
                         },
-                        target: target(db, kind, o.oid, label),
+                        target: target(db, &o.kind, o.oid, display),
                     }
                 })
                 .collect())

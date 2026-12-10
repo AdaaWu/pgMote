@@ -255,6 +255,92 @@ const CREATE_TABLESPACE: Op = op(
     &[NAME, f("location", "伺服器上的目錄絕對路徑", Ty::Text), f("owner", "擁有者（留空為自己）", Ty::Opt)],
 );
 
+const CREATE_FUNCTION: Op = op(
+    "create_function",
+    "建立函式",
+    &[
+        NAME,
+        f("arguments", "參數，例如 a integer, b text", Ty::Text),
+        f("returns", "回傳型別，例如 integer、SETOF text、TABLE(id int)", Ty::Text),
+        f("language", "語言", Ty::Pick(&[("plpgsql", "plpgsql"), ("sql", "sql")])),
+        f(
+            "volatility",
+            "穩定性",
+            Ty::Pick(&[("", "VOLATILE（預設）"), ("stable", "STABLE"), ("immutable", "IMMUTABLE")]),
+        ),
+        f("security_definer", "以擁有者權限執行（SECURITY DEFINER）", Ty::Bool),
+        f("body", "本體", Ty::Area),
+    ],
+);
+const CREATE_PROCEDURE: Op = op(
+    "create_procedure",
+    "建立程序",
+    &[
+        NAME,
+        f("arguments", "參數，例如 a integer", Ty::Text),
+        f("language", "語言", Ty::Pick(&[("plpgsql", "plpgsql"), ("sql", "sql")])),
+        f("body", "本體", Ty::Area),
+    ],
+);
+const CREATE_TRIGGER_FUNCTION: Op = op(
+    "create_trigger_function",
+    "建立觸發函式",
+    &[
+        NAME,
+        f("for_event", "給事件觸發器用（回傳 event_trigger）", Ty::Bool),
+        f("body", "plpgsql 本體，例如 BEGIN NEW.updated_at := now(); RETURN NEW; END", Ty::Area),
+    ],
+);
+const CREATE_TRIGGER: Op = op(
+    "create_trigger",
+    "建立觸發器",
+    &[
+        NAME,
+        f(
+            "timing",
+            "時機",
+            Ty::Pick(&[("before", "BEFORE"), ("after", "AFTER"), ("instead_of", "INSTEAD OF（檢視用）")]),
+        ),
+        f("events", "事件（insert, update, delete, truncate 逗號分隔）", Ty::Csv),
+        f("for_each_row", "每一列觸發（不勾為每個語句）", Ty::Bool),
+        f("condition", "條件（WHEN 括號內）", Ty::OptArea),
+        f("function", "觸發函式 schema.名稱", Ty::Text),
+    ],
+);
+const ENABLE_TRIGGER: Op = op("enable_trigger", "啟用或停用", &[f("enabled", "啟用（不勾即停用）", Ty::Bool)]);
+const CREATE_EVENT_TRIGGER: Op = op(
+    "create_event_trigger",
+    "建立事件觸發器",
+    &[
+        NAME,
+        f(
+            "event",
+            "事件",
+            Ty::Pick(&[
+                ("ddl_command_start", "ddl_command_start"),
+                ("ddl_command_end", "ddl_command_end"),
+                ("sql_drop", "sql_drop"),
+                ("table_rewrite", "table_rewrite"),
+            ]),
+        ),
+        f("tags", "只在這些指令觸發（逗號分隔，例如 CREATE TABLE；留空全部）", Ty::Csv),
+        f("function", "事件觸發函式 schema.名稱", Ty::Text),
+    ],
+);
+const ENABLE_EVENT_TRIGGER: Op =
+    op("enable_event_trigger", "啟用或停用", &[f("enabled", "啟用（不勾即停用）", Ty::Bool)]);
+const CREATE_LANGUAGE: Op = op(
+    "create_language",
+    "建立程序語言",
+    &[
+        NAME,
+        f("trusted", "可信任（一般使用者可用）", Ty::Bool),
+        f("handler", "處理函式", Ty::Text),
+        f("inline", "匿名區塊函式", Ty::Opt),
+        f("validator", "檢查函式", Ty::Opt),
+    ],
+);
+
 /// 物件種類可做的操作；第一組是建立，第二組是修改與通用操作
 fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
     let owner = matches!(
@@ -270,6 +356,8 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
             | "collation"
             | "statistics"
             | "tablespace"
+            | "event_trigger"
+            | "language"
     );
     let set_schema = matches!(
         kind,
@@ -286,7 +374,9 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
     );
     let rename = !matches!(kind, "extension" | "cast" | "database" | "role");
     let (create, own): (Vec<&'static Op>, Vec<&'static Op>) = match kind {
-        "database" => (vec![&CREATE_EXTENSION, &CREATE_CAST, &CREATE_TABLESPACE], vec![]),
+        "database" => {
+            (vec![&CREATE_EXTENSION, &CREATE_CAST, &CREATE_TABLESPACE, &CREATE_EVENT_TRIGGER, &CREATE_LANGUAGE], vec![])
+        }
         "schema" => (
             vec![
                 &CREATE_SEQUENCE,
@@ -296,13 +386,26 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
                 &CREATE_DOMAIN,
                 &CREATE_MATVIEW,
                 &CREATE_COLLATION,
+                &CREATE_FUNCTION,
+                &CREATE_PROCEDURE,
+                &CREATE_TRIGGER_FUNCTION,
             ],
             vec![],
         ),
         "table" => (
-            vec![&ADD_CONSTRAINT, &CREATE_RULE, &CREATE_STATISTICS, &CREATE_PARTITION, &ATTACH_PARTITION],
+            vec![
+                &ADD_CONSTRAINT,
+                &CREATE_TRIGGER,
+                &CREATE_RULE,
+                &CREATE_STATISTICS,
+                &CREATE_PARTITION,
+                &ATTACH_PARTITION,
+            ],
             vec![&DETACH_PARTITION],
         ),
+        "view" => (vec![&CREATE_TRIGGER], vec![]),
+        "trigger" => (vec![], vec![&ENABLE_TRIGGER]),
+        "event_trigger" => (vec![], vec![&ENABLE_EVENT_TRIGGER]),
         "sequence" => (vec![], vec![&ALTER_SEQUENCE]),
         "type" => (vec![], vec![&ADD_ENUM_VALUE, &RENAME_ENUM_VALUE, &ADD_ATTRIBUTE, &DROP_ATTRIBUTE]),
         "domain" => (vec![], vec![&DOMAIN_DEFAULT, &DOMAIN_NOT_NULL, &ADD_DOMAIN_CHECK, &DROP_DOMAIN_CONSTRAINT]),
