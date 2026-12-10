@@ -497,6 +497,42 @@ const TS_MAPPING: Op = op(
     ],
 );
 
+const VACUUM: Op = op(
+    "vacuum",
+    "VACUUM 清理",
+    &[
+        f("analyze", "同時更新統計（ANALYZE）", Ty::Bool),
+        f("full", "完全重寫並歸還空間（FULL，會鎖表）", Ty::Bool),
+        f("freeze", "凍結交易編號（FREEZE）", Ty::Bool),
+    ],
+);
+const ANALYZE: Op = op("analyze", "ANALYZE 更新統計", &[]);
+const REINDEX: Op = op("reindex", "REINDEX 重建索引", &[f("concurrently", "不鎖寫入（CONCURRENTLY，較慢）", Ty::Bool)]);
+const CLUSTER: Op = op("cluster", "CLUSTER 依索引重排", &[f("index", "索引名稱（留空沿用上次的叢集索引）", Ty::Opt)]);
+const TRUNCATE: Op = Op {
+    action: "truncate",
+    label: "TRUNCATE 清空資料",
+    danger: true,
+    fields: &[
+        f("restart_identity", "序號從頭開始（RESTART IDENTITY）", Ty::Bool),
+        f("cascade", "連帶清空參照它的資料表（CASCADE）", Ty::Bool),
+    ],
+};
+const RESET_STATS: Op = op("reset_stats", "重設統計計數", &[]);
+
+/// 維護操作
+fn maintenance_for(kind: &str) -> Vec<&'static Op> {
+    match kind {
+        "table" => vec![&VACUUM, &ANALYZE, &REINDEX, &CLUSTER, &TRUNCATE, &RESET_STATS],
+        "matview" => vec![&VACUUM, &ANALYZE, &REINDEX, &CLUSTER, &RESET_STATS],
+        "index" => vec![&REINDEX, &RESET_STATS],
+        "schema" => vec![&REINDEX],
+        "database" => vec![&VACUUM, &ANALYZE, &REINDEX],
+        "foreign_table" => vec![&ANALYZE],
+        _ => vec![],
+    }
+}
+
 /// 物件種類可做的操作；第一組是建立，第二組是修改與通用操作
 fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
     let owner = matches!(
@@ -627,7 +663,7 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
 
 pub fn has_ops(kind: &str) -> bool {
     let (create, alter) = ops_for(kind);
-    !create.is_empty() || !alter.is_empty()
+    !create.is_empty() || !alter.is_empty() || !maintenance_for(kind).is_empty()
 }
 
 fn field_error(field: &str, message: &str) -> ApiError {
@@ -862,7 +898,8 @@ fn OpForm(op: &'static Op, object: ObjectRef, on_done: Callback<DdlApplied>) -> 
 #[component]
 pub fn OpsPanel(object: ObjectRef, on_done: Callback<DdlApplied>) -> impl IntoView {
     let (create, alter) = ops_for(&object.kind);
-    let all: Vec<&'static Op> = create.iter().chain(alter.iter()).copied().collect();
+    let maintain = maintenance_for(&object.kind);
+    let all: Vec<&'static Op> = create.iter().chain(alter.iter()).chain(maintain.iter()).copied().collect();
     let chosen = RwSignal::new(all.first().map(|op| op.action));
     let object = StoredValue::new(object);
 
@@ -897,6 +934,13 @@ pub fn OpsPanel(object: ObjectRef, on_done: Callback<DdlApplied>) -> impl IntoVi
                     view! {
                         <h3>"修改"</h3>
                         <div class="op-list">{buttons(alter.clone())}</div>
+                    }
+                })}
+            {(!maintain.is_empty())
+                .then(|| {
+                    view! {
+                        <h3>"維護"</h3>
+                        <div class="op-list">{buttons(maintain.clone())}</div>
                     }
                 })}
             {move || {
