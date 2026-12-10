@@ -350,7 +350,9 @@ flowchart TD
 | 權限組合 `readonly` | 資料庫 `CONNECT`、指定 schema 的 `USAGE`、現有與未來資料表的 `SELECT` |
 | 權限組合 `readwrite` | `readonly` 加上資料表的 `INSERT` `UPDATE` `DELETE`、序列的 `USAGE` `SELECT` |
 | 權限組合 `all` | 資料庫的 `ALL PRIVILEGES` 加上指定 schema 的 `ALL` |
-| 警告 `listen_local_only` | 來源網段不是本機，且伺服器的監聽位址只含本機 |
+| 警告 `listen_local_only` | 來源網段不是本機，且伺服器的監聽位址只含本機；預覽與執行結果都會檢查 |
+| 警告 `listen_pending_restart` | 監聽位址已修改但還沒重啟（P1） |
+| 同機直接套用 | 執行完成且同機時，可把規則行插進規則檔並走安全套用流程（P1） |
 | 警告 `cidr_any` | 來源網段為 `0.0.0.0/0` 或 `::/0` |
 | 警告 `weak_method` | 認證方式為 `md5` |
 | 警告 `role_exists` | 使用者已存在；語句改為只變更密碼與補授權 |
@@ -563,6 +565,7 @@ flowchart TD
 | 36 | GET | `/api/links/{lid}/hba/file` | 讀取規則檔（P1） | 13.1–13.2 |
 | 37 | POST | `/api/links/{lid}/hba/preview` | 預覽規則檔變更（P1） | 13.3 |
 | 38 | POST | `/api/links/{lid}/hba/apply` | 套用規則檔（P1） | 13.4–13.7 |
+| 39 | POST | `/api/links/{lid}/hba/insert` | 插入規則行（P1） | 13.8 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一。
 
@@ -1653,6 +1656,26 @@ POST /api/links/{lid}/hba/apply
 
 **狀態碼**：`200`／`401`／`404`／`409 hba_file_changed`／`409 hba_not_same_host`／`422`／`502 hba_apply_failed`／`500 hba_restore_failed`
 
+#### 39 插入規則行（P1）
+
+```
+POST /api/links/{lid}/hba/insert
+```
+
+**Request**：
+
+```json
+{ "line": "host  app  alice  203.0.113.0/24  scram-sha-256" }
+```
+
+**Response (200)**：新規則放在第一條會遮蔽它的規則之前，沒有就接在檔尾；確認後把 `content` 與 `base_sha256` 送到端點 38 套用。
+
+```json
+{ "content": "…", "base_sha256": "9f2c…", "line_number": 7, "preview": { "diff": [], "errors": [], "shadowed": [], "unchanged": false } }
+```
+
+**狀態碼**：`200`／`401`／`404`／`409 hba_not_same_host`／`422`
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -2048,6 +2071,8 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 13.5 | 套用會擋掉 pgMote 自己的規則 | 502 `verify_failed`、`restored` 為真；原連線仍可用 |
 | 13.6 | 讀取後有人改了檔案再套用 | 409 `hba_file_changed`，檔案不動 |
 | 13.7 | 套用伺服器會拒絕的內容 | 502 `file_rejected`；規則檔內容與套用前相同 |
+| 13.8 | 同機模式下精靈完成後直接加入規則檔，檔中已有涵蓋該網段的 reject | 新規則插在 reject 之前；套用成功 |
+| 13.9 | 監聽位址已修改但未重啟時執行精靈 | 結果含 `listen_pending_restart` 警告 |
 
 ## ⚡ 效能與風險評估
 
@@ -2101,6 +2126,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-10 · Claude（15）（1 則）
+
+- 精靈在同機模式可直接把規則行加入規則檔；執行結果檢查監聽位址，未重啟時明確提醒。
+  📍 [使用者與網段精靈](#使用者與網段精靈)
 
 ### 2026-12-10 · Claude（14）（1 則）
 
