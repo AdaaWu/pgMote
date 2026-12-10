@@ -205,7 +205,7 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
                 .collect())
         }
         NodeKind::Table { db, oid } => {
-            Ok([("index", "索引"), ("constraint", "約束"), ("rule", "規則"), ("partition", "分割區")]
+            Ok([("index", "索引"), ("constraint", "約束"), ("trigger", "觸發器"), ("policy", "原則"), ("rule", "規則"), ("partition", "分割區")]
                 .into_iter()
                 .map(|(kind, label)| group(label, NodeKind::TableGroup { db: db.clone(), table_oid: *oid, kind }))
                 .collect())
