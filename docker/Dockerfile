@@ -3,8 +3,8 @@ FROM gcr.io/distroless/cc-debian12:nonroot
 
 ARG TARGETARCH
 COPY --chmod=0755 bin/${TARGETARCH}/pgmote /usr/local/bin/pgmote
-# 設定檔不含機密，唯讀放在系統目錄
-COPY --chmod=0444 pgmote.toml /etc/pgmote/pgmote.toml
+# 設定檔不含機密，放在系統目錄；加 chmod 會連帶改到新建的上層目錄，所以不加
+COPY pgmote.toml /etc/pgmote/pgmote.toml
 
 ENV PGMOTE_CONFIG=/etc/pgmote/pgmote.toml
 ENV PGMOTE_DATA_DIR=/home/nonroot/pgmote
