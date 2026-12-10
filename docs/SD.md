@@ -457,6 +457,10 @@ flowchart TD
 | `settings.changed` | 套用伺服器參數 | 參數名稱清單 |
 | `session.cancelled` | 取消其他 session 的語句 | pid 與使用者 |
 | `session.terminated` | 終止其他 session | pid 與使用者 |
+| `ssh.host_trusted` | 確認主機金鑰 | 主機與指紋 |
+| `ssh.host_mismatch` | 主機金鑰與記住的不同 | 主機與新指紋 |
+| `ssh.file_applied` | 套用遠端設定檔 | 檔案種類與備份路徑 |
+| `ssh.file_restored` | 套用失敗後還原 | 檔案種類 |
 | `server.reloaded` | 重載設定 | 無 |
 | `server.restore_point` | 建立還原點 | 還原點名稱 |
 | `server.replay` | 暫停或恢復重播 | 動作 |
@@ -623,6 +627,14 @@ flowchart TD
 | 78 | GET | `/api/links/{lid}/db/{db}/erd?schema={oid}` | 讀取 schema 的關聯圖資料（P4） | 30.1–30.2 |
 | 79 | POST | `/api/links/{lid}/db/{db}/erd/sql` | 由設計產生建立語句（P4） | 30.3–30.5 |
 | 80 | POST | `/api/links/{lid}/db/{db}/erd/apply` | 執行設計的建立語句（P4） | 30.6 |
+| 81 | GET | `/api/connections/{id}/ssh` | 讀取連線的 SSH 設定（不含密鑰）（P3） | 31.1 |
+| 82 | PUT | `/api/connections/{id}/ssh` | 儲存 SSH 設定（P3） | 31.1、31.9 |
+| 83 | DELETE | `/api/connections/{id}/ssh` | 刪除 SSH 設定（P3） | 31.1 |
+| 84 | POST | `/api/connections/{id}/ssh/probe` | 連到主機並回報主機金鑰指紋（P3） | 31.2 |
+| 85 | POST | `/api/connections/{id}/ssh/trust` | 確認並記住主機金鑰指紋（P3） | 31.2–31.4 |
+| 86 | GET | `/api/links/{lid}/remote/{file}` | 透過 SSH 讀遠端設定檔（P3） | 31.5、31.8 |
+| 87 | POST | `/api/links/{lid}/remote/{file}/preview` | 預覽遠端設定檔的差異（P3） | 31.6 |
+| 88 | POST | `/api/links/{lid}/remote/{file}/apply` | 套用遠端設定檔（P3） | 31.6–31.7 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`。
 
@@ -2223,6 +2235,53 @@ POST /api/links/{lid}/db/{db}/ddl/job
 - Request 同端點 79；在同一條連線的交易內逐句執行，任一句失敗就整批回復並回 502（指出第幾句）。
 - **Response (200)**：`{ "statements": […] }`；稽核 `ddl.changed`，內容為新資料表名稱清單。
 
+#### 81–88 SSH 遠端設定檔管理（P3）
+
+**用途**：pgMote 與 PostgreSQL 不在同一台主機時，透過 SSH 修改遠端的存取規則檔與伺服器參數檔，流程與同機模式相同（先備份、檢查、重載、驗證，失敗還原）。
+
+**SSH 設定（每個儲存的連線一份）**
+
+| 欄位 | 說明 |
+| --- | --- |
+| host、port | SSH 主機與埠；host 空白時沿用資料庫連線的主機，port 預設 22 |
+| username | SSH 登入帳號，1 到 64 字元 |
+| auth | `key` 或 `password` |
+| private_key | OpenSSH 格式私鑰；用保管庫金鑰加密後儲存，讀取時只回報是否已設定 |
+| passphrase、password | 同樣加密儲存，讀取時不回傳 |
+| fingerprint | 已確認的主機金鑰 SHA256 指紋；只能經端點 85 寫入 |
+
+- 資料表 `ssh_profiles`（connection_id 主鍵並隨連線刪除、host、port、username、auth、secret_enc、fingerprint、updated_at）。
+- 改了 host 或 port 時清掉已確認的指紋，要重新確認。
+
+**主機金鑰驗證**
+
+- 84 只做金鑰交換、不登入，回 `{ "fingerprint": "SHA256:…", "key_type": "ssh-ed25519", "trusted": false }`。
+- 85 Request `{ "fingerprint": "SHA256:…" }`：必須等於剛才探測到的值才儲存；稽核 `ssh.host_trusted`。
+- 之後每次連線都比對指紋：沒有確認過回 409 `ssh_host_unknown`；不相同回 409 `ssh_host_changed`（附新舊指紋），不送出任何憑證，稽核 `ssh.host_mismatch`。沒有「略過檢查」的選項。
+
+**遠端檔案**
+
+- `{file}` 只能是 `hba` 或 `conf`；實際路徑由資料庫回報（`hba_file`、`config_file`），使用者不能指定路徑。
+- 只用 SFTP 讀寫，不在遠端執行任何指令。
+- 86 回 `{ "path": "…", "content": "…", "size": 4521 }`；檔案超過 1 MiB 回 422。
+- 87 Request `{ "content": "…" }`，回逐行差異與語法檢查結果（存取規則檔沿用既有的解析器；參數檔檢查每行是 `名稱 = 值`、註解或 include）。
+- 88 套用流程：
+  1. 再讀一次遠端檔，和使用者編輯時的內容雜湊不同就回 409（有人同時改過）。
+  2. 把原檔複製成同目錄的備份檔（檔名加時間）。
+  3. 直接覆寫原檔（保留擁有者與權限），再讀回確認內容一致。
+  4. 由資料庫檢查：存取規則看 `pg_hba_file_rules` 的錯誤欄，參數檔看 `pg_file_settings` 的錯誤欄。
+  5. 沒有錯誤才重載設定，再開一條新連線確認連得上。
+  6. 第 3 到 5 步任何一步失敗，就把備份寫回並重載，回 502 並說明停在哪一步。
+- **Response (200)**：`{ "backup": "/…/pg_hba.conf.pgmote-20261211-031500.bak", "reloaded": true }`
+- 稽核：`ssh.file_applied`（檔案種類與備份路徑）、`ssh.file_restored`。
+- 只有從「儲存的連線」開啟且有 SSH 設定的 link 能用；臨時連線回 409。
+- 連線逾時 10 秒；每次操作開一條 SSH 連線，做完就關。
+
+**畫面**
+
+- 連線編輯視窗多一個「SSH」區塊：填主機、帳號、私鑰或密碼 → 按「測試並確認主機」→ 顯示指紋，使用者按確認才記住。
+- 伺服器頁新增「遠端設定檔」分頁：選存取規則檔或參數檔 → 文字編輯 → 預覽差異 → 套用；指紋不符時顯示新舊指紋並停止。
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -2867,6 +2926,21 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 30.7 | 開啟 ERD 頁選 schema | 表、欄位、關聯線顯示；可拖曳；匯出 SVG 可下載 |
 | 30.8 | 表名含 `<script>` 標籤 | 圖上顯示為文字，不會執行 |
 
+### 31 SSH 遠端設定檔管理（P3）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 31.1 | 儲存、讀取、刪除 SSH 設定 | 讀取不含私鑰與密碼，只有是否已設定；資料庫檔裡找不到明文 |
+| 31.2 | 探測主機後確認指紋 | 指紋與主機上 ssh-keygen 算出的相同；確認後 trusted 為 true |
+| 31.3 | 沒確認指紋就讀遠端檔 | 409 `ssh_host_unknown` |
+| 31.4 | 主機金鑰換掉後讀遠端檔 | 409 `ssh_host_changed`，附新舊指紋；沒有送出憑證；稽核有紀錄 |
+| 31.5 | 讀存取規則檔與參數檔 | 內容與主機上的檔案相同 |
+| 31.6 | 加一條合法規則後套用 | 遠端檔已更新、有備份檔、資料庫已重載並看得到新規則 |
+| 31.7 | 套用語法錯的內容；套用會把自己擋在外面的規則 | 前者不寫入；後者自動還原，遠端檔與原本相同 |
+| 31.8 | `{file}` 給其他值或路徑片段 | 404 或 422，不讀任何檔案 |
+| 31.9 | 私鑰錯誤、密碼錯誤 | 502 說明驗證失敗；日誌沒有憑證 |
+| 31.10 | 兩邊同時改同一個檔 | 後套用的回 409 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -2919,6 +2993,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-11 · Claude（33）（1 則）
+
+- P3 SSH 遠端設定檔管理：SSH 設定與加密儲存、主機金鑰確認、只用 SFTP 讀寫存取規則檔與參數檔、套用失敗自動還原；新增端點 81 到 88 與驗收條件 31。
+  📍 [SSH 遠端設定檔管理](#8188-ssh-遠端設定檔管理p3)
 
 ### 2026-12-11 · Claude（32）（1 則）
 
