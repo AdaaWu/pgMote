@@ -22,6 +22,20 @@ pub enum ListKind {
     AvailableExtension,
     Cast,
     Tablespace,
+    /// schema 層的函式，依種類分組
+    Function(FunctionGroup),
+    /// 資料表層
+    Trigger,
+    /// 資料庫層
+    EventTrigger,
+    Language,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FunctionGroup {
+    Plain,
+    Procedure,
+    Trigger,
 }
 
 impl ListKind {
@@ -40,12 +54,21 @@ impl ListKind {
             "available_extension" => Self::AvailableExtension,
             "cast" => Self::Cast,
             "tablespace" => Self::Tablespace,
+            "function" => Self::Function(FunctionGroup::Plain),
+            "procedure" => Self::Function(FunctionGroup::Procedure),
+            "trigger_function" => Self::Function(FunctionGroup::Trigger),
+            "trigger" => Self::Trigger,
+            "event_trigger" => Self::EventTrigger,
+            "language" => Self::Language,
             _ => return None,
         })
     }
 
     pub fn needs_parent(self) -> bool {
-        matches!(self, Self::InSchema(_) | Self::Constraint | Self::Rule | Self::Partition)
+        matches!(
+            self,
+            Self::InSchema(_) | Self::Constraint | Self::Rule | Self::Partition | Self::Function(_) | Self::Trigger
+        )
     }
 }
 
@@ -188,6 +211,61 @@ pub async fn list(client: &Client, kind: ListKind, parent: u32) -> Result<Vec<Ob
              WHERE $1::oid IS NOT NULL
              ORDER BY 2",
             "tablespace",
+        ),
+        ListKind::Function(group) => (
+            match group {
+                FunctionGroup::Plain => {
+                    "SELECT p.oid, p.proname::text, pg_catalog.pg_get_userbyid(p.proowner)::text,
+                            '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')'
+                     FROM pg_catalog.pg_proc p
+                     WHERE p.pronamespace = $1 AND p.prokind IN ('f', 'w')
+                       AND p.prorettype NOT IN ('pg_catalog.trigger'::regtype, 'pg_catalog.event_trigger'::regtype)
+                     ORDER BY 2, 4"
+                }
+                FunctionGroup::Procedure => {
+                    "SELECT p.oid, p.proname::text, pg_catalog.pg_get_userbyid(p.proowner)::text,
+                            '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')'
+                     FROM pg_catalog.pg_proc p
+                     WHERE p.pronamespace = $1 AND p.prokind = 'p'
+                     ORDER BY 2, 4"
+                }
+                FunctionGroup::Trigger => {
+                    "SELECT p.oid, p.proname::text, pg_catalog.pg_get_userbyid(p.proowner)::text,
+                            CASE WHEN p.prorettype = 'pg_catalog.event_trigger'::regtype THEN '事件觸發用' ELSE '資料表觸發用' END
+                     FROM pg_catalog.pg_proc p
+                     WHERE p.pronamespace = $1 AND p.prokind = 'f'
+                       AND p.prorettype IN ('pg_catalog.trigger'::regtype, 'pg_catalog.event_trigger'::regtype)
+                     ORDER BY 2"
+                }
+            },
+            "function",
+        ),
+        ListKind::Trigger => (
+            "SELECT t.oid, t.tgname::text, pg_catalog.pg_get_userbyid(c.relowner)::text,
+                    CASE WHEN t.tgtype & 2 = 2 THEN 'BEFORE' WHEN t.tgtype & 64 = 64 THEN 'INSTEAD OF' ELSE 'AFTER' END
+                    || CASE WHEN t.tgtype & 1 = 1 THEN ' · 每列' ELSE ' · 每語句' END
+                    || CASE t.tgenabled WHEN 'D' THEN ' · 已停用' ELSE '' END
+             FROM pg_catalog.pg_trigger t
+             JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+             WHERE t.tgrelid = $1 AND NOT t.tgisinternal
+             ORDER BY 2",
+            "trigger",
+        ),
+        ListKind::EventTrigger => (
+            "SELECT e.oid, e.evtname::text, pg_catalog.pg_get_userbyid(e.evtowner)::text,
+                    e.evtevent || CASE e.evtenabled WHEN 'D' THEN ' · 已停用' ELSE '' END
+             FROM pg_catalog.pg_event_trigger e
+             WHERE $1::oid IS NOT NULL
+             ORDER BY 2",
+            "event_trigger",
+        ),
+        ListKind::Language => (
+            "SELECT l.oid, l.lanname::text, pg_catalog.pg_get_userbyid(l.lanowner)::text,
+                    CASE WHEN NOT l.lanispl THEN '內建' WHEN l.lanpltrusted THEN '可信任' ELSE '不可信任' END
+             FROM pg_catalog.pg_language l
+             WHERE $1::oid IS NOT NULL
+             ORDER BY 2",
+            "language",
         ),
     };
     let rows = client.query(sql, &[&parent]).await?;
@@ -559,6 +637,104 @@ async fn cast(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
     Ok(Some(definition(Kind::Cast, oid, name, sql)))
 }
 
+async fn trigger(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(t.tgname),
+                    pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname),
+                    pg_catalog.pg_get_triggerdef(t.oid, true), t.tgenabled = 'D',
+                    pg_catalog.obj_description(t.oid, 'pg_trigger')
+             FROM pg_catalog.pg_trigger t
+             JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE t.oid = $1 AND NOT t.tgisinternal",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let (name, table, body, disabled): (String, String, String, bool) =
+        (row.get(0), row.get(1), row.get(2), row.get(3));
+    let mut sql = format!("{body};\n");
+    if disabled {
+        sql.push_str(&format!("\nALTER TABLE {table} DISABLE TRIGGER {name};\n"));
+    }
+    if let Some(text) = row.get::<_, Option<String>>(4) {
+        sql.push_str(&format!("\nCOMMENT ON TRIGGER {name} ON {table} IS {};\n", literal(&text)));
+    }
+    Ok(Some(definition(Kind::Trigger, oid, format!("{name} ON {table}"), sql)))
+}
+
+async fn event_trigger(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(e.evtname), e.evtevent::text,
+                    pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(p.proname),
+                    COALESCE(e.evttags, '{}')::text[], e.evtenabled::text,
+                    pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(e.evtowner)),
+                    pg_catalog.obj_description(e.oid, 'pg_event_trigger')
+             FROM pg_catalog.pg_event_trigger e
+             JOIN pg_catalog.pg_proc p ON p.oid = e.evtfoid
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+             WHERE e.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    let tags: Vec<String> = row.get(3);
+    let mut sql = format!("CREATE EVENT TRIGGER {name} ON {}", row.get::<_, String>(1));
+    if !tags.is_empty() {
+        let list = tags.iter().map(|t| literal(t)).collect::<Vec<_>>().join(", ");
+        sql.push_str(&format!("\n    WHEN TAG IN ({list})"));
+    }
+    sql.push_str(&format!("\n    EXECUTE FUNCTION {}();\n", row.get::<_, String>(2)));
+    if row.get::<_, &str>(4) == "D" {
+        sql.push_str(&format!("\nALTER EVENT TRIGGER {name} DISABLE;\n"));
+    }
+    sql.push_str(&tail("EVENT TRIGGER", &name, row.get(5), row.get(6)));
+    Ok(Some(definition(Kind::EventTrigger, oid, name, sql)))
+}
+
+async fn language(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(l.lanname), l.lanispl, l.lanpltrusted,
+                    NULLIF(l.lanplcallfoid, 0)::pg_catalog.regproc::text,
+                    NULLIF(l.laninline, 0)::pg_catalog.regproc::text,
+                    NULLIF(l.lanvalidator, 0)::pg_catalog.regproc::text,
+                    pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(l.lanowner)),
+                    pg_catalog.obj_description(l.oid, 'pg_language'),
+                    (SELECT pg_catalog.quote_ident(x.extname) FROM pg_catalog.pg_depend d
+                     JOIN pg_catalog.pg_extension x ON x.oid = d.refobjid
+                     WHERE d.classid = 'pg_catalog.pg_language'::regclass AND d.objid = l.oid
+                       AND d.refclassid = 'pg_catalog.pg_extension'::regclass AND d.deptype = 'e')
+             FROM pg_catalog.pg_language l
+             WHERE l.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    if !row.get::<_, bool>(1) {
+        let sql = format!("-- {name} 是內建語言，不需要建立\n");
+        return Ok(Some(definition(Kind::Language, oid, name, sql)));
+    }
+    if let Some(extension) = row.get::<_, Option<String>>(8) {
+        let sql = format!("-- {name} 由擴充套件 {extension} 提供\nCREATE EXTENSION IF NOT EXISTS {extension};\n");
+        return Ok(Some(definition(Kind::Language, oid, name, sql)));
+    }
+    let trusted = if row.get::<_, bool>(2) { "TRUSTED " } else { "" };
+    let mut sql = format!("CREATE OR REPLACE {trusted}LANGUAGE {name}");
+    for (index, word) in [(3, "HANDLER"), (4, "INLINE"), (5, "VALIDATOR")] {
+        if let Some(function) = row.get::<_, Option<String>>(index) {
+            sql.push_str(&format!("\n    {word} {function}"));
+        }
+    }
+    sql.push_str(";\n");
+    sql.push_str(&tail("LANGUAGE", &name, row.get(6), row.get(7)));
+    Ok(Some(definition(Kind::Language, oid, name, sql)))
+}
+
 async fn statistics(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
     let row = client
         .query_opt(
@@ -591,6 +767,9 @@ pub async fn definition_of(client: &Client, kind: Kind, oid: u32) -> Result<Opti
         Kind::Collation => collation(client, oid).await,
         Kind::Cast => cast(client, oid).await,
         Kind::Statistics => statistics(client, oid).await,
+        Kind::Trigger => trigger(client, oid).await,
+        Kind::EventTrigger => event_trigger(client, oid).await,
+        Kind::Language => language(client, oid).await,
         _ => Ok(None),
     }
 }

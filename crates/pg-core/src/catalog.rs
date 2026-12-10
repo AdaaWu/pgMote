@@ -26,10 +26,13 @@ pub enum Kind {
     Collation,
     Cast,
     Statistics,
+    Trigger,
+    EventTrigger,
+    Language,
 }
 
 /// 全部種類
-pub const KINDS: [Kind; 18] = [
+pub const KINDS: [Kind; 21] = [
     Kind::Database,
     Kind::Schema,
     Kind::Table,
@@ -48,6 +51,9 @@ pub const KINDS: [Kind; 18] = [
     Kind::Collation,
     Kind::Cast,
     Kind::Statistics,
+    Kind::Trigger,
+    Kind::EventTrigger,
+    Kind::Language,
 ];
 
 impl Kind {
@@ -75,6 +81,9 @@ impl Kind {
             Self::Collation => "collation",
             Self::Cast => "cast",
             Self::Statistics => "statistics",
+            Self::Trigger => "trigger",
+            Self::EventTrigger => "event_trigger",
+            Self::Language => "language",
         }
     }
 
@@ -94,6 +103,9 @@ impl Kind {
             Self::Collation => "pg_collation",
             Self::Cast => "pg_cast",
             Self::Statistics => "pg_statistic_ext",
+            Self::Trigger => "pg_trigger",
+            Self::EventTrigger => "pg_event_trigger",
+            Self::Language => "pg_language",
         }
     }
 }
@@ -300,6 +312,20 @@ named AS (
     FROM resolved x
     JOIN pg_catalog.pg_proc p ON x.classid = 'pg_catalog.pg_proc'::regclass AND p.oid = x.objid
     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    UNION ALL
+    SELECT 'trigger', g.oid,
+           pg_catalog.quote_ident(g.tgname) || ' ON ' || g.tgrelid::pg_catalog.regclass::text, x.deptype
+    FROM resolved x
+    JOIN pg_catalog.pg_trigger g ON x.classid = 'pg_catalog.pg_trigger'::regclass AND g.oid = x.objid
+    WHERE NOT g.tgisinternal
+    UNION ALL
+    SELECT 'event_trigger', v.oid, pg_catalog.quote_ident(v.evtname), x.deptype
+    FROM resolved x
+    JOIN pg_catalog.pg_event_trigger v ON x.classid = 'pg_catalog.pg_event_trigger'::regclass AND v.oid = x.objid
+    UNION ALL
+    SELECT 'language', g.oid, pg_catalog.quote_ident(g.lanname), x.deptype
+    FROM resolved x
+    JOIN pg_catalog.pg_language g ON x.classid = 'pg_catalog.pg_language'::regclass AND g.oid = x.objid
     UNION ALL
     SELECT 'schema', n.oid, pg_catalog.quote_ident(n.nspname), x.deptype
     FROM resolved x

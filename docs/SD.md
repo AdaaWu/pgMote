@@ -582,7 +582,7 @@ flowchart TD
 | 50 | POST | `/api/links/{lid}/db/{db}/ddl/preview` | 預覽物件操作語句（P2） | 17.4–17.9 |
 | 51 | POST | `/api/links/{lid}/db/{db}/ddl/apply` | 執行物件操作語句（P2） | 17.10–17.12 |
 
-路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`。
+路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`。
 
 ### 詳細設計
 
@@ -1901,7 +1901,8 @@ GET /api/links/{lid}/db/{db}/list?kind=sequence&parent=2200
 
 - schema 層：`sequence`、`type`、`domain`、`matview`、`collation`、`statistics`，`parent` 是 schema 的 oid。
 - 資料表層：`constraint`、`rule`、`partition`，`parent` 是資料表的 oid。
-- 資料庫層：`extension`、`cast`、`available_extension`，不帶 `parent`；`cast` 只列使用者建立的轉型。
+- 資料庫層：`extension`、`cast`、`available_extension`、`event_trigger`、`language`，不帶 `parent`；`cast` 只列使用者建立的轉型。
+- 程式類（P2）：schema 層另有 `function`、`procedure`、`trigger_function`，回傳的物件種類都是 `function`，`note` 是參數；資料表層另有 `trigger`。
 - 叢集層：`tablespace`，不帶 `parent`。
 
 **Response (200)**：與端點 18 相同的物件清單；`note` 是補充說明，例如型別種類、擴充套件版本、分割範圍。
@@ -1932,6 +1933,7 @@ POST /api/links/{lid}/db/{db}/ddl/preview
 - 通用：`drop`（可選 `cascade`）、`rename`、`owner`、`set_schema`、`comment`。
 - 建立：`create_sequence`、`create_enum`、`create_composite`、`create_range`、`create_domain`、`create_extension`、`create_matview`、`create_partition`、`add_constraint`、`create_rule`、`create_tablespace`、`create_collation`、`create_cast`、`create_statistics`。
 - 修改：`alter_sequence`、`add_enum_value`、`rename_enum_value`、`add_attribute`、`drop_attribute`、`domain_default`、`domain_not_null`、`add_domain_check`、`drop_constraint`、`validate_constraint`、`update_extension`、`refresh`、`attach_partition`、`detach_partition`。
+- 程式類（P2）：`create_function`、`create_procedure`、`create_trigger_function`（對象 schema）、`create_trigger`（對象資料表或檢視）、`enable_trigger`、`create_event_trigger`、`enable_event_trigger`、`create_language`（對象 `null`）。函式本體用不與內容衝突的錢號引號包住。
 
 **Response (200)**：
 
@@ -2004,6 +2006,9 @@ POST /api/links/{lid}/db/{db}/ddl/apply
 | 分割範圍 | `FOR VALUES` 開頭或等於 `DEFAULT` | 17.6 |
 | 列舉值、擴充套件版本 | 1 到 63 位元組 | 17.4 |
 | 序列數值 | 64 位元整數；遞增量不可為 0 | 17.4 |
+| 函式參數 | 0 到 10000 位元組；括號成對、不可含分號 | 18.1 |
+| 函式回傳型別 | 資料庫認得的型別，或 `SETOF 型別`、`TABLE(…)` | 18.1 |
+| 觸發器函式 | 必須存在且回傳 `trigger`（事件觸發器為 `event_trigger`） | 18.3 |
 
 ## 🎨 前端設計
 
@@ -2425,6 +2430,19 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 17.11 | 改名、改擁有者、搬 schema、加註解 | 定義隨之更新 |
 | 17.12 | 執行任一操作 | 稽核有 `ddl.changed`，含操作名稱與物件名稱 |
 
+### 18 程式類物件（P2）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 18.1 | 在 schema 建立函式、程序、觸發函式 | 樹中的函式、程序、觸發函式三組各多一個；定義可重放 |
+| 18.2 | 函式本體含 `$$` | 預覽改用其他錢號標籤，執行成功 |
+| 18.3 | 對資料表建立觸發器，函式填一般函式 | 422，提示必須回傳 trigger |
+| 18.4 | 停用再啟用觸發器 | 觸發器清單標示已停用，再啟用後標示消失 |
+| 18.5 | 建立、停用、刪除事件觸發器 | 資料庫下事件觸發器清單隨之變動 |
+| 18.6 | 展開資料庫的程序語言 | 列出 plpgsql 等語言與是否可信任 |
+| 18.7 | 觸發器、事件觸發器、語言看 SQL 定義 | 定義可直接在空資料庫重放 |
+| 18.8 | 參數填 `int); DROP TABLE x; --` | 422，資料表 x 仍存在 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -2477,6 +2495,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-10 · Claude（20）（1 則）
+
+- P2 程式類物件：程序、觸發函式、觸發器、事件觸發器、程序語言的檢視與操作；沿用端點 49 到 51，新增驗收條件 18。
+  📍 [列出結構類物件](#49-列出結構類物件p2)
 
 ### 2026-12-10 · Claude（19）（1 則）
 

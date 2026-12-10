@@ -70,6 +70,9 @@ pub fn kind_label(kind: Kind) -> &'static str {
         Kind::Collation => "定序",
         Kind::Cast => "轉型",
         Kind::Statistics => "擴充統計",
+        Kind::Trigger => "觸發器",
+        Kind::EventTrigger => "事件觸發器",
+        Kind::Language => "程序語言",
     }
 }
 
@@ -155,6 +158,23 @@ pub async fn resolve(client: &Client, kind: Kind, oid: u32) -> Result<Option<Tar
                     NULL::text, NULL::text, c.castmethod::text,
                     pg_catalog.format_type(c.castsource, NULL) || ' → ' || pg_catalog.format_type(c.casttarget, NULL)
              FROM pg_catalog.pg_cast c WHERE c.oid = $1"
+        }
+        Kind::Trigger => {
+            "SELECT pg_catalog.quote_ident(t.tgname), pg_catalog.quote_ident(n.nspname),
+                    pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname),
+                    t.tgenabled::text, n.nspname || '.' || c.relname || '.' || t.tgname
+             FROM pg_catalog.pg_trigger t
+             JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE t.oid = $1 AND NOT t.tgisinternal"
+        }
+        Kind::EventTrigger => {
+            "SELECT pg_catalog.quote_ident(e.evtname), NULL::text, NULL::text, e.evtenabled::text, e.evtname::text
+             FROM pg_catalog.pg_event_trigger e WHERE e.oid = $1"
+        }
+        Kind::Language => {
+            "SELECT pg_catalog.quote_ident(l.lanname), NULL::text, NULL::text, ''::text, l.lanname::text
+             FROM pg_catalog.pg_language l WHERE l.oid = $1"
         }
         Kind::Database | Kind::Role => return Ok(None),
     };
@@ -263,6 +283,102 @@ fn bound_ok(text: &str) -> OpResult<&str> {
     Ok(text)
 }
 
+/// 函式參數：括號成對且不含分號
+fn arguments_ok(text: &str) -> OpResult<&str> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(text);
+    }
+    if text.len() > 10_000 || text.contains('\0') {
+        return invalid("arguments", "參數最多 10000 位元組");
+    }
+    let mut depth = 0_i32;
+    for c in text.chars() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return invalid("arguments", "括號沒有成對");
+        }
+    }
+    if depth != 0 {
+        return invalid("arguments", "括號沒有成對");
+    }
+    expr_ok("arguments", text)
+}
+
+/// 回傳型別：已知型別，或 SETOF 型別、TABLE(…)
+async fn returns_ok(client: &Client, text: &str) -> OpResult<String> {
+    let text = text.trim();
+    let upper = text.to_ascii_uppercase();
+    if let Some(rest) = upper.strip_prefix("SETOF ") {
+        let inner = &text[text.len() - rest.len()..];
+        return Ok(format!("SETOF {}", type_ok(client, "returns", inner).await?));
+    }
+    if upper.starts_with("TABLE") && text.ends_with(')') {
+        let inner = text[5..].trim_start();
+        let Some(inner) = inner.strip_prefix('(').and_then(|i| i.strip_suffix(')')) else {
+            return invalid("returns", "寫成 TABLE(欄位 型別, …)");
+        };
+        let columns = arguments_ok(inner).map_err(|_| OpError::Field("returns", "TABLE 內的欄位寫法不正確".into()))?;
+        return Ok(format!("TABLE({columns})"));
+    }
+    type_ok(client, "returns", text).await
+}
+
+async fn language_ok(client: &Client, text: &str) -> OpResult<String> {
+    let text = text.trim();
+    let found: Option<String> = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(l.lanname) FROM pg_catalog.pg_language l WHERE l.lanname = $1",
+            &[&text],
+        )
+        .await?
+        .map(|row| row.get(0));
+    match found {
+        Some(name) => Ok(name),
+        None => invalid("language", format!("資料庫沒有程序語言「{text}」")),
+    }
+}
+
+/// 函式本體用不與內容衝突的錢號引號包住
+fn dollar_quote(body: &str) -> OpResult<String> {
+    if body.trim().is_empty() || body.len() > 1_000_000 || body.contains('\0') {
+        return invalid("body", "本體必須是 1 到 1000000 位元組");
+    }
+    let mut tag = String::new();
+    let mut n = 0;
+    while body.contains(&format!("${tag}$")) {
+        n += 1;
+        tag = format!("pgmote{n}");
+    }
+    Ok(format!("${tag}$\n{}\n${tag}$", body.trim_matches('\n')))
+}
+
+/// 觸發器要呼叫的函式，必須存在、沒有參數且回傳指定型別
+async fn trigger_function_ok(client: &Client, text: &str, returns: &str) -> OpResult<String> {
+    let text = text.trim().trim_end_matches("()");
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(p.proname),
+                    p.prorettype::pg_catalog.regtype::text
+             FROM pg_catalog.pg_proc p
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+             WHERE p.oid = pg_catalog.to_regprocedure($1 || '()')",
+            &[&text],
+        )
+        .await
+        .ok()
+        .flatten();
+    match row {
+        Some(row) if row.get::<_, String>(1) == returns => Ok(row.get(0)),
+        Some(_) => invalid("function", format!("函式必須回傳 {returns}")),
+        None => invalid("function", "找不到沒有參數的這個函式，請寫成 schema.函式名稱"),
+    }
+}
+
 /// ALTER、DROP、COMMENT 用的物件關鍵字；約束、規則、轉型另外處理
 fn word(target: &Target) -> Option<&'static str> {
     Some(match target.kind {
@@ -280,6 +396,8 @@ fn word(target: &Target) -> Option<&'static str> {
         Kind::Collation => "COLLATION",
         Kind::Statistics => "STATISTICS",
         Kind::Tablespace => "TABLESPACE",
+        Kind::EventTrigger => "EVENT TRIGGER",
+        Kind::Language => "LANGUAGE",
         _ => return None,
     })
 }
@@ -339,6 +457,9 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 (Kind::Rule, _) => {
                     format!("ALTER RULE {} ON {} RENAME TO {new};", t.name, t.table.as_deref().unwrap_or_default())
                 }
+                (Kind::Trigger, _) => {
+                    format!("ALTER TRIGGER {} ON {} RENAME TO {new};", t.name, t.table.as_deref().unwrap_or_default())
+                }
                 (Kind::Extension | Kind::Cast, _) => return invalid("action", "這種物件不支援改名"),
                 (_, Some(word)) => format!("ALTER {word} {} RENAME TO {new};", t.name),
                 _ => return invalid("action", "這種物件不支援這個操作"),
@@ -360,6 +481,8 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                     Kind::Collation,
                     Kind::Statistics,
                     Kind::Tablespace,
+                    Kind::EventTrigger,
+                    Kind::Language,
                 ],
             )?;
             let role = name_ok("role", role)?;
@@ -402,6 +525,7 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             let what = match (t.kind, word(t)) {
                 (Kind::Constraint, _) => format!("CONSTRAINT {} ON {}", t.name, t.table.as_deref().unwrap_or_default()),
                 (Kind::Rule, _) => format!("RULE {} ON {}", t.name, t.table.as_deref().unwrap_or_default()),
+                (Kind::Trigger, _) => format!("TRIGGER {} ON {}", t.name, t.table.as_deref().unwrap_or_default()),
                 (Kind::Cast, _) => format!("CAST {}", t.name),
                 (_, Some(word)) => format!("{word} {}", t.name),
                 _ => return invalid("action", "這種物件不支援這個操作"),
@@ -588,6 +712,147 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 format!("ALTER TABLE {} ATTACH PARTITION {child} {bound};", t.name),
                 format!("掛上分割區{}", label(t)),
             )
+        }
+        DdlAction::CreateFunction { name, arguments, returns, language, body, volatility, security_definer } => {
+            let t = need(target, &[Kind::Schema])?;
+            let quoted = name_ok("name", name)?;
+            let arguments = arguments_ok(arguments)?;
+            let returns = returns_ok(client, returns).await?;
+            let language = language_ok(client, language).await?;
+            let body = dollar_quote(body)?;
+            let mut sql =
+                format!("CREATE FUNCTION {}.{quoted}({arguments})\nRETURNS {returns}\nLANGUAGE {language}", t.name);
+            match volatility.as_deref().unwrap_or("") {
+                "" | "volatile" => {}
+                "stable" => sql.push_str("\nSTABLE"),
+                "immutable" => sql.push_str("\nIMMUTABLE"),
+                _ => return invalid("volatility", "必須是 volatile、stable、immutable 之一"),
+            }
+            if *security_definer {
+                sql.push_str("\nSECURITY DEFINER");
+            }
+            sql.push_str(&format!("\nAS {body};"));
+            built(sql, format!("建立函式 {}.{name}", t.display))
+        }
+        DdlAction::CreateProcedure { name, arguments, language, body } => {
+            let t = need(target, &[Kind::Schema])?;
+            let quoted = name_ok("name", name)?;
+            let arguments = arguments_ok(arguments)?;
+            let language = language_ok(client, language).await?;
+            let body = dollar_quote(body)?;
+            built(
+                format!("CREATE PROCEDURE {}.{quoted}({arguments})\nLANGUAGE {language}\nAS {body};", t.name),
+                format!("建立程序 {}.{name}", t.display),
+            )
+        }
+        DdlAction::CreateTriggerFunction { name, body, for_event } => {
+            let t = need(target, &[Kind::Schema])?;
+            let quoted = name_ok("name", name)?;
+            let body = dollar_quote(body)?;
+            let returns = if *for_event { "event_trigger" } else { "trigger" };
+            built(
+                format!("CREATE FUNCTION {}.{quoted}()\nRETURNS {returns}\nLANGUAGE plpgsql\nAS {body};", t.name),
+                format!("建立觸發函式 {}.{name}", t.display),
+            )
+        }
+        DdlAction::CreateTrigger { name, timing, events, for_each_row, condition, function } => {
+            let t = need(target, &[Kind::Table, Kind::View])?;
+            let quoted = name_ok("name", name)?;
+            let timing = match timing.as_str() {
+                "before" => "BEFORE",
+                "after" => "AFTER",
+                "instead_of" => "INSTEAD OF",
+                _ => return invalid("timing", "時機必須是 before、after、instead_of 之一"),
+            };
+            if events.is_empty() {
+                return invalid("events", "至少選一個事件");
+            }
+            let mut words = Vec::new();
+            for event in events {
+                let word = match event.as_str() {
+                    "insert" => "INSERT",
+                    "update" => "UPDATE",
+                    "delete" => "DELETE",
+                    "truncate" => "TRUNCATE",
+                    _ => return invalid("events", "事件必須是 insert、update、delete、truncate"),
+                };
+                if !words.contains(&word) {
+                    words.push(word);
+                }
+            }
+            let function = trigger_function_ok(client, function, "trigger").await?;
+            let level = if *for_each_row { "ROW" } else { "STATEMENT" };
+            let mut sql =
+                format!("CREATE TRIGGER {quoted}\n{timing} {} ON {}\nFOR EACH {level}", words.join(" OR "), t.name);
+            if let Some(condition) = optional_expr("condition", condition.as_deref())? {
+                sql.push_str(&format!("\nWHEN ({condition})"));
+            }
+            sql.push_str(&format!("\nEXECUTE FUNCTION {function}();"));
+            built(sql, format!("建立觸發器{}", label(t)))
+        }
+        DdlAction::EnableTrigger { enabled } => {
+            let t = need(target, &[Kind::Trigger])?;
+            let word = if *enabled { "ENABLE" } else { "DISABLE" };
+            built(
+                format!("ALTER TABLE {} {word} TRIGGER {};", t.table.as_deref().unwrap_or_default(), t.name),
+                format!("{}{}", if *enabled { "啟用" } else { "停用" }, label(t)),
+            )
+        }
+        DdlAction::CreateEventTrigger { name, event, tags, function } => {
+            if target.is_some() {
+                return invalid("action", "這種物件不支援這個操作");
+            }
+            let quoted = name_ok("name", name)?;
+            if !["ddl_command_start", "ddl_command_end", "sql_drop", "table_rewrite"].contains(&event.as_str()) {
+                return invalid("event", "事件必須是 ddl_command_start、ddl_command_end、sql_drop、table_rewrite 之一");
+            }
+            let function = trigger_function_ok(client, function, "event_trigger").await?;
+            let mut sql = format!("CREATE EVENT TRIGGER {quoted} ON {event}");
+            let tags: Vec<&str> = tags.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).collect();
+            if !tags.is_empty() {
+                if tags.iter().any(|t| t.len() > 63 || !t.chars().all(|c| c.is_ascii_alphabetic() || c == ' ')) {
+                    return invalid("tags", "指令標籤只能是英文字母與空白，例如 CREATE TABLE");
+                }
+                let list = tags.iter().map(|t| literal(&t.to_ascii_uppercase())).collect::<Vec<_>>().join(", ");
+                sql.push_str(&format!("\nWHEN TAG IN ({list})"));
+            }
+            sql.push_str(&format!("\nEXECUTE FUNCTION {function}();"));
+            built(sql, format!("建立事件觸發器 {name}"))
+        }
+        DdlAction::EnableEventTrigger { enabled } => {
+            let t = need(target, &[Kind::EventTrigger])?;
+            let word = if *enabled { "ENABLE" } else { "DISABLE" };
+            built(
+                format!("ALTER EVENT TRIGGER {} {word};", t.name),
+                format!("{}{}", if *enabled { "啟用" } else { "停用" }, label(t)),
+            )
+        }
+        DdlAction::CreateLanguage { name, trusted, handler, inline, validator } => {
+            if target.is_some() {
+                return invalid("action", "這種物件不支援這個操作");
+            }
+            let quoted = name_ok("name", name)?;
+            let function = async |field: &'static str, text: &str, args: &str| -> OpResult<String> {
+                let found: Option<String> = client
+                    .query_one("SELECT pg_catalog.to_regprocedure($1 || $2)::text", &[&text.trim(), &args])
+                    .await?
+                    .get(0);
+                match found {
+                    Some(found) => Ok(found.split('(').next().unwrap_or_default().to_owned()),
+                    None => invalid(field, format!("找不到函式「{}」", text.trim())),
+                }
+            };
+            let trusted = if *trusted { "TRUSTED " } else { "" };
+            let mut sql =
+                format!("CREATE {trusted}LANGUAGE {quoted}\nHANDLER {}", function("handler", handler, "()").await?);
+            if let Some(text) = inline.as_deref().filter(|t| !t.trim().is_empty()) {
+                sql.push_str(&format!("\nINLINE {}", function("inline", text, "(internal)").await?));
+            }
+            if let Some(text) = validator.as_deref().filter(|t| !t.trim().is_empty()) {
+                sql.push_str(&format!("\nVALIDATOR {}", function("validator", text, "(oid)").await?));
+            }
+            sql.push(';');
+            built(sql, format!("建立程序語言 {name}"))
         }
         DdlAction::DetachPartition => {
             let t = need(target, &[Kind::Table])?;

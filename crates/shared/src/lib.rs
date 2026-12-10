@@ -879,6 +879,68 @@ pub enum DdlAction {
         bound: String,
     },
     DetachPartition,
+    CreateFunction {
+        name: String,
+        /// 參數清單，例如 a integer, b text
+        #[serde(default)]
+        arguments: String,
+        returns: String,
+        language: String,
+        body: String,
+        /// volatile、stable、immutable
+        volatility: Option<String>,
+        #[serde(default)]
+        security_definer: bool,
+    },
+    CreateProcedure {
+        name: String,
+        #[serde(default)]
+        arguments: String,
+        language: String,
+        body: String,
+    },
+    /// 以 plpgsql 撰寫、回傳 trigger 或 event_trigger 的函式
+    CreateTriggerFunction {
+        name: String,
+        body: String,
+        #[serde(default)]
+        for_event: bool,
+    },
+    CreateTrigger {
+        name: String,
+        /// before、after、instead_of
+        timing: String,
+        /// insert、update、delete、truncate
+        events: Vec<String>,
+        #[serde(default)]
+        for_each_row: bool,
+        condition: Option<String>,
+        /// 觸發函式，例如 public.audit
+        function: String,
+    },
+    EnableTrigger {
+        enabled: bool,
+    },
+    CreateEventTrigger {
+        name: String,
+        /// ddl_command_start、ddl_command_end、sql_drop、table_rewrite
+        event: String,
+        #[serde(default)]
+        tags: Vec<String>,
+        function: String,
+    },
+    EnableEventTrigger {
+        enabled: bool,
+    },
+    CreateLanguage {
+        name: String,
+        #[serde(default)]
+        trusted: bool,
+        /// 處理函式，例如 plpgsql_call_handler
+        handler: String,
+        inline: Option<String>,
+        validator: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
