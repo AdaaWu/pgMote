@@ -331,6 +331,10 @@ pub enum ExecEvent {
         hint: Option<String>,
         position: Option<u32>,
     },
+    Notice {
+        severity: String,
+        message: String,
+    },
     End {
         elapsed_ms: u64,
         tx: String,

@@ -2,8 +2,15 @@
 
 use std::{net::SocketAddr, time::Duration};
 
-use tokio::net::TcpStream;
-use tokio_postgres::{CancelToken, Client, NoTls, config::SslMode as PgSslMode, tls::MakeTlsConnect};
+use futures_util::StreamExt;
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::TcpStream,
+    sync::mpsc,
+};
+use tokio_postgres::{
+    AsyncMessage, CancelToken, Client, Connection, NoTls, config::SslMode as PgSslMode, tls::MakeTlsConnect,
+};
 use tokio_postgres_rustls::MakeRustlsConnect;
 use zeroize::Zeroizing;
 
@@ -119,6 +126,43 @@ pub struct Connected {
     pub server_version_num: i32,
     pub tls: bool,
     canceller: Canceller,
+    /// 伺服器送來的通知，例如 RAISE NOTICE
+    pub notices: mpsc::Receiver<Notice>,
+}
+
+/// 伺服器送來的一則通知
+#[derive(Debug, Clone)]
+pub struct Notice {
+    pub severity: String,
+    pub message: String,
+}
+
+/// 通知暫存上限，沒人讀時多出來的直接丟棄
+const NOTICE_BUFFER: usize = 1000;
+
+/// 在背景驅動連線，並把通知轉進通道
+fn drive<S, T>(mut connection: Connection<S, T>) -> mpsc::Receiver<Notice>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (sender, receiver) = mpsc::channel(NOTICE_BUFFER);
+    tokio::spawn(async move {
+        let mut messages = futures_util::stream::poll_fn(move |cx| connection.poll_message(cx));
+        while let Some(message) = messages.next().await {
+            match message {
+                Ok(AsyncMessage::Notice(notice)) => {
+                    let _ = sender.try_send(Notice {
+                        severity: notice.severity().to_owned(),
+                        message: notice.message().to_owned(),
+                    });
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+    });
+    receiver
 }
 
 /// 對某條連線送出取消要求
@@ -245,18 +289,16 @@ async fn connect_tcp(params: &ConnParams) -> Result<Connected, ConnectFailure> {
     let _ = stream.set_nodelay(true);
 
     let config = pg_config(params);
-    let (client, make) = if params.ssl_mode == SslMode::Disable {
+    let (client, make, notices) = if params.ssl_mode == SslMode::Disable {
         let (client, connection) = config.connect_raw(stream, NoTls).await.map_err(|e| classify(&e))?;
-        tokio::spawn(connection);
-        (client, None)
+        (client, None, drive(connection))
     } else {
         let tls_config =
             tls::client_config(params).map_err(|message| ConnectFailure::new(Stage::Tls, Cause::TlsConfig, message))?;
         let mut make = MakeRustlsConnect::new(tls_config);
         let Ok(connect) = <MakeRustlsConnect as MakeTlsConnect<TcpStream>>::make_tls_connect(&mut make, &params.host);
         let (client, connection) = config.connect_raw(stream, connect).await.map_err(|e| classify(&e))?;
-        tokio::spawn(connection);
-        (client, Some(make))
+        (client, Some(make), drive(connection))
     };
 
     let (server_version, server_version_num, tls) = inspect(&client).await?;
@@ -266,7 +308,7 @@ async fn connect_tcp(params: &ConnParams) -> Result<Connected, ConnectFailure> {
         tls: if tls { make } else { None },
         host: params.host.clone(),
     };
-    Ok(Connected { client, server_version, server_version_num, tls, canceller })
+    Ok(Connected { client, server_version, server_version_num, tls, canceller, notices })
 }
 
 #[cfg(unix)]
@@ -278,12 +320,12 @@ async fn connect_socket(params: &ConnParams) -> Result<Connected, ConnectFailure
     let mut config = pg_config(params);
     config.ssl_mode(PgSslMode::Disable);
     let (client, connection) = config.connect_raw(stream, NoTls).await.map_err(|e| classify(&e))?;
-    tokio::spawn(connection);
+    let notices = drive(connection);
 
     let (server_version, server_version_num, tls) = inspect(&client).await?;
     let canceller =
         Canceller { token: client.cancel_token(), endpoint: Endpoint::Socket(path), tls: None, host: String::new() };
-    Ok(Connected { client, server_version, server_version_num, tls, canceller })
+    Ok(Connected { client, server_version, server_version_num, tls, canceller, notices })
 }
 
 #[cfg(not(unix))]

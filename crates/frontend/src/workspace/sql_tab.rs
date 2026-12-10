@@ -36,6 +36,7 @@ struct ResultSet {
 #[derive(Clone)]
 enum Note {
     Info(String),
+    Notice { severity: String, message: String },
     Error { sqlstate: Option<String>, message: String, detail: Option<String>, hint: Option<String> },
 }
 
@@ -219,6 +220,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                             note(Note::Error { sqlstate, message, detail, hint });
                             shown.set(None);
                         }
+                        ExecEvent::Notice { severity, message } => note(Note::Notice { severity, message }),
                         ExecEvent::End { elapsed_ms, tx: state } => {
                             elapsed.set(Some(elapsed_ms));
                             tx.set(state);
@@ -611,6 +613,17 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                                             .into_iter()
                                             .map(|item| match item {
                                                 Note::Info(text) => view! { <p class="note">{text}</p> }.into_any(),
+                                                Note::Notice { severity, message } => {
+                                                    let warn = severity == "WARNING";
+                                                    view! {
+                                                        <p class="note notice-line">
+                                                            <span class="tag" class:warn=warn>{severity}</span>
+                                                            " "
+                                                            {message}
+                                                        </p>
+                                                    }
+                                                        .into_any()
+                                                }
                                                 Note::Error { sqlstate, message, detail, hint } => {
                                                     view! {
                                                         <div class="note error-box">

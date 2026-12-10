@@ -2,10 +2,10 @@
 
 use futures_util::StreamExt;
 use pgmote_shared::ExecEvent;
-use tokio::sync::mpsc::Sender;
+use tokio::sync::mpsc::{Receiver, Sender};
 use tokio_postgres::{Client, Error, SimpleQueryMessage, error::ErrorPosition, error::SqlState};
 
-use crate::connect::Canceller;
+use crate::connect::{Canceller, Notice};
 
 /// 結果上限
 #[derive(Clone, Copy)]
@@ -84,8 +84,18 @@ impl<'a> Sink<'a> {
     }
 }
 
-/// 執行整段 SQL，逐列送出結果
-pub async fn run(client: &Client, sql: &str, limits: Limits, sink: &mut Sink<'_>) -> Outcome {
+fn notice_event(notice: Notice) -> ExecEvent {
+    ExecEvent::Notice { severity: notice.severity, message: notice.message }
+}
+
+/// 執行整段 SQL，逐列送出結果；通知與結果依伺服器送出的順序交錯
+pub async fn run(
+    client: &Client,
+    sql: &str,
+    limits: Limits,
+    sink: &mut Sink<'_>,
+    notices: &mut Receiver<Notice>,
+) -> Outcome {
     let mut stream = match client.simple_query_raw(sql).await {
         Ok(stream) => Box::pin(stream),
         Err(error) => {
@@ -95,7 +105,17 @@ pub async fn run(client: &Client, sql: &str, limits: Limits, sink: &mut Sink<'_>
     };
 
     let (mut shown, mut discarded) = (0u64, 0u64);
-    while let Some(message) = stream.next().await {
+    loop {
+        // 通知先於之後的結果進入通道，兩邊都有東西時先送通知
+        let message = tokio::select! {
+            biased;
+            Some(notice) = notices.recv() => {
+                sink.send(notice_event(notice)).await;
+                continue;
+            }
+            message = stream.next() => message,
+        };
+        let Some(message) = message else { break };
         match message {
             Ok(SimpleQueryMessage::RowDescription(columns)) => {
                 shown = 0;
@@ -133,6 +153,9 @@ pub async fn run(client: &Client, sql: &str, limits: Limits, sink: &mut Sink<'_>
                 return if error.as_db_error().is_some() { Outcome::Failed } else { Outcome::ConnectionLost };
             }
         }
+    }
+    while let Ok(notice) = notices.try_recv() {
+        sink.send(notice_event(notice)).await;
     }
     Outcome::Finished
 }

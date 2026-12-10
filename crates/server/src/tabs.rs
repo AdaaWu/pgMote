@@ -18,7 +18,7 @@ use axum::{
     response::Response,
 };
 use pgmote_core::{
-    connect::{self, Canceller},
+    connect::{self, Canceller, Notice},
     query::{self, Limits, Outcome, Sink},
     sqlscan,
     tokio_postgres::Client,
@@ -52,6 +52,7 @@ pub struct Tab {
     database: String,
     client: Client,
     canceller: Canceller,
+    notices: tokio::sync::Mutex<mpsc::Receiver<Notice>>,
     state: Mutex<TabState>,
     busy: AtomicBool,
 }
@@ -166,6 +167,7 @@ pub async fn open(
         database,
         canceller: connected.canceller(),
         client: connected.client,
+        notices: tokio::sync::Mutex::new(connected.notices),
         state: Mutex::new(TabState { autocommit: true, tx: "idle" }),
         busy: AtomicBool::new(false),
     });
@@ -250,7 +252,10 @@ pub async fn execute(
             false => Outcome::Finished,
         };
         let outcome = match outcome {
-            Outcome::Finished => query::run(&tab.client, &request.sql, limits, &mut sink).await,
+            Outcome::Finished => {
+                let mut notices = tab.notices.lock().await;
+                query::run(&tab.client, &request.sql, limits, &mut sink, &mut notices).await
+            }
             other => other,
         };
 
