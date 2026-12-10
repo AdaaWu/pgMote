@@ -39,8 +39,6 @@ use crate::{
     state::AppState,
 };
 
-const DEFAULT_ROW_LIMIT: u64 = 1000;
-
 struct TabState {
     autocommit: bool,
     tx: &'static str,
@@ -138,7 +136,7 @@ async fn row_limit(state: &AppState) -> u64 {
                 .optional()
         })
         .await;
-    value.ok().flatten().and_then(|text| text.parse().ok()).unwrap_or(DEFAULT_ROW_LIMIT)
+    value.ok().flatten().and_then(|text| text.parse().ok()).unwrap_or(crate::preferences::DEFAULT_ROW_LIMIT as u64)
 }
 
 pub async fn open(

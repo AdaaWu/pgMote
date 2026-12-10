@@ -13,6 +13,7 @@ mod guard;
 mod hba_view;
 mod links;
 mod net;
+mod preferences;
 mod state;
 mod storage;
 mod tabs;
@@ -48,6 +49,7 @@ fn app(state: AppState) -> Router {
         .route("/auth/logout", post(auth::logout))
         .route("/auth/password", post(auth::change_password))
         .route("/audit", get(audit::list))
+        .route("/preferences", get(preferences::get).put(preferences::put))
         .route("/connections", get(connections::list).post(connections::create))
         .route("/connections/test", post(connections::test))
         .route("/connections/{id}", put(connections::update).delete(connections::delete))

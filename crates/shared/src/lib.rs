@@ -397,3 +397,10 @@ pub struct WizardApplied {
     pub hba_file: Option<String>,
     pub reload_sql: String,
 }
+
+/// 偏好設定
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Preferences {
+    pub theme: String,
+    pub row_limit: i64,
+}
