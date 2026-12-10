@@ -1023,6 +1023,38 @@ pub enum DdlAction {
     SetOptions {
         options: Vec<String>,
     },
+    /// 複製既有設定或指定解析器，兩者擇一
+    CreateTsConfig {
+        name: String,
+        copy_from: Option<String>,
+        parser: Option<String>,
+    },
+    CreateTsDictionary {
+        name: String,
+        template: String,
+        #[serde(default)]
+        options: Vec<String>,
+    },
+    CreateTsParser {
+        name: String,
+        start: String,
+        gettoken: String,
+        end: String,
+        lextypes: String,
+        headline: Option<String>,
+    },
+    CreateTsTemplate {
+        name: String,
+        init: Option<String>,
+        lexize: String,
+    },
+    /// add、alter、drop
+    TsMapping {
+        mode: String,
+        token_types: Vec<String>,
+        #[serde(default)]
+        dictionaries: Vec<String>,
+    },
     CreateLanguage {
         name: String,
         #[serde(default)]

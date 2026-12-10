@@ -36,10 +36,14 @@ pub enum Kind {
     ForeignServer,
     ForeignTable,
     UserMapping,
+    TsConfig,
+    TsDictionary,
+    TsParser,
+    TsTemplate,
 }
 
 /// 全部種類
-pub const KINDS: [Kind; 28] = [
+pub const KINDS: [Kind; 32] = [
     Kind::Database,
     Kind::Schema,
     Kind::Table,
@@ -68,6 +72,10 @@ pub const KINDS: [Kind; 28] = [
     Kind::ForeignServer,
     Kind::ForeignTable,
     Kind::UserMapping,
+    Kind::TsConfig,
+    Kind::TsDictionary,
+    Kind::TsParser,
+    Kind::TsTemplate,
 ];
 
 impl Kind {
@@ -105,6 +113,10 @@ impl Kind {
             Self::ForeignServer => "foreign_server",
             Self::ForeignTable => "foreign_table",
             Self::UserMapping => "user_mapping",
+            Self::TsConfig => "ts_config",
+            Self::TsDictionary => "ts_dictionary",
+            Self::TsParser => "ts_parser",
+            Self::TsTemplate => "ts_template",
         }
     }
 
@@ -134,6 +146,10 @@ impl Kind {
             Self::ForeignServer => "pg_foreign_server",
             Self::ForeignTable => "pg_class",
             Self::UserMapping => "pg_user_mapping",
+            Self::TsConfig => "pg_ts_config",
+            Self::TsDictionary => "pg_ts_dict",
+            Self::TsParser => "pg_ts_parser",
+            Self::TsTemplate => "pg_ts_template",
         }
     }
 }
@@ -372,6 +388,18 @@ named AS (
     SELECT 'foreign_server', v.oid, pg_catalog.quote_ident(v.srvname), x.deptype
     FROM resolved x
     JOIN pg_catalog.pg_foreign_server v ON x.classid = 'pg_catalog.pg_foreign_server'::regclass AND v.oid = x.objid
+    UNION ALL
+    SELECT 'ts_config', g.oid,
+           pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(g.cfgname), x.deptype
+    FROM resolved x
+    JOIN pg_catalog.pg_ts_config g ON x.classid = 'pg_catalog.pg_ts_config'::regclass AND g.oid = x.objid
+    JOIN pg_catalog.pg_namespace n ON n.oid = g.cfgnamespace
+    UNION ALL
+    SELECT 'ts_dictionary', t.oid,
+           pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(t.dictname), x.deptype
+    FROM resolved x
+    JOIN pg_catalog.pg_ts_dict t ON x.classid = 'pg_catalog.pg_ts_dict'::regclass AND t.oid = x.objid
+    JOIN pg_catalog.pg_namespace n ON n.oid = t.dictnamespace
     UNION ALL
     SELECT 'schema', n.oid, pg_catalog.quote_ident(n.nspname), x.deptype
     FROM resolved x

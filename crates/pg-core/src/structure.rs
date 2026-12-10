@@ -77,6 +77,10 @@ impl ListKind {
             "foreign_server" => Self::ForeignServer,
             "foreign_table" => Self::InSchema(Kind::ForeignTable),
             "user_mapping" => Self::UserMapping,
+            "ts_config" => Self::InSchema(Kind::TsConfig),
+            "ts_dictionary" => Self::InSchema(Kind::TsDictionary),
+            "ts_parser" => Self::InSchema(Kind::TsParser),
+            "ts_template" => Self::InSchema(Kind::TsTemplate),
             _ => return None,
         })
     }
@@ -164,6 +168,36 @@ pub async fn list(client: &Client, kind: ListKind, parent: u32) -> Result<Vec<Ob
              WHERE c.relnamespace = $1 AND c.relkind = 'f'
              ORDER BY 2",
             "foreign_table",
+        ),
+        ListKind::InSchema(Kind::TsConfig) => (
+            "SELECT x.oid, x.cfgname::text, pg_catalog.pg_get_userbyid(x.cfgowner)::text, p.prsname::text
+             FROM pg_catalog.pg_ts_config x
+             JOIN pg_catalog.pg_ts_parser p ON p.oid = x.cfgparser
+             WHERE x.cfgnamespace = $1
+             ORDER BY 2",
+            "ts_config",
+        ),
+        ListKind::InSchema(Kind::TsDictionary) => (
+            "SELECT x.oid, x.dictname::text, pg_catalog.pg_get_userbyid(x.dictowner)::text, t.tmplname::text
+             FROM pg_catalog.pg_ts_dict x
+             JOIN pg_catalog.pg_ts_template t ON t.oid = x.dicttemplate
+             WHERE x.dictnamespace = $1
+             ORDER BY 2",
+            "ts_dictionary",
+        ),
+        ListKind::InSchema(Kind::TsParser) => (
+            "SELECT x.oid, x.prsname::text, ''::text, NULL::text
+             FROM pg_catalog.pg_ts_parser x
+             WHERE x.prsnamespace = $1
+             ORDER BY 2",
+            "ts_parser",
+        ),
+        ListKind::InSchema(Kind::TsTemplate) => (
+            "SELECT x.oid, x.tmplname::text, ''::text, NULL::text
+             FROM pg_catalog.pg_ts_template x
+             WHERE x.tmplnamespace = $1
+             ORDER BY 2",
+            "ts_template",
         ),
         ListKind::InSchema(_) => (
             "SELECT s.oid, s.stxname::text, pg_catalog.pg_get_userbyid(s.stxowner)::text,
@@ -1141,6 +1175,131 @@ async fn foreign_table(client: &Client, oid: u32) -> Result<Option<Definition>, 
     Ok(Some(definition(Kind::ForeignTable, oid, name, sql)))
 }
 
+async fn ts_config(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(x.cfgname),
+                    pg_catalog.quote_ident(pn.nspname) || '.' || pg_catalog.quote_ident(p.prsname),
+                    pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(x.cfgowner)),
+                    pg_catalog.obj_description(x.oid, 'pg_ts_config')
+             FROM pg_catalog.pg_ts_config x
+             JOIN pg_catalog.pg_namespace n ON n.oid = x.cfgnamespace
+             JOIN pg_catalog.pg_ts_parser p ON p.oid = x.cfgparser
+             JOIN pg_catalog.pg_namespace pn ON pn.oid = p.prsnamespace
+             WHERE x.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    let mut sql = format!("CREATE TEXT SEARCH CONFIGURATION {name} (PARSER = {});\n", row.get::<_, String>(1));
+    let maps = client
+        .query(
+            "SELECT pg_catalog.quote_ident(t.alias),
+                    pg_catalog.string_agg(pg_catalog.quote_ident(dn.nspname) || '.' || pg_catalog.quote_ident(d.dictname),
+                                          ', ' ORDER BY m.mapseqno)
+             FROM pg_catalog.pg_ts_config c
+             CROSS JOIN LATERAL pg_catalog.ts_token_type(c.cfgparser) t
+             JOIN pg_catalog.pg_ts_config_map m ON m.mapcfg = c.oid AND m.maptokentype = t.tokid
+             JOIN pg_catalog.pg_ts_dict d ON d.oid = m.mapdict
+             JOIN pg_catalog.pg_namespace dn ON dn.oid = d.dictnamespace
+             WHERE c.oid = $1
+             GROUP BY t.tokid, t.alias
+             ORDER BY t.tokid",
+            &[&oid],
+        )
+        .await?;
+    if !maps.is_empty() {
+        sql.push('\n');
+    }
+    for map in &maps {
+        sql.push_str(&format!(
+            "ALTER TEXT SEARCH CONFIGURATION {name} ADD MAPPING FOR {} WITH {};\n",
+            map.get::<_, String>(0),
+            map.get::<_, String>(1)
+        ));
+    }
+    sql.push_str(&tail("TEXT SEARCH CONFIGURATION", &name, row.get(2), row.get(3)));
+    Ok(Some(definition(Kind::TsConfig, oid, name, sql)))
+}
+
+async fn ts_dictionary(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(x.dictname),
+                    pg_catalog.quote_ident(tn.nspname) || '.' || pg_catalog.quote_ident(t.tmplname),
+                    x.dictinitoption,
+                    pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(x.dictowner)),
+                    pg_catalog.obj_description(x.oid, 'pg_ts_dict')
+             FROM pg_catalog.pg_ts_dict x
+             JOIN pg_catalog.pg_namespace n ON n.oid = x.dictnamespace
+             JOIN pg_catalog.pg_ts_template t ON t.oid = x.dicttemplate
+             JOIN pg_catalog.pg_namespace tn ON tn.oid = t.tmplnamespace
+             WHERE x.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    let mut parts = vec![format!("TEMPLATE = {}", row.get::<_, String>(1))];
+    if let Some(options) = row.get::<_, Option<String>>(2) {
+        parts.push(options);
+    }
+    let mut sql = format!("CREATE TEXT SEARCH DICTIONARY {name} (\n    {}\n);\n", parts.join(",\n    "));
+    sql.push_str(&tail("TEXT SEARCH DICTIONARY", &name, row.get(3), row.get(4)));
+    Ok(Some(definition(Kind::TsDictionary, oid, name, sql)))
+}
+
+async fn ts_parser(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(x.prsname),
+                    x.prsstart::text, x.prstoken::text, x.prsend::text, x.prslextype::text,
+                    NULLIF(x.prsheadline, 0)::pg_catalog.regproc::text,
+                    pg_catalog.obj_description(x.oid, 'pg_ts_parser')
+             FROM pg_catalog.pg_ts_parser x
+             JOIN pg_catalog.pg_namespace n ON n.oid = x.prsnamespace
+             WHERE x.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    let mut parts = Vec::new();
+    for (index, word) in [(1, "START"), (2, "GETTOKEN"), (3, "END"), (4, "LEXTYPES"), (5, "HEADLINE")] {
+        if let Some(function) = row.get::<_, Option<String>>(index) {
+            parts.push(format!("{word} = {function}"));
+        }
+    }
+    let mut sql = format!("CREATE TEXT SEARCH PARSER {name} (\n    {}\n);\n", parts.join(",\n    "));
+    sql.push_str(&tail("TEXT SEARCH PARSER", &name, None, row.get(6)));
+    Ok(Some(definition(Kind::TsParser, oid, name, sql)))
+}
+
+async fn ts_template(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(x.tmplname),
+                    NULLIF(x.tmplinit, 0)::pg_catalog.regproc::text, x.tmpllexize::text,
+                    pg_catalog.obj_description(x.oid, 'pg_ts_template')
+             FROM pg_catalog.pg_ts_template x
+             JOIN pg_catalog.pg_namespace n ON n.oid = x.tmplnamespace
+             WHERE x.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    let mut parts = Vec::new();
+    if let Some(init) = row.get::<_, Option<String>>(1) {
+        parts.push(format!("INIT = {init}"));
+    }
+    parts.push(format!("LEXIZE = {}", row.get::<_, String>(2)));
+    let mut sql = format!("CREATE TEXT SEARCH TEMPLATE {name} (\n    {}\n);\n", parts.join(",\n    "));
+    sql.push_str(&tail("TEXT SEARCH TEMPLATE", &name, None, row.get(3)));
+    Ok(Some(definition(Kind::TsTemplate, oid, name, sql)))
+}
+
 async fn statistics(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
     let row = client
         .query_opt(
@@ -1183,6 +1342,10 @@ pub async fn definition_of(client: &Client, kind: Kind, oid: u32) -> Result<Opti
         Kind::ForeignServer => foreign_server(client, oid).await,
         Kind::ForeignTable => foreign_table(client, oid).await,
         Kind::UserMapping => user_mapping(client, oid).await,
+        Kind::TsConfig => ts_config(client, oid).await,
+        Kind::TsDictionary => ts_dictionary(client, oid).await,
+        Kind::TsParser => ts_parser(client, oid).await,
+        Kind::TsTemplate => ts_template(client, oid).await,
         _ => Ok(None),
     }
 }

@@ -80,6 +80,10 @@ pub fn kind_label(kind: Kind) -> &'static str {
         Kind::ForeignServer => "外部伺服器",
         Kind::ForeignTable => "外部資料表",
         Kind::UserMapping => "使用者對應",
+        Kind::TsConfig => "全文檢索設定",
+        Kind::TsDictionary => "全文檢索字典",
+        Kind::TsParser => "全文檢索解析器",
+        Kind::TsTemplate => "全文檢索樣板",
     }
 }
 
@@ -213,6 +217,26 @@ pub async fn resolve(client: &Client, kind: Kind, oid: u32) -> Result<Option<Tar
             "SELECT CASE WHEN u.umuser = 0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident(u.usename) END,
                     NULL::text, pg_catalog.quote_ident(u.srvname), ''::text, u.usename || ' @ ' || u.srvname
              FROM pg_catalog.pg_user_mappings u WHERE u.umid = $1"
+        }
+        Kind::TsConfig => {
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(x.cfgname),
+                    pg_catalog.quote_ident(n.nspname), NULL::text, x.cfgparser::text, n.nspname || '.' || x.cfgname
+             FROM pg_catalog.pg_ts_config x JOIN pg_catalog.pg_namespace n ON n.oid = x.cfgnamespace WHERE x.oid = $1"
+        }
+        Kind::TsDictionary => {
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(x.dictname),
+                    pg_catalog.quote_ident(n.nspname), NULL::text, ''::text, n.nspname || '.' || x.dictname
+             FROM pg_catalog.pg_ts_dict x JOIN pg_catalog.pg_namespace n ON n.oid = x.dictnamespace WHERE x.oid = $1"
+        }
+        Kind::TsParser => {
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(x.prsname),
+                    pg_catalog.quote_ident(n.nspname), NULL::text, ''::text, n.nspname || '.' || x.prsname
+             FROM pg_catalog.pg_ts_parser x JOIN pg_catalog.pg_namespace n ON n.oid = x.prsnamespace WHERE x.oid = $1"
+        }
+        Kind::TsTemplate => {
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(x.tmplname),
+                    pg_catalog.quote_ident(n.nspname), NULL::text, ''::text, n.nspname || '.' || x.tmplname
+             FROM pg_catalog.pg_ts_template x JOIN pg_catalog.pg_namespace n ON n.oid = x.tmplnamespace WHERE x.oid = $1"
         }
         Kind::Database | Kind::Role => return Ok(None),
     };
@@ -496,6 +520,42 @@ async fn server_ok(client: &Client, text: &str) -> OpResult<String> {
     }
 }
 
+/// 全文檢索物件名稱：可寫 schema.名稱，沒寫 schema 時找 pg_catalog 與 public
+async fn ts_lookup(client: &Client, field: &'static str, catalog: &str, text: &str) -> OpResult<String> {
+    let (table, name_col, nsp_col) = match catalog {
+        "config" => ("pg_ts_config", "cfgname", "cfgnamespace"),
+        "dict" => ("pg_ts_dict", "dictname", "dictnamespace"),
+        "parser" => ("pg_ts_parser", "prsname", "prsnamespace"),
+        _ => ("pg_ts_template", "tmplname", "tmplnamespace"),
+    };
+    let text = text.trim();
+    let (schema, name) = text.split_once('.').unwrap_or(("", text));
+    let sql = format!(
+        "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(x.{name_col})
+         FROM pg_catalog.{table} x JOIN pg_catalog.pg_namespace n ON n.oid = x.{nsp_col}
+         WHERE x.{name_col} = $2 AND (n.nspname = $1 OR ($1 = '' AND n.nspname IN ('pg_catalog', 'public')))
+         ORDER BY n.nspname = 'pg_catalog' DESC LIMIT 1"
+    );
+    let found: Option<String> = client.query_opt(&sql, &[&schema, &name]).await?.map(|row| row.get(0));
+    match found {
+        Some(found) => Ok(found),
+        None => invalid(field, format!("找不到「{text}」")),
+    }
+}
+
+/// 只有名稱的函式，回傳可放進語句的寫法
+async fn regproc_ok(client: &Client, field: &'static str, text: &str) -> OpResult<String> {
+    let found: Option<String> = client
+        .query_one("SELECT pg_catalog.to_regproc($1)::text", &[&text.trim()])
+        .await
+        .ok()
+        .and_then(|row| row.get(0));
+    match found {
+        Some(found) => Ok(found),
+        None => invalid(field, format!("找不到函式「{}」", text.trim())),
+    }
+}
+
 /// ALTER、DROP、COMMENT 用的物件關鍵字；約束、規則、轉型另外處理
 fn word(target: &Target) -> Option<&'static str> {
     Some(match target.kind {
@@ -520,6 +580,10 @@ fn word(target: &Target) -> Option<&'static str> {
         Kind::Fdw => "FOREIGN DATA WRAPPER",
         Kind::ForeignServer => "SERVER",
         Kind::ForeignTable => "FOREIGN TABLE",
+        Kind::TsConfig => "TEXT SEARCH CONFIGURATION",
+        Kind::TsDictionary => "TEXT SEARCH DICTIONARY",
+        Kind::TsParser => "TEXT SEARCH PARSER",
+        Kind::TsTemplate => "TEXT SEARCH TEMPLATE",
         _ => return None,
     })
 }
@@ -625,6 +689,8 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                     Kind::Fdw,
                     Kind::ForeignServer,
                     Kind::ForeignTable,
+                    Kind::TsConfig,
+                    Kind::TsDictionary,
                 ],
             )?;
             let role = name_ok("role", role)?;
@@ -648,6 +714,10 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                     Kind::Statistics,
                     Kind::Extension,
                     Kind::ForeignTable,
+                    Kind::TsConfig,
+                    Kind::TsDictionary,
+                    Kind::TsParser,
+                    Kind::TsTemplate,
                 ],
             )?;
             let schema = name_ok("schema", schema)?;
@@ -1224,10 +1294,26 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             built(sql, format!("建立外部資料表 {}.{name}", t.display))
         }
         DdlAction::SetOptions { options } => {
-            let t = need(target, &[Kind::Fdw, Kind::ForeignServer, Kind::UserMapping, Kind::ForeignTable])?;
+            let t = need(
+                target,
+                &[Kind::Fdw, Kind::ForeignServer, Kind::UserMapping, Kind::ForeignTable, Kind::TsDictionary],
+            )?;
             let list = options_ok(options)?;
             if list.is_empty() {
                 return invalid("options", "至少填一個選項");
+            }
+            if t.kind == Kind::TsDictionary {
+                let parts: Vec<String> = list
+                    .into_iter()
+                    .map(|(_, key, value)| match value {
+                        Some(value) => format!("{key} = {value}"),
+                        None => key,
+                    })
+                    .collect();
+                return built(
+                    format!("ALTER TEXT SEARCH DICTIONARY {} ({});", t.name, parts.join(", ")),
+                    format!("修改選項{}", label(t)),
+                );
             }
             let current_sql = match t.kind {
                 Kind::Fdw => "SELECT w.fdwoptions FROM pg_catalog.pg_foreign_data_wrapper w WHERE w.oid = $1",
@@ -1258,6 +1344,106 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 _ => format!("{} {}", word(t).unwrap_or_default(), t.name),
             };
             built(format!("ALTER {what} OPTIONS ({});", parts.join(", ")), format!("修改選項{}", label(t)))
+        }
+        DdlAction::CreateTsConfig { name, copy_from, parser } => {
+            let t = need(target, &[Kind::Schema])?;
+            let quoted = name_ok("name", name)?;
+            let copy_from = copy_from.as_deref().filter(|c| !c.trim().is_empty());
+            let parser = parser.as_deref().filter(|p| !p.trim().is_empty());
+            let source = match (copy_from, parser) {
+                (Some(config), None) => format!("COPY = {}", ts_lookup(client, "copy_from", "config", config).await?),
+                (None, Some(parser)) => format!("PARSER = {}", ts_lookup(client, "parser", "parser", parser).await?),
+                _ => return invalid("copy_from", "複製來源與解析器要填其中一個"),
+            };
+            built(
+                format!("CREATE TEXT SEARCH CONFIGURATION {}.{quoted} ({source});", t.name),
+                format!("建立全文檢索設定 {}.{name}", t.display),
+            )
+        }
+        DdlAction::CreateTsDictionary { name, template, options } => {
+            let t = need(target, &[Kind::Schema])?;
+            let quoted = name_ok("name", name)?;
+            let template = ts_lookup(client, "template", "template", template).await?;
+            let mut parts = vec![format!("TEMPLATE = {template}")];
+            for (_, key, value) in options_ok(options)? {
+                let Some(value) = value else {
+                    return invalid("options", "建立時每個選項都要有值");
+                };
+                parts.push(format!("{key} = {value}"));
+            }
+            built(
+                format!("CREATE TEXT SEARCH DICTIONARY {}.{quoted} ({});", t.name, parts.join(", ")),
+                format!("建立全文檢索字典 {}.{name}", t.display),
+            )
+        }
+        DdlAction::CreateTsParser { name, start, gettoken, end, lextypes, headline } => {
+            let t = need(target, &[Kind::Schema])?;
+            let quoted = name_ok("name", name)?;
+            let mut parts = Vec::new();
+            for (field, word, text) in [
+                ("start", "START", start),
+                ("gettoken", "GETTOKEN", gettoken),
+                ("end", "END", end),
+                ("lextypes", "LEXTYPES", lextypes),
+            ] {
+                parts.push(format!("{word} = {}", regproc_ok(client, field, text).await?));
+            }
+            if let Some(text) = headline.as_deref().filter(|h| !h.trim().is_empty()) {
+                parts.push(format!("HEADLINE = {}", regproc_ok(client, "headline", text).await?));
+            }
+            built(
+                format!("CREATE TEXT SEARCH PARSER {}.{quoted} ({});", t.name, parts.join(", ")),
+                format!("建立全文檢索解析器 {}.{name}", t.display),
+            )
+        }
+        DdlAction::CreateTsTemplate { name, init, lexize } => {
+            let t = need(target, &[Kind::Schema])?;
+            let quoted = name_ok("name", name)?;
+            let mut parts = Vec::new();
+            if let Some(text) = init.as_deref().filter(|i| !i.trim().is_empty()) {
+                parts.push(format!("INIT = {}", regproc_ok(client, "init", text).await?));
+            }
+            parts.push(format!("LEXIZE = {}", regproc_ok(client, "lexize", lexize).await?));
+            built(
+                format!("CREATE TEXT SEARCH TEMPLATE {}.{quoted} ({});", t.name, parts.join(", ")),
+                format!("建立全文檢索樣板 {}.{name}", t.display),
+            )
+        }
+        DdlAction::TsMapping { mode, token_types, dictionaries } => {
+            let t = need(target, &[Kind::TsConfig])?;
+            let parser: u32 = t.subkind.parse().unwrap_or_default();
+            let rows = client.query("SELECT alias FROM pg_catalog.ts_token_type($1::oid)", &[&parser]).await?;
+            let known: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
+            let tokens: Vec<&str> = token_types.iter().map(|x| x.trim()).filter(|x| !x.is_empty()).collect();
+            if tokens.is_empty() {
+                return invalid("token_types", "至少填一個詞元類型");
+            }
+            if let Some(unknown) = tokens.iter().find(|x| !known.iter().any(|k| k == *x)) {
+                return invalid("token_types", format!("解析器沒有詞元類型「{unknown}」，可用：{}", known.join(", ")));
+            }
+            let tokens = tokens.iter().map(|x| quote(x)).collect::<Vec<_>>().join(", ");
+            let mut dicts = Vec::new();
+            for dict in dictionaries.iter().map(|d| d.trim()).filter(|d| !d.is_empty()) {
+                dicts.push(ts_lookup(client, "dictionaries", "dict", dict).await?);
+            }
+            let sql = match mode.as_str() {
+                "add" | "alter" if dicts.is_empty() => return invalid("dictionaries", "至少填一個字典"),
+                "add" => format!(
+                    "ALTER TEXT SEARCH CONFIGURATION {} ADD MAPPING FOR {tokens} WITH {};",
+                    t.name,
+                    dicts.join(", ")
+                ),
+                "alter" => {
+                    format!(
+                        "ALTER TEXT SEARCH CONFIGURATION {} ALTER MAPPING FOR {tokens} WITH {};",
+                        t.name,
+                        dicts.join(", ")
+                    )
+                }
+                "drop" => format!("ALTER TEXT SEARCH CONFIGURATION {} DROP MAPPING IF EXISTS FOR {tokens};", t.name),
+                _ => return invalid("mode", "必須是 add、alter、drop 之一"),
+            };
+            built(sql, format!("修改詞元對應{}", label(t)))
         }
         DdlAction::DetachPartition => {
             let t = need(target, &[Kind::Table])?;
