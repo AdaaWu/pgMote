@@ -1,5 +1,7 @@
 //! 前後端共用的資料結構與 API 契約
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// 健康檢查的回應
@@ -41,6 +43,9 @@ pub struct ApiError {
     pub restored: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub details: Vec<String>,
+    /// 批次儲存時出問題的變更序號
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
     /// 還原失敗時手動還原用的備份檔
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup: Option<String>,
@@ -482,4 +487,96 @@ pub struct HbaInsert {
     pub base_sha256: String,
     pub line_number: usize,
     pub preview: HbaPreview,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SortKey {
+    pub column: String,
+    #[serde(default)]
+    pub desc: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowFilter {
+    pub column: String,
+    pub op: String,
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowsRequest {
+    pub offset: i64,
+    pub limit: i64,
+    #[serde(default)]
+    pub sort: Vec<SortKey>,
+    #[serde(default)]
+    pub filters: Vec<RowFilter>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataColumn {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    pub nullable: bool,
+    pub has_default: bool,
+    pub editable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataRow {
+    pub v: Vec<Option<String>>,
+    #[serde(default)]
+    pub cut: Vec<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableRows {
+    pub columns: Vec<DataColumn>,
+    pub key: Vec<String>,
+    pub readonly_reason: Option<String>,
+    pub rows: Vec<DataRow>,
+    pub has_more: bool,
+}
+
+/// 一筆資料變更：op 為 insert、update、delete
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowChange {
+    pub op: String,
+    #[serde(default)]
+    pub key: BTreeMap<String, String>,
+    #[serde(default)]
+    pub values: BTreeMap<String, Option<String>>,
+    #[serde(default)]
+    pub original: BTreeMap<String, Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditsRequest {
+    pub changes: Vec<RowChange>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct EditsDone {
+    pub inserted: u64,
+    pub updated: u64,
+    pub deleted: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditableRequest {
+    pub sql: String,
+}
+
+/// 查詢結果可否編輯；可編輯時 columns 是每個結果欄對應的資料表欄位
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Editable {
+    pub editable: bool,
+    pub table_oid: Option<u32>,
+    pub table: Option<String>,
+    pub columns: Vec<String>,
+    pub types: Vec<String>,
+    pub key: Vec<String>,
+    pub reason: Option<String>,
 }
