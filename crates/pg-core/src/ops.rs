@@ -1531,9 +1531,9 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             };
             built(sql, format!("修改詞元對應{}", label(t)))
         }
-        DdlAction::Vacuum { full, freeze, analyze } => {
+        DdlAction::Vacuum { full, freeze, analyze, verbose } => {
             let mut options = Vec::new();
-            for (on, word) in [(full, "FULL"), (freeze, "FREEZE"), (analyze, "ANALYZE")] {
+            for (on, word) in [(full, "FULL"), (freeze, "FREEZE"), (analyze, "ANALYZE"), (verbose, "VERBOSE")] {
                 if *on {
                     options.push(word);
                 }
@@ -1546,30 +1546,32 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             };
             built(sql, format!("清理{}", target.map(label).unwrap_or_else(|| "整個資料庫".into())))
         }
-        DdlAction::Analyze => {
+        DdlAction::Analyze { verbose } => {
+            let verbose = if *verbose { " (VERBOSE)" } else { "" };
             let sql = match target {
-                None => "ANALYZE;".to_owned(),
+                None => format!("ANALYZE{verbose};"),
                 Some(t) if matches!(t.kind, Kind::Table | Kind::MatView | Kind::ForeignTable) => {
-                    format!("ANALYZE {};", t.name)
+                    format!("ANALYZE{verbose} {};", t.name)
                 }
                 _ => return invalid("action", "只有資料表、具體化檢視或整個資料庫可以 ANALYZE"),
             };
             built(sql, format!("更新統計{}", target.map(label).unwrap_or_else(|| "整個資料庫".into())))
         }
-        DdlAction::Reindex { concurrently } => {
+        DdlAction::Reindex { concurrently, verbose } => {
             let concurrently = if *concurrently { " CONCURRENTLY" } else { "" };
+            let verbose = if *verbose { " (VERBOSE)" } else { "" };
             let sql = match target {
                 None => {
                     let db: String = client
                         .query_one("SELECT pg_catalog.quote_ident(pg_catalog.current_database())", &[])
                         .await?
                         .get(0);
-                    format!("REINDEX DATABASE{concurrently} {db};")
+                    format!("REINDEX{verbose} DATABASE{concurrently} {db};")
                 }
                 Some(t) => match t.kind {
-                    Kind::Index => format!("REINDEX INDEX{concurrently} {};", t.name),
-                    Kind::Table | Kind::MatView => format!("REINDEX TABLE{concurrently} {};", t.name),
-                    Kind::Schema => format!("REINDEX SCHEMA{concurrently} {};", t.name),
+                    Kind::Index => format!("REINDEX{verbose} INDEX{concurrently} {};", t.name),
+                    Kind::Table | Kind::MatView => format!("REINDEX{verbose} TABLE{concurrently} {};", t.name),
+                    Kind::Schema => format!("REINDEX{verbose} SCHEMA{concurrently} {};", t.name),
                     _ => return invalid("action", "只有索引、資料表、schema 或資料庫可以重建索引"),
                 },
             };

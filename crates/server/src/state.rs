@@ -10,6 +10,7 @@ use tokio::sync::Semaphore;
 use crate::{
     auth::{Auth, SessionId},
     config::Config,
+    jobs::Jobs,
     links::{Link, Links},
     storage::Store,
     tabs::Tabs,
@@ -25,6 +26,7 @@ pub struct Inner {
     pub script_hashes: String,
     pub links: Links,
     pub tabs: Tabs,
+    pub jobs: Jobs,
 }
 
 #[derive(Clone)]
@@ -48,6 +50,7 @@ impl AppState {
             script_hashes,
             links: Links::default(),
             tabs: Tabs::default(),
+            jobs: Jobs::default(),
         }))
     }
 
@@ -58,6 +61,7 @@ impl AppState {
     /// 登入狀態結束後的收尾
     pub fn sessions_ended(&self, ended: &[SessionId]) {
         if !ended.is_empty() {
+            self.jobs.remove_owners(ended);
             self.close_links(|link| ended.contains(&link.owner));
         }
     }

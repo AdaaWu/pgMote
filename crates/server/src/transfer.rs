@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     audit,
+    jobs::{self, Job, pg_text},
     auth::{ClientIp, Owner},
     error::{ApiErr, ApiResult},
     state::AppState,
@@ -100,19 +101,49 @@ pub async fn export(
     Query(query): Query<CopyQuery>,
 ) -> ApiResult<Response> {
     let link = state.links.get(&owner, &lid)?;
-    let client = link.client(&db).await?;
+    let connected = jobs::dedicated(&link, &db).await?;
+    let canceller = connected.canceller();
+    let notices = connected.notices;
+    let client = connected.client;
     let options = query.options();
     let prepared = transfer::export(&client, oid, &options).await.map_err(op_error)?.ok_or_else(ApiErr::not_found)?;
-    let started = client.copy_out(prepared.sql.as_str()).await;
     let format = if options.format == "text" { "text" } else { "csv" };
+    let job = state.jobs.start(owner, "export", format!("匯出 {} · {format}", prepared.name), &link, &db, canceller)?;
+    job.pump(notices);
+    let started = client.copy_out(prepared.sql.as_str()).await;
     let target = format!("{} · {format} @ {db}", prepared.name);
     audit::record(&state, "data.exported", started.is_ok(), ip, Some(link.info.name.clone()), Some(target)).await;
-    let stream = started.map_err(|e| copy_error(&e))?;
-    // 串流結束前都要留住借來的連線
-    let body = stream.map(move |chunk| {
-        let _keep = &client;
-        chunk.map_err(std::io::Error::other)
-    });
+    let stream = match started {
+        Ok(stream) => stream,
+        Err(e) => {
+            job.finish(Err(pg_text(&e)));
+            return Err(copy_error(&e));
+        }
+    };
+    // 串流結束前都要留住連線；下載中斷時記為失敗
+    let guard = Unfinished(job.clone());
+    let bytes = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let counted = bytes.clone();
+    let failed = job.clone();
+    let body = stream
+        .map(move |chunk| {
+            let _keep = &client;
+            match &chunk {
+                Ok(data) => {
+                    counted.fetch_add(data.len() as u64, std::sync::atomic::Ordering::Relaxed);
+                }
+                Err(e) => failed.finish(Err(pg_text(e))),
+            }
+            chunk.map_err(std::io::Error::other)
+        })
+        .chain(futures_util::stream::once(async move {
+            // 留到最後才丟棄，串流提早被丟棄時才會記為中斷
+            let _guard = guard;
+            if job.is_running() {
+                job.finish(Ok(format!("已匯出 {} 位元組", bytes.load(std::sync::atomic::Ordering::Relaxed))));
+            }
+            Ok::<Bytes, std::io::Error>(Bytes::new())
+        }));
     let mut response = Body::from_stream(body).into_response();
     let headers = response.headers_mut();
     let mime = if format == "csv" { "text/csv" } else { "text/plain" };
@@ -131,8 +162,13 @@ pub async fn import(
     body: Body,
 ) -> ApiResult<Json<Imported>> {
     let link = state.links.get(&owner, &lid)?;
-    let client = link.client(&db).await?;
+    let connected = jobs::dedicated(&link, &db).await?;
+    let canceller = connected.canceller();
+    let notices = connected.notices;
+    let client = connected.client;
     let prepared = transfer::import(&client, oid, &query.options()).await.map_err(op_error)?.ok_or_else(ApiErr::not_found)?;
+    let job = state.jobs.start(owner, "import", format!("匯入 {}", prepared.name), &link, &db, canceller)?;
+    job.pump(notices);
     let limit = state.config.import_body_limit;
     let result: Result<u64, ApiErr> = async {
         let sink = client.copy_in::<_, Bytes>(prepared.sql.as_str()).await.map_err(|e| copy_error(&e))?;
@@ -151,10 +187,25 @@ pub async fn import(
         sink.as_mut().finish().await.map_err(|e| copy_error(&e))
     }
     .await;
+    match &result {
+        Ok(rows) => job.finish(Ok(format!("已匯入 {rows} 列"))),
+        Err(e) => job.finish(Err(e.body.message.clone() + e.body.server_message.as_deref().map(|m| format!("：{m}")).unwrap_or_default().as_str())),
+    }
     let target = match &result {
         Ok(rows) => format!("{} · {rows} 列 @ {db}", prepared.name),
         Err(_) => format!("{} @ {db}", prepared.name),
     };
     audit::record(&state, "data.imported", result.is_ok(), ip, Some(link.info.name.clone()), Some(target)).await;
     Ok(Json(Imported { rows: result? }))
+}
+
+/// 下載串流被丟棄時，還沒結束的程序記為中斷
+struct Unfinished(std::sync::Arc<Job>);
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        if self.0.is_running() {
+            self.0.finish(Err("下載中斷".into()));
+        }
+    }
 }

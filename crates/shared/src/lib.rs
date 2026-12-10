@@ -1062,11 +1062,19 @@ pub enum DdlAction {
         freeze: bool,
         #[serde(default)]
         analyze: bool,
+        /// 進度訊息送回輸出
+        #[serde(default)]
+        verbose: bool,
     },
-    Analyze,
+    Analyze {
+        #[serde(default)]
+        verbose: bool,
+    },
     Reindex {
         #[serde(default)]
         concurrently: bool,
+        #[serde(default)]
+        verbose: bool,
     },
     /// 不指定索引時沿用上次的叢集索引
     Cluster {
@@ -1164,6 +1172,28 @@ pub enum DdlAction {
 pub struct DdlPreview {
     pub sql: String,
     pub summary: String,
+}
+
+/// 背景程序：維護、匯入、匯出
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobInfo {
+    pub id: String,
+    /// maintenance、import、export
+    pub kind: String,
+    pub title: String,
+    pub link_name: String,
+    pub database: String,
+    /// running、succeeded、failed、cancelled
+    pub status: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobDetail {
+    pub job: JobInfo,
+    pub output: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

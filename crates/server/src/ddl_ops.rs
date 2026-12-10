@@ -46,7 +46,7 @@ pub async fn list(
     Ok(Json(Items { items }))
 }
 
-fn op_error(error: OpError) -> ApiErr {
+pub(crate) fn op_error(error: OpError) -> ApiErr {
     match error {
         OpError::Field(field, message) => ApiErr::field(field, message),
         OpError::Pg(error) => ApiErr::pg(&error),
@@ -54,7 +54,7 @@ fn op_error(error: OpError) -> ApiErr {
 }
 
 /// 查出對象並產生語句
-async fn prepare(client: &Client, request: &DdlRequest) -> ApiResult<(Built, Option<String>)> {
+pub(crate) async fn prepare(client: &Client, request: &DdlRequest) -> ApiResult<(Built, Option<String>)> {
     let target = match &request.target {
         Some(target) => {
             let kind = Kind::parse(&target.kind).ok_or_else(|| ApiErr::field("target", "不是可操作的物件種類"))?;

@@ -16,6 +16,7 @@ mod guard;
 mod hba_file;
 mod hba_view;
 mod history;
+mod jobs;
 mod links;
 mod net;
 mod preferences;
@@ -83,6 +84,10 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/db/{db}/list", get(ddl_ops::list))
         .route("/links/{lid}/db/{db}/ddl/preview", post(ddl_ops::preview))
         .route("/links/{lid}/db/{db}/ddl/apply", post(ddl_ops::apply))
+        .route("/links/{lid}/db/{db}/ddl/job", post(jobs::start_ddl))
+        .route("/jobs", get(jobs::list))
+        .route("/jobs/{id}", get(jobs::detail).delete(jobs::remove))
+        .route("/jobs/{id}/cancel", post(jobs::cancel))
         .route("/links/{lid}/hba", get(hba_view::list))
         .route("/links/{lid}/hba/file", get(hba_file::file))
         .route("/links/{lid}/hba/preview", post(hba_file::preview))

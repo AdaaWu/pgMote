@@ -586,6 +586,11 @@ flowchart TD
 | 51 | POST | `/api/links/{lid}/db/{db}/ddl/apply` | 執行物件操作語句（P2） | 17.10–17.12 |
 | 52 | GET | `/api/links/{lid}/db/{db}/tables/{oid}/export` | 匯出資料表（P2） | 23.1–23.3 |
 | 53 | POST | `/api/links/{lid}/db/{db}/tables/{oid}/import` | 匯入資料表（P2） | 23.4–23.8 |
+| 54 | POST | `/api/links/{lid}/db/{db}/ddl/job` | 以背景程序執行維護操作（P3） | 25.1–25.3 |
+| 55 | GET | `/api/jobs` | 列出背景程序（P3） | 25.1 |
+| 56 | GET | `/api/jobs/{id}` | 背景程序詳情與輸出（P3） | 25.2 |
+| 57 | POST | `/api/jobs/{id}/cancel` | 終止背景程序（P3） | 25.4 |
+| 58 | DELETE | `/api/jobs/{id}` | 清除已結束的背景程序（P3） | 25.6 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`。
 
@@ -2003,6 +2008,41 @@ Content-Type: text/csv
 
 **狀態碼**：`200`／`401`／`404`／`413 body_too_large`／`422`／`502 pg_error`
 
+#### 54 以背景程序執行維護操作（P3）
+
+```
+POST /api/links/{lid}/db/{db}/ddl/job
+```
+
+**Request**：與端點 51 相同；只接受 `vacuum`、`analyze`、`reindex`、`cluster`。維護操作另可帶 `verbose: true`，伺服器的進度訊息會成為輸出。
+
+**Response (202)**：背景程序資訊（同端點 55 的一筆）。程序用一條專用連線執行，結束後連線關閉，並寫入 `ddl.changed` 稽核。
+
+**狀態碼**：`202`／`401`／`404`／`422`／`429 limit_reached`（同一登入狀態執行中的背景程序達 5 個）／`502`
+
+#### 55 列出背景程序（P3）
+
+**Response (200)**：
+
+```json
+{ "items": [ { "id": "…", "kind": "maintenance", "title": "清理資料表 public.t", "link_name": "dev", "database": "shop",
+  "status": "running", "started_at": "2026-12-11T08:00:00Z", "finished_at": null, "error": null } ] }
+```
+
+`kind` 為 `maintenance`、`import`、`export`；`status` 為 `running`、`succeeded`、`failed`、`cancelled`。只列出自己登入狀態的程序，新的在前。資料匯入匯出（端點 52、53）也會登記成背景程序。
+
+#### 56 背景程序詳情與輸出（P3）
+
+**Response (200)**：`{ "job": {…同上}, "output": ["INFO: vacuuming \"public.t\"", "…"] }`；輸出只保留最後 2000 行。
+
+#### 57 終止背景程序（P3）
+
+**Response (200)**：背景程序資訊。對執行中的程序送出取消要求；已結束的程序回 `409 conflict`。
+
+#### 58 清除已結束的背景程序（P3）
+
+**Response (200)**：`{}`；執行中的程序回 `409 conflict`。登出或逾時時，該登入狀態的程序全部取消並清除；已結束的程序每個登入狀態最多保留 50 筆。
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -2570,6 +2610,17 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 24.7 | 把角色擁有的物件轉給另一個角色，再清除並刪除角色 | 物件擁有者改變；角色刪除成功 |
 | 24.8 | 撤銷授權 | 角色不能再查詢 |
 
+### 25 背景程序監看（P3）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 25.1 | 以背景程序對資料表 VACUUM VERBOSE | 202；清單出現 running 或 succeeded 的維護程序 |
+| 25.2 | 讀取該程序詳情 | 狀態 succeeded，輸出含伺服器的進度訊息 |
+| 25.3 | 以背景程序執行建立 schema | 422，不執行 |
+| 25.4 | 背景執行一個長時間的維護操作後終止 | 狀態 cancelled；對已結束的程序再終止回 409 |
+| 25.5 | 匯入與匯出資料 | 清單出現 import、export 程序，匯入的輸出含列數 |
+| 25.6 | 清除已結束的程序；換另一個登入狀態讀取 | 清單不再出現；其他登入狀態讀取回 404 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -2622,6 +2673,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-11 · Claude（27）（1 則）
+
+- P3 背景程序監看：維護操作、資料匯入匯出改用專用連線並登記成背景程序，可看伺服器輸出與終止；新增端點 54 到 58 與驗收條件 25。
+  📍 [以背景程序執行維護操作](#54-以背景程序執行維護操作p3)
 
 ### 2026-12-11 · Claude（26）（1 則）
 
