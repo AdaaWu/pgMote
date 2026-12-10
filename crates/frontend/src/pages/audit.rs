@@ -29,6 +29,12 @@ const EVENTS: &[(&str, &str)] = &[
     ("backup.restored", "還原備份"),
     ("backup.deleted", "刪除備份檔"),
     ("settings.changed", "伺服器參數"),
+    ("session.cancelled", "取消 session 語句"),
+    ("session.terminated", "終止 session"),
+    ("server.reloaded", "重載設定"),
+    ("server.restore_point", "建立還原點"),
+    ("server.replay", "暫停或恢復重播"),
+    ("server.password_changed", "變更連線角色密碼"),
 ];
 
 fn event_label(code: &str) -> &str {

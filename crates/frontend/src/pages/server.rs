@@ -1,9 +1,13 @@
-//! 伺服器頁：參數管理、即時監控
+//! 伺服器頁：即時監控、參數管理、伺服器層操作
 
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, Items, LinkInfo, SettingChange, SettingItem, SettingsApplied, SettingsPlan, SettingsRequest};
 
-use crate::{api, pages::monitor::MonitorPanel, ui::ErrorBox};
+use crate::{
+    api,
+    pages::{monitor::MonitorPanel, server_ops::ServerOpsPanel},
+    ui::ErrorBox,
+};
 
 fn apply_label(apply: &str) -> (&'static str, &'static str) {
     match apply {
@@ -30,14 +34,20 @@ pub fn ServerView() -> impl IntoView {
     let links = RwSignal::new(Vec::<LinkInfo>::new());
     let link = RwSignal::new(String::new());
     let tab = RwSignal::new(0u8);
-    spawn_local(async move {
-        if let Ok(list) = api::get::<Items<LinkInfo>>("/api/links").await {
-            if let Some(first) = list.items.first() {
-                link.set(first.id.clone());
+    let load_links = move || {
+        spawn_local(async move {
+            if let Ok(list) = api::get::<Items<LinkInfo>>("/api/links").await {
+                let current = link.get_untracked();
+                if !list.items.iter().any(|l| l.id == current) {
+                    link.set(list.items.first().map(|l| l.id.clone()).unwrap_or_default());
+                }
+                links.set(list.items);
             }
-            links.set(list.items);
-        }
-    });
+        });
+    };
+    load_links();
+    // 變更密碼後這條 link 會被關閉，重新讀連線清單
+    let on_closed = Callback::new(move |_: ()| load_links());
 
     view! {
         <section class="page">
@@ -51,6 +61,7 @@ pub fn ServerView() -> impl IntoView {
             <nav class="subtabs">
                 <button class="nav-btn" class:active=move || tab.get() == 0 on:click=move |_| tab.set(0)>"監控"</button>
                 <button class="nav-btn" class:active=move || tab.get() == 1 on:click=move |_| tab.set(1)>"參數"</button>
+                <button class="nav-btn" class:active=move || tab.get() == 2 on:click=move |_| tab.set(2)>"操作"</button>
             </nav>
             {move || {
                 let id = link.get();
@@ -59,7 +70,8 @@ pub fn ServerView() -> impl IntoView {
                 }
                 Some(match tab.get() {
                     0 => view! { <MonitorPanel link_id=id /> }.into_any(),
-                    _ => view! { <SettingsPanel link_id=id /> }.into_any(),
+                    1 => view! { <SettingsPanel link_id=id /> }.into_any(),
+                    _ => view! { <ServerOpsPanel link_id=id on_closed=on_closed /> }.into_any(),
                 })
             }}
         </section>

@@ -6,4 +6,5 @@ pub mod backups;
 pub mod jobs;
 pub mod monitor;
 pub mod server;
+pub mod server_ops;
 pub mod shell;
