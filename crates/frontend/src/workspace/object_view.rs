@@ -1,9 +1,14 @@
 //! 物件定義分頁：SQL 定義與相依關係
 
 use leptos::{prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, Definition, Dependencies, DependencyItem};
+use pgmote_shared::{ApiError, DdlApplied, Definition, Dependencies, DependencyItem};
 
-use super::{ObjectRef, Ws, data_view::DataView, tree::kind_icon};
+use super::{
+    ObjectRef, TabKind, Ws,
+    data_view::DataView,
+    ops_view::{OpsPanel, has_ops},
+    tree::kind_icon,
+};
 use crate::{
     api,
     ui::{ErrorBox, copy_text},
@@ -18,6 +23,17 @@ pub fn kind_label(kind: &str) -> &'static str {
         "index" => "索引",
         "function" => "函式",
         "role" => "角色",
+        "sequence" => "序列",
+        "type" => "型別",
+        "domain" => "Domain",
+        "extension" => "擴充套件",
+        "matview" => "具體化檢視",
+        "constraint" => "約束",
+        "rule" => "規則",
+        "tablespace" => "表空間",
+        "collation" => "定序",
+        "cast" => "轉型",
+        "statistics" => "擴充統計",
         _ => "物件",
     }
 }
@@ -95,7 +111,9 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
     let dependencies = RwSignal::new(None::<Dependencies>);
     let error = RwSignal::new(None::<ApiError>);
     let has_data = matches!(object.kind.as_str(), "table" | "view");
-    // 0 資料、1 SQL 定義、2 相依關係
+    let ws = expect_context::<Ws>();
+    let with_ops = has_ops(&object.kind);
+    // 0 資料、1 SQL 定義、2 相依關係、3 操作
     let sub = RwSignal::new(if has_data { 0_u8 } else { 1 });
     let copied = RwSignal::new(false);
     let object = StoredValue::new(object);
@@ -128,6 +146,18 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
     };
     load();
 
+    let on_done = Callback::new(move |applied: DdlApplied| {
+        if applied.dropped {
+            let kind = TabKind::Object(object.get_value());
+            let id = ws.tabs.with_untracked(|tabs| tabs.iter().find(|tab| tab.kind == kind).map(|tab| tab.id));
+            if let Some(id) = id {
+                ws.close_tab(id);
+            }
+        } else {
+            load();
+        }
+    });
+
     let info = object.get_value();
     view! {
         <section class="object-view">
@@ -156,6 +186,14 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                 <button class="nav-btn" class:active=move || sub.get() == 2 on:click=move |_| sub.set(2)>
                     "相依關係"
                 </button>
+                {with_ops
+                    .then(|| {
+                        view! {
+                            <button class="nav-btn" class:active=move || sub.get() == 3 on:click=move |_| sub.set(3)>
+                                "操作"
+                            </button>
+                        }
+                    })}
             </nav>
             <ErrorBox error=error />
             {has_data
@@ -200,12 +238,20 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                                 items=found.dependents
                                 origin=object.get_value()
                             />
-                            <p class="muted small">"只列出資料庫、schema、資料表、檢視、索引、函式、角色七種物件。"</p>
+                            <p class="muted small">"列出可在物件樹開啟的物件種類。"</p>
                         }
                             .into_any()
                     }
                 }}
             </div>
+            {with_ops
+                .then(|| {
+                    view! {
+                        <div class="object-body" class:hidden=move || sub.get() != 3>
+                            <OpsPanel object=object.get_value() on_done=on_done />
+                        </div>
+                    }
+                })}
         </section>
     }
 }

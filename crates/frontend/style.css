@@ -1900,3 +1900,36 @@ table.data-edit .row-actions {
   stroke: var(--accent);
   stroke-width: 2;
 }
+
+/* 物件操作面板 */
+.ops-panel h3 {
+  margin: 12px 0 6px;
+}
+.op-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ops-panel label.check {
+  flex-direction: row;
+  gap: 6px;
+  align-items: center;
+  font-weight: 400;
+}
+.ops-panel label.check input {
+  width: auto;
+}
+.op-list .chip.danger {
+  color: var(--danger);
+}
+.op-form {
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.create-form .field.wide {
+  flex-basis: 100%;
+}
+.create-form .field.wide textarea {
+  width: 100%;
+}

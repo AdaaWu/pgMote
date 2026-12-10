@@ -11,9 +11,30 @@ use crate::api::{self, ApiResult};
 #[derive(Clone)]
 enum NodeKind {
     Database,
-    Schema { db: String, oid: u32 },
-    Group { db: String, schema_oid: u32, kind: &'static str },
-    Table { db: String, oid: u32 },
+    Schema {
+        db: String,
+        oid: u32,
+    },
+    Group {
+        db: String,
+        schema_oid: u32,
+        kind: &'static str,
+    },
+    Table {
+        db: String,
+        oid: u32,
+    },
+    /// 資料表下的索引、約束、規則、分割區
+    TableGroup {
+        db: String,
+        table_oid: u32,
+        kind: &'static str,
+    },
+    /// 資料庫下的擴充套件、轉型與連線下的表空間
+    DbGroup {
+        db: String,
+        kind: &'static str,
+    },
     Roles,
     Leaf,
 }
@@ -38,6 +59,17 @@ pub fn kind_icon(kind: &str) -> &'static str {
         "index" => "I",
         "function" => "ƒ",
         "role" => "R",
+        "sequence" => "#",
+        "type" => "Ty",
+        "domain" => "D",
+        "extension" => "E",
+        "matview" => "M",
+        "constraint" => "C",
+        "rule" => "Ru",
+        "tablespace" => "TS",
+        "collation" => "Co",
+        "cast" => "→",
+        "statistics" => "St",
         _ => "·",
     }
 }
@@ -48,6 +80,15 @@ fn rows_note(rows: Option<i64>) -> Option<String> {
         n if n >= 1_000 => format!("約 {:.1}k 列", n as f64 / 1e3),
         n => format!("約 {n} 列"),
     })
+}
+
+fn group(label: &str, kind: NodeKind) -> NodeData {
+    NodeData { label: label.to_owned(), note: None, icon: "", dim: false, kind, target: None }
+}
+
+/// 舊版端點列出的種類，其餘走結構類清單端點
+fn listed_by_objects(kind: &str) -> bool {
+    matches!(kind, "table" | "view" | "function")
 }
 
 async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<NodeData>> {
@@ -77,21 +118,32 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
                     kind: NodeKind::Schema { db: db.to_owned(), oid: s.oid },
                     target: target(db, "schema", s.oid, s.name),
                 })
+                .chain([
+                    group("擴充套件", NodeKind::DbGroup { db: db.to_owned(), kind: "extension" }),
+                    group("轉型", NodeKind::DbGroup { db: db.to_owned(), kind: "cast" }),
+                ])
                 .collect())
         }
-        NodeKind::Schema { db, oid } => Ok([("table", "資料表"), ("view", "檢視"), ("function", "函式")]
-            .into_iter()
-            .map(|(kind, label)| NodeData {
-                label: label.to_owned(),
-                note: None,
-                icon: "",
-                dim: false,
-                kind: NodeKind::Group { db: db.clone(), schema_oid: *oid, kind },
-                target: None,
-            })
-            .collect()),
+        NodeKind::Schema { db, oid } => Ok([
+            ("table", "資料表"),
+            ("view", "檢視"),
+            ("matview", "具體化檢視"),
+            ("function", "函式"),
+            ("sequence", "序列"),
+            ("type", "型別"),
+            ("domain", "Domain"),
+            ("collation", "定序"),
+            ("statistics", "擴充統計"),
+        ]
+        .into_iter()
+        .map(|(kind, label)| group(label, NodeKind::Group { db: db.clone(), schema_oid: *oid, kind }))
+        .collect()),
         NodeKind::Group { db, schema_oid, kind } => {
-            let url = format!("{base}/db/{}/schemas/{schema_oid}/objects?kind={kind}", api::enc(db));
+            let url = if listed_by_objects(kind) {
+                format!("{base}/db/{}/schemas/{schema_oid}/objects?kind={kind}", api::enc(db))
+            } else {
+                format!("{base}/db/{}/list?kind={kind}&parent={schema_oid}", api::enc(db))
+            };
             let list = api::get::<Items<ObjectItem>>(&url).await?;
             Ok(list
                 .items
@@ -103,7 +155,7 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
                     };
                     NodeData {
                         label: label.clone(),
-                        note: rows_note(o.estimated_rows),
+                        note: o.note.clone().or_else(|| rows_note(o.estimated_rows)),
                         icon: kind_icon(kind),
                         dim: false,
                         kind: if *kind == "table" {
@@ -117,6 +169,48 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
                 .collect())
         }
         NodeKind::Table { db, oid } => {
+            Ok([("index", "索引"), ("constraint", "約束"), ("rule", "規則"), ("partition", "分割區")]
+                .into_iter()
+                .map(|(kind, label)| group(label, NodeKind::TableGroup { db: db.clone(), table_oid: *oid, kind }))
+                .collect())
+        }
+        NodeKind::TableGroup { db, table_oid, kind } if *kind != "index" => {
+            let url = format!("{base}/db/{}/list?kind={kind}&parent={table_oid}", api::enc(db));
+            let list = api::get::<Items<ObjectItem>>(&url).await?;
+            let partition = *kind == "partition";
+            Ok(list
+                .items
+                .into_iter()
+                .map(|o| {
+                    let open_kind = if partition { "table" } else { kind };
+                    NodeData {
+                        label: o.name.clone(),
+                        note: o.note.clone(),
+                        icon: kind_icon(open_kind),
+                        dim: false,
+                        kind: if partition { NodeKind::Table { db: db.clone(), oid: o.oid } } else { NodeKind::Leaf },
+                        target: target(db, open_kind, o.oid, o.name),
+                    }
+                })
+                .collect())
+        }
+        NodeKind::DbGroup { db, kind } => {
+            let url = format!("{base}/db/{}/list?kind={kind}", api::enc(db));
+            let list = api::get::<Items<ObjectItem>>(&url).await?;
+            Ok(list
+                .items
+                .into_iter()
+                .map(|o| NodeData {
+                    label: o.name.clone(),
+                    note: o.note.clone(),
+                    icon: kind_icon(kind),
+                    dim: false,
+                    kind: NodeKind::Leaf,
+                    target: target(db, kind, o.oid, o.name),
+                })
+                .collect())
+        }
+        NodeKind::TableGroup { db, table_oid: oid, .. } => {
             let url = format!("{base}/db/{}/tables/{oid}/indexes", api::enc(db));
             let list = api::get::<Items<IndexItem>>(&url).await?;
             Ok(list
@@ -411,8 +505,8 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
     };
     fetch();
 
-    let roles =
-        NodeData { label: "角色".into(), note: None, icon: "", dim: false, kind: NodeKind::Roles, target: None };
+    let roles = group("角色", NodeKind::Roles);
+    let tablespaces = group("表空間", NodeKind::DbGroup { db: link.database.clone(), kind: "tablespace" });
     let version = format!("PG {}", link.server_version);
 
     view! {
@@ -494,6 +588,7 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
                                 })
                                 .collect_view()}
                             <TreeNode link=stored.get_value() node=roles.clone() depth=0 current_db=current_db />
+                            <TreeNode link=stored.get_value() node=tablespaces.clone() depth=0 current_db=current_db />
                         </ul>
                     }
                         .into_any()

@@ -1,0 +1,613 @@
+//! 物件操作面板：依物件種類列出操作，預覽語句後執行
+
+use leptos::{prelude::*, task::spawn_local};
+use pgmote_shared::{ApiError, DdlApplied, DdlPreview, FieldError};
+use serde_json::{Map, Value};
+
+use super::ObjectRef;
+use crate::{api, ui::ErrorBox};
+
+/// 欄位的輸入方式與送出格式
+#[derive(Clone, Copy, PartialEq)]
+enum Ty {
+    /// 必填文字
+    Text,
+    /// 選填文字，空白送 null
+    Opt,
+    /// 必填多行文字
+    Area,
+    /// 選填多行文字
+    OptArea,
+    /// 選填整數
+    Num,
+    Bool,
+    /// 不變、是、否
+    Tri,
+    /// 下拉選單，第一項為預設值；空字串送 null
+    Pick(&'static [(&'static str, &'static str)]),
+    /// 每行一項
+    Lines,
+    /// 逗號分隔
+    Csv,
+}
+
+struct Field {
+    key: &'static str,
+    label: &'static str,
+    ty: Ty,
+}
+
+const fn f(key: &'static str, label: &'static str, ty: Ty) -> Field {
+    Field { key, label, ty }
+}
+
+struct Op {
+    action: &'static str,
+    label: &'static str,
+    danger: bool,
+    fields: &'static [Field],
+}
+
+const fn op(action: &'static str, label: &'static str, fields: &'static [Field]) -> Op {
+    Op { action, label, danger: false, fields }
+}
+
+const NAME: Field = f("name", "名稱", Ty::Text);
+
+const DROP: Op = Op {
+    action: "drop",
+    label: "刪除",
+    danger: true,
+    fields: &[f("cascade", "連帶刪除依賴它的物件（CASCADE）", Ty::Bool)],
+};
+const RENAME: Op = op("rename", "改名", &[f("name", "新名稱", Ty::Text)]);
+const OWNER: Op = op("owner", "變更擁有者", &[f("role", "新擁有者角色", Ty::Text)]);
+const SET_SCHEMA: Op = op("set_schema", "搬移 schema", &[f("schema", "目標 schema", Ty::Text)]);
+const COMMENT: Op = op("comment", "註解", &[f("text", "註解（留空即清除）", Ty::OptArea)]);
+
+const CREATE_SEQUENCE: Op = op(
+    "create_sequence",
+    "建立序列",
+    &[
+        NAME,
+        f(
+            "data_type",
+            "型別",
+            Ty::Pick(&[("", "預設 bigint"), ("smallint", "smallint"), ("integer", "integer"), ("bigint", "bigint")]),
+        ),
+        f("start", "起始值", Ty::Num),
+        f("increment", "遞增量", Ty::Num),
+        f("min", "最小值", Ty::Num),
+        f("max", "最大值", Ty::Num),
+        f("cache", "快取數", Ty::Num),
+        f("cycle", "到上限後循環（CYCLE）", Ty::Bool),
+    ],
+);
+const CREATE_ENUM: Op = op("create_enum", "建立列舉型別", &[NAME, f("labels", "列舉值（每行一個）", Ty::Lines)]);
+const CREATE_COMPOSITE: Op =
+    op("create_composite", "建立複合型別", &[NAME, f("attributes", "屬性（每行一個：名稱 型別）", Ty::Lines)]);
+const CREATE_RANGE: Op = op("create_range", "建立範圍型別", &[NAME, f("subtype", "元素型別，例如 numeric", Ty::Text)]);
+const CREATE_DOMAIN: Op = op(
+    "create_domain",
+    "建立 Domain",
+    &[
+        NAME,
+        f("base_type", "基底型別，例如 text", Ty::Text),
+        f("default", "預設值運算式", Ty::Opt),
+        f("not_null", "不可為空（NOT NULL）", Ty::Bool),
+        f("check", "檢查條件，例如 VALUE <> ''", Ty::OptArea),
+    ],
+);
+const CREATE_MATVIEW: Op = op(
+    "create_matview",
+    "建立具體化檢視",
+    &[NAME, f("query", "查詢（SELECT …）", Ty::Area), f("no_data", "先不填入資料（WITH NO DATA）", Ty::Bool)],
+);
+const CREATE_COLLATION: Op = op(
+    "create_collation",
+    "建立定序",
+    &[
+        NAME,
+        f("provider", "提供者", Ty::Pick(&[("icu", "icu"), ("libc", "libc")])),
+        f("locale", "地區設定，例如 zh-Hant-TW", Ty::Text),
+        f("nondeterministic", "非確定性比對（可忽略大小寫）", Ty::Bool),
+    ],
+);
+
+const CREATE_PARTITION: Op = op(
+    "create_partition",
+    "新增分割區",
+    &[NAME, f("bound", "分割範圍，例如 FOR VALUES FROM ('2026-01-01') TO ('2027-01-01') 或 DEFAULT", Ty::Text)],
+);
+const ATTACH_PARTITION: Op = op(
+    "attach_partition",
+    "掛上分割區",
+    &[f("table", "要掛上的資料表（schema.名稱）", Ty::Text), f("bound", "分割範圍", Ty::Text)],
+);
+const DETACH_PARTITION: Op = Op { action: "detach_partition", label: "從分割表卸離", danger: true, fields: &[] };
+const ADD_CONSTRAINT: Op = op(
+    "add_constraint",
+    "新增約束",
+    &[
+        NAME,
+        f(
+            "constraint_type",
+            "種類",
+            Ty::Pick(&[("check", "檢查"), ("unique", "唯一"), ("primary_key", "主鍵"), ("foreign_key", "外鍵")]),
+        ),
+        f("columns", "欄位（逗號分隔；唯一、主鍵、外鍵用）", Ty::Csv),
+        f("expression", "檢查條件（檢查用）", Ty::OptArea),
+        f("ref_table", "參照資料表 schema.名稱（外鍵用）", Ty::Opt),
+        f("ref_columns", "參照欄位（逗號分隔，留空用主鍵）", Ty::Csv),
+        f(
+            "on_delete",
+            "參照列刪除時（外鍵用）",
+            Ty::Pick(&[
+                ("", "預設"),
+                ("no_action", "NO ACTION"),
+                ("restrict", "RESTRICT"),
+                ("cascade", "CASCADE"),
+                ("set_null", "SET NULL"),
+                ("set_default", "SET DEFAULT"),
+            ]),
+        ),
+        f("not_valid", "不檢查既有資料（NOT VALID）", Ty::Bool),
+    ],
+);
+const CREATE_RULE: Op = op(
+    "create_rule",
+    "建立規則",
+    &[
+        NAME,
+        f(
+            "event",
+            "事件",
+            Ty::Pick(&[("insert", "INSERT"), ("update", "UPDATE"), ("delete", "DELETE"), ("select", "SELECT")]),
+        ),
+        f("condition", "條件（WHERE 後面的部分）", Ty::OptArea),
+        f("instead", "取代原本的動作（INSTEAD）", Ty::Bool),
+        f("command", "要執行的語句，或 NOTHING", Ty::Area),
+    ],
+);
+const CREATE_STATISTICS: Op = op(
+    "create_statistics",
+    "建立擴充統計",
+    &[
+        NAME,
+        f("kinds", "統計種類（ndistinct, dependencies, mcv；留空全部）", Ty::Csv),
+        f("columns", "欄位（至少兩個，逗號分隔）", Ty::Csv),
+    ],
+);
+
+const ALTER_SEQUENCE: Op = op(
+    "alter_sequence",
+    "修改序列",
+    &[
+        f("increment", "遞增量", Ty::Num),
+        f("min", "最小值", Ty::Num),
+        f("max", "最大值", Ty::Num),
+        f("cache", "快取數", Ty::Num),
+        f("restart", "從這個值重新開始", Ty::Num),
+        f("cycle", "循環", Ty::Tri),
+    ],
+);
+const ADD_ENUM_VALUE: Op = op(
+    "add_enum_value",
+    "新增列舉值",
+    &[f("label", "列舉值", Ty::Text), f("before", "放在這個值前面（留空放最後）", Ty::Opt)],
+);
+const RENAME_ENUM_VALUE: Op =
+    op("rename_enum_value", "改列舉值名稱", &[f("from", "原本的值", Ty::Text), f("to", "新的值", Ty::Text)]);
+const ADD_ATTRIBUTE: Op = op("add_attribute", "新增複合型別屬性", &[NAME, f("type_name", "型別", Ty::Text)]);
+const DROP_ATTRIBUTE: Op = Op {
+    action: "drop_attribute",
+    label: "刪除複合型別屬性",
+    danger: true,
+    fields: &[f("name", "屬性名稱", Ty::Text)],
+};
+const DOMAIN_DEFAULT: Op = op("domain_default", "設定預設值", &[f("default", "預設值運算式（留空即移除）", Ty::Opt)]);
+const DOMAIN_NOT_NULL: Op = op("domain_not_null", "設定不可為空", &[f("not_null", "不可為空（NOT NULL）", Ty::Bool)]);
+const ADD_DOMAIN_CHECK: Op =
+    op("add_domain_check", "新增檢查條件", &[NAME, f("expression", "檢查條件，例如 VALUE > 0", Ty::Area)]);
+const DROP_DOMAIN_CONSTRAINT: Op =
+    Op {
+        action: "drop_constraint", label: "刪除檢查條件", danger: true, fields: &[f("name", "條件名稱", Ty::Text)]
+    };
+const VALIDATE: Op = op("validate_constraint", "驗證既有資料（VALIDATE）", &[]);
+const UPDATE_EXTENSION: Op = op("update_extension", "升級版本", &[f("version", "目標版本（留空為最新）", Ty::Opt)]);
+const REFRESH: Op = op(
+    "refresh",
+    "重新整理資料",
+    &[
+        f("concurrently", "不鎖讀取（CONCURRENTLY，需要唯一索引）", Ty::Bool),
+        f("no_data", "清空資料（WITH NO DATA）", Ty::Bool),
+    ],
+);
+
+const CREATE_EXTENSION: Op = op(
+    "create_extension",
+    "安裝擴充套件",
+    &[
+        NAME,
+        f("schema", "安裝到 schema", Ty::Opt),
+        f("version", "版本（留空為預設）", Ty::Opt),
+        f("cascade", "一併安裝相依的擴充套件（CASCADE）", Ty::Bool),
+    ],
+);
+const CREATE_CAST: Op = op(
+    "create_cast",
+    "建立轉型",
+    &[
+        f("source", "來源型別", Ty::Text),
+        f("target", "目標型別", Ty::Text),
+        f("method", "轉換方式", Ty::Pick(&[("function", "用函式"), ("binary", "二進位相容"), ("inout", "經文字轉換")])),
+        f("function", "函式，例如 my_cast(text)（用函式時）", Ty::Opt),
+        f(
+            "context",
+            "使用時機",
+            Ty::Pick(&[("explicit", "只在明確轉型時"), ("assignment", "指派時"), ("implicit", "自動")]),
+        ),
+    ],
+);
+const CREATE_TABLESPACE: Op = op(
+    "create_tablespace",
+    "建立表空間",
+    &[NAME, f("location", "伺服器上的目錄絕對路徑", Ty::Text), f("owner", "擁有者（留空為自己）", Ty::Opt)],
+);
+
+/// 物件種類可做的操作；第一組是建立，第二組是修改與通用操作
+fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
+    let owner = matches!(
+        kind,
+        "table"
+            | "view"
+            | "matview"
+            | "sequence"
+            | "function"
+            | "schema"
+            | "type"
+            | "domain"
+            | "collation"
+            | "statistics"
+            | "tablespace"
+    );
+    let set_schema = matches!(
+        kind,
+        "table"
+            | "view"
+            | "matview"
+            | "sequence"
+            | "function"
+            | "type"
+            | "domain"
+            | "collation"
+            | "statistics"
+            | "extension"
+    );
+    let rename = !matches!(kind, "extension" | "cast" | "database" | "role");
+    let (create, own): (Vec<&'static Op>, Vec<&'static Op>) = match kind {
+        "database" => (vec![&CREATE_EXTENSION, &CREATE_CAST, &CREATE_TABLESPACE], vec![]),
+        "schema" => (
+            vec![
+                &CREATE_SEQUENCE,
+                &CREATE_ENUM,
+                &CREATE_COMPOSITE,
+                &CREATE_RANGE,
+                &CREATE_DOMAIN,
+                &CREATE_MATVIEW,
+                &CREATE_COLLATION,
+            ],
+            vec![],
+        ),
+        "table" => (
+            vec![&ADD_CONSTRAINT, &CREATE_RULE, &CREATE_STATISTICS, &CREATE_PARTITION, &ATTACH_PARTITION],
+            vec![&DETACH_PARTITION],
+        ),
+        "sequence" => (vec![], vec![&ALTER_SEQUENCE]),
+        "type" => (vec![], vec![&ADD_ENUM_VALUE, &RENAME_ENUM_VALUE, &ADD_ATTRIBUTE, &DROP_ATTRIBUTE]),
+        "domain" => (vec![], vec![&DOMAIN_DEFAULT, &DOMAIN_NOT_NULL, &ADD_DOMAIN_CHECK, &DROP_DOMAIN_CONSTRAINT]),
+        "constraint" => (vec![], vec![&VALIDATE]),
+        "extension" => (vec![], vec![&UPDATE_EXTENSION]),
+        "matview" => (vec![], vec![&REFRESH]),
+        _ => (vec![], vec![]),
+    };
+    let mut alter = own;
+    if kind == "database" || kind == "role" {
+        return (create, alter);
+    }
+    if rename {
+        alter.push(&RENAME);
+    }
+    if owner {
+        alter.push(&OWNER);
+    }
+    if set_schema {
+        alter.push(&SET_SCHEMA);
+    }
+    alter.push(&COMMENT);
+    alter.push(&DROP);
+    (create, alter)
+}
+
+pub fn has_ops(kind: &str) -> bool {
+    let (create, alter) = ops_for(kind);
+    !create.is_empty() || !alter.is_empty()
+}
+
+fn field_error(field: &str, message: &str) -> ApiError {
+    ApiError {
+        code: "validation_failed".into(),
+        message: "欄位格式不正確".into(),
+        fields: vec![FieldError { field: field.into(), message: message.into() }],
+        ..ApiError::default()
+    }
+}
+
+/// 把表單值組成操作的 JSON
+fn action_json(op: &Op, values: &[RwSignal<String>]) -> Result<Value, ApiError> {
+    let mut map = Map::new();
+    map.insert("action".into(), Value::String(op.action.into()));
+    for (field, value) in op.fields.iter().zip(values) {
+        let text = value.get_untracked();
+        let trimmed = text.trim();
+        let json = match field.ty {
+            Ty::Text | Ty::Area => Value::String(text.clone()),
+            Ty::Opt | Ty::OptArea => {
+                if trimmed.is_empty() {
+                    Value::Null
+                } else {
+                    Value::String(text.clone())
+                }
+            }
+            Ty::Num => {
+                if trimmed.is_empty() {
+                    Value::Null
+                } else {
+                    let number = trimmed.parse::<i64>().map_err(|_| field_error(field.key, "必須是整數"))?;
+                    Value::from(number)
+                }
+            }
+            Ty::Bool => Value::Bool(text == "true"),
+            Ty::Tri => match trimmed {
+                "true" => Value::Bool(true),
+                "false" => Value::Bool(false),
+                _ => Value::Null,
+            },
+            Ty::Pick(_) => {
+                if trimmed.is_empty() {
+                    Value::Null
+                } else {
+                    Value::String(trimmed.into())
+                }
+            }
+            Ty::Lines => Value::Array(
+                text.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| Value::String(l.into())).collect(),
+            ),
+            Ty::Csv => Value::Array(
+                text.split(',').map(str::trim).filter(|l| !l.is_empty()).map(|l| Value::String(l.into())).collect(),
+            ),
+        };
+        map.insert(field.key.into(), json);
+    }
+    Ok(Value::Object(map))
+}
+
+fn initial(ty: Ty) -> String {
+    match ty {
+        Ty::Pick(options) => options.first().map(|(value, _)| (*value).to_owned()).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+fn input(field: &'static Field, value: RwSignal<String>) -> AnyView {
+    match field.ty {
+        Ty::Bool => view! {
+            <label class="check">
+                <input
+                    type="checkbox"
+                    prop:checked=move || value.get() == "true"
+                    on:change=move |e| value.set(if event_target_checked(&e) { "true".into() } else { String::new() })
+                />
+                {field.label}
+            </label>
+        }
+        .into_any(),
+        Ty::Tri => view! {
+            <label class="field">
+                <span>{field.label}</span>
+                <select prop:value=move || value.get() on:change=move |e| value.set(event_target_value(&e))>
+                    <option value="">"不變"</option>
+                    <option value="true">"是"</option>
+                    <option value="false">"否"</option>
+                </select>
+            </label>
+        }
+        .into_any(),
+        Ty::Pick(options) => view! {
+            <label class="field">
+                <span>{field.label}</span>
+                <select prop:value=move || value.get() on:change=move |e| value.set(event_target_value(&e))>
+                    {options.iter().map(|(v, label)| view! { <option value=*v>{*label}</option> }).collect_view()}
+                </select>
+            </label>
+        }
+        .into_any(),
+        Ty::Area | Ty::OptArea | Ty::Lines => view! {
+            <label class="field wide">
+                <span>{field.label}</span>
+                <textarea
+                    class="mono"
+                    rows="4"
+                    prop:value=move || value.get()
+                    on:input=move |e| value.set(event_target_value(&e))
+                ></textarea>
+            </label>
+        }
+        .into_any(),
+        Ty::Text | Ty::Opt | Ty::Num | Ty::Csv => view! {
+            <label class="field">
+                <span>{field.label}</span>
+                <input
+                    class="mono"
+                    inputmode=if field.ty == Ty::Num { "numeric" } else { "text" }
+                    prop:value=move || value.get()
+                    on:input=move |e| value.set(event_target_value(&e))
+                />
+            </label>
+        }
+        .into_any(),
+    }
+}
+
+/// 一個操作的表單
+#[component]
+fn OpForm(op: &'static Op, object: ObjectRef, on_done: Callback<DdlApplied>) -> impl IntoView {
+    let values: Vec<RwSignal<String>> = op.fields.iter().map(|field| RwSignal::new(initial(field.ty))).collect();
+    let values = StoredValue::new(values);
+    let preview = RwSignal::new(None::<DdlPreview>);
+    let error = RwSignal::new(None::<ApiError>);
+    let busy = RwSignal::new(false);
+    let done = RwSignal::new(None::<DdlApplied>);
+
+    // 資料庫物件上的建立操作，要連到該資料庫執行且不帶對象
+    let (db, target) = if object.kind == "database" {
+        (object.name.clone(), Value::Null)
+    } else {
+        (object.db.clone(), serde_json::json!({ "kind": object.kind, "oid": object.oid }))
+    };
+    let base = format!("/api/links/{}/db/{}/ddl", api::enc(&object.link_id), api::enc(&db));
+    let base = StoredValue::new(base);
+    let target = StoredValue::new(target);
+
+    let body = move || -> Result<Value, ApiError> {
+        let action = values.with_value(|v| action_json(op, v))?;
+        Ok(serde_json::json!({ "target": target.get_value(), "action": action }))
+    };
+    let do_preview = move |_| {
+        error.set(None);
+        preview.set(None);
+        done.set(None);
+        let body = match body() {
+            Ok(body) => body,
+            Err(e) => return error.set(Some(e)),
+        };
+        busy.set(true);
+        spawn_local(async move {
+            match api::post::<_, DdlPreview>(&format!("{}/preview", base.get_value()), &body).await {
+                Ok(found) => preview.set(Some(found)),
+                Err(e) => error.set(Some(e)),
+            }
+            busy.set(false);
+        });
+    };
+    let do_apply = move |_| {
+        error.set(None);
+        let body = match body() {
+            Ok(body) => body,
+            Err(e) => return error.set(Some(e)),
+        };
+        busy.set(true);
+        spawn_local(async move {
+            match api::post::<_, DdlApplied>(&format!("{}/apply", base.get_value()), &body).await {
+                Ok(applied) => {
+                    preview.set(None);
+                    done.set(Some(applied.clone()));
+                    on_done.run(applied);
+                }
+                Err(e) => error.set(Some(e)),
+            }
+            busy.set(false);
+        });
+    };
+
+    view! {
+        <div class="op-form">
+            <div class="create-form">
+                {op.fields
+                    .iter()
+                    .enumerate()
+                    .map(|(i, field)| input(field, values.with_value(|v| v[i])))
+                    .collect_view()}
+            </div>
+            {op.fields.is_empty().then(|| view! { <p class="muted small">"這個操作不需要填寫欄位。"</p> })}
+            <ErrorBox error=error />
+            <div class="actions">
+                <button class="btn" disabled=move || busy.get() on:click=do_preview>
+                    "預覽語句"
+                </button>
+            </div>
+            {move || {
+                preview
+                    .get()
+                    .map(|found| {
+                        view! {
+                            <p class="muted small">{found.summary.clone()}</p>
+                            <pre class="code">{found.sql.clone()}</pre>
+                            <div class="actions">
+                                <button
+                                    class=if op.danger { "btn danger" } else { "btn primary" }
+                                    disabled=move || busy.get()
+                                    on:click=do_apply
+                                >
+                                    "確認並執行"
+                                </button>
+                            </div>
+                        }
+                    })
+            }}
+            {move || {
+                done.get().map(|applied| view! { <p class="notice ok">{format!("✓ 已完成：{}", applied.summary)}</p> })
+            }}
+        </div>
+    }
+}
+
+/// 物件分頁的「操作」子分頁
+#[component]
+pub fn OpsPanel(object: ObjectRef, on_done: Callback<DdlApplied>) -> impl IntoView {
+    let (create, alter) = ops_for(&object.kind);
+    let all: Vec<&'static Op> = create.iter().chain(alter.iter()).copied().collect();
+    let chosen = RwSignal::new(all.first().map(|op| op.action));
+    let object = StoredValue::new(object);
+
+    let buttons = move |list: Vec<&'static Op>| {
+        list.into_iter()
+            .map(|op| {
+                view! {
+                    <button
+                        class="chip pick"
+                        class:active=move || chosen.get() == Some(op.action)
+                        class:danger=op.danger
+                        on:click=move |_| chosen.set(Some(op.action))
+                    >
+                        {op.label}
+                    </button>
+                }
+            })
+            .collect_view()
+    };
+
+    view! {
+        <div class="ops-panel">
+            {(!create.is_empty())
+                .then(|| {
+                    view! {
+                        <h3>"建立"</h3>
+                        <div class="op-list">{buttons(create.clone())}</div>
+                    }
+                })}
+            {(!alter.is_empty())
+                .then(|| {
+                    view! {
+                        <h3>"修改"</h3>
+                        <div class="op-list">{buttons(alter.clone())}</div>
+                    }
+                })}
+            {move || {
+                let action = chosen.get()?;
+                let op = all.iter().find(|op| op.action == action).copied()?;
+                Some(view! { <OpForm op=op object=object.get_value() on_done=on_done /> })
+            }}
+        </div>
+    }
+}
