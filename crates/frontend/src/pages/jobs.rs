@@ -13,6 +13,8 @@ fn kind_label(kind: &str) -> &'static str {
         "maintenance" => "維護",
         "import" => "匯入",
         "export" => "匯出",
+        "backup" => "備份",
+        "restore" => "還原",
         _ => "其他",
     }
 }
@@ -91,7 +93,7 @@ pub fn JobsView() -> impl IntoView {
             <header class="page-head">
                 <h1>"背景程序"</h1>
             </header>
-            <p class="muted">"維護操作與資料匯入匯出會在這裡列出；點一列可看伺服器輸出。登出後清單清空。"</p>
+            <p class="muted">"維護、匯入匯出、備份還原會在這裡列出；點一列可看伺服器輸出。登出後清單清空。"</p>
             <ErrorBox error=error />
             <div class="table-wrap">
                 <table class="data">

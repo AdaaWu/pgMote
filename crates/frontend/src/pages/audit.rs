@@ -25,6 +25,9 @@ const EVENTS: &[(&str, &str)] = &[
     ("ddl.changed", "物件操作"),
     ("data.imported", "匯入資料"),
     ("data.exported", "匯出資料"),
+    ("backup.created", "建立備份"),
+    ("backup.restored", "還原備份"),
+    ("backup.deleted", "刪除備份檔"),
 ];
 
 fn event_label(code: &str) -> &str {

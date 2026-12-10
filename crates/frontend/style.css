@@ -1946,3 +1946,10 @@ pre.job-output {
     overflow: auto;
     white-space: pre-wrap;
 }
+
+/* 備份檔清單的列操作 */
+table.data td.row-actions {
+    display: flex;
+    gap: 6px;
+    white-space: nowrap;
+}
