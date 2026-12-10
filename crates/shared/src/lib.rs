@@ -1174,6 +1174,49 @@ pub struct DdlPreview {
     pub summary: String,
 }
 
+/// 結構比對：一邊的位置
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompareSide {
+    pub link_id: String,
+    pub database: String,
+    pub schema: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompareRequest {
+    pub source: CompareSide,
+    pub target: CompareSide,
+    #[serde(default)]
+    pub include_drops: bool,
+}
+
+/// 結構比對：一個物件的結果；status 為 only_source、only_target、different、same
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompareItem {
+    pub kind: String,
+    pub name: String,
+    pub status: String,
+    pub source_sql: Option<String>,
+    pub target_sql: Option<String>,
+    pub statements: Vec<String>,
+    pub destructive: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompareSummary {
+    pub only_source: u32,
+    pub only_target: u32,
+    pub different: u32,
+    pub same: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompareResult {
+    pub items: Vec<CompareItem>,
+    pub summary: CompareSummary,
+    pub script: String,
+}
+
 /// ERD：資料表欄位
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErdColumn {

@@ -636,6 +636,7 @@ flowchart TD
 | 86 | GET | `/api/links/{lid}/remote/{file}` | 透過 SSH 讀遠端設定檔（P3） | 31.5、31.8 |
 | 87 | POST | `/api/links/{lid}/remote/{file}/preview` | 預覽遠端設定檔的差異（P3） | 31.6 |
 | 88 | POST | `/api/links/{lid}/remote/{file}/apply` | 套用遠端設定檔（P3） | 31.6–31.7 |
+| 89 | POST | `/api/compare` | 比對兩個 schema 並產生同步腳本（P4） | 32.1–32.9 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`。
 
@@ -2295,6 +2296,64 @@ POST /api/links/{lid}/db/{db}/ddl/job
 - 連線編輯視窗多一個「SSH」區塊：填主機、帳號、私鑰或密碼 → 按「測試並確認主機」→ 顯示指紋，使用者按確認才記住。
 - 伺服器頁新增「遠端設定檔」分頁：選存取規則檔或參數檔 → 文字編輯 → 預覽差異 → 套用；指紋不符時顯示新舊指紋並停止。
 
+#### 89 結構比對（P4）
+
+**用途**：比對「來源」與「目標」兩個 schema，列出差異，並產生讓目標變成和來源一樣的同步腳本。只產生腳本，不替使用者執行；使用者自己貼到 SQL 分頁檢查後再跑。
+
+**Request Body**：
+
+```json
+{ "source": { "link_id": "abc", "database": "shop", "schema": "public" },
+  "target": { "link_id": "def", "database": "shop_staging", "schema": "public" },
+  "include_drops": false }
+```
+
+| 欄位 | 型別 | 必填 | 說明 |
+| --- | --- | :-: | --- |
+| source、target | object | ✅ | 各自的連線代號、資料庫名稱、schema 名稱；兩邊可以是不同伺服器 |
+| include_drops | boolean | — | 預設 false：會刪除物件或欄位的語句在腳本裡以註解呈現；true 才輸出成可執行的語句 |
+
+**Response (200)**：
+
+```json
+{ "items": [ { "kind": "table", "name": "orders", "status": "different",
+               "source_sql": "CREATE TABLE …", "target_sql": "CREATE TABLE …",
+               "statements": [ "ALTER TABLE \"public\".\"orders\" ADD COLUMN \"note\" text;" ],
+               "destructive": false } ],
+  "summary": { "only_source": 1, "only_target": 0, "different": 2, "same": 14 },
+  "script": "-- pgMote 結構同步腳本 …\nBEGIN;\n…\nCOMMIT;\n" }
+```
+
+| 欄位 | 說明 |
+| --- | --- |
+| kind | `table`、`view`、`matview`、`sequence`、`function`、`type`、`domain` |
+| name | 物件名稱，不含 schema；函式含參數型別，例如 `total(integer)` |
+| status | `only_source`（只有來源有）、`only_target`（只有目標有）、`different`、`same` |
+| source_sql、target_sql | 兩邊的建立語句；不存在的一邊為 null |
+| statements | 讓目標變成和來源一樣的語句，一律指向目標的 schema；`same` 為空陣列 |
+| destructive | statements 裡有刪除物件或欄位的語句 |
+
+**比對規則**
+
+- 物件以種類加名稱配對。兩邊 schema 名稱不同時，先把來源定義裡的 schema 名稱換成目標的再比較。
+- 資料表逐項比較，產生最小的修改語句：
+  - 欄位：新增、刪除（破壞性）、改型別、設定或取消不可為空、設定或取消預設值。
+  - 約束、索引、觸發器：以名稱配對，定義不同就先刪再建。
+  - 資料表只有一邊有：`only_source` 輸出完整建立語句（含索引與約束）；`only_target` 輸出 DROP TABLE（破壞性）。
+- 檢視、函式：定義不同時輸出 CREATE OR REPLACE。實體化檢視、型別、網域、序列：定義不同時先刪再建（破壞性）；序列只比較定義，不比較目前的值。
+- 腳本順序：型別與網域 → 序列 → 資料表建立與欄位修改 → 約束與索引 → 函式 → 檢視 → 觸發器 → 刪除；整份包在一個交易裡。
+- 所有名稱加引號；語句內容只來自資料庫回報的定義，不接受使用者輸入的片段。
+
+**錯誤**
+
+| 狀態 | 情況 |
+| --- | --- |
+| 404 | 連線代號不屬於這個登入階段，或 schema 不存在 |
+| 422 | 來源與目標完全相同；任一邊物件超過 2000 個；名稱空白或超過 63 位元組 |
+| 502 | 資料庫回報錯誤 |
+
+**畫面**：頂列新增「結構比對」頁。上方左右兩組選單（連線、資料庫、schema）加「包含刪除語句」勾選與「比對」按鈕；下方是差異清單（可依狀態篩選，預設隱藏相同的），點一列在下方並排顯示兩邊的建立語句；最下面是同步腳本，可複製或下載。
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -2954,6 +3013,20 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 31.9 | 私鑰錯誤、密碼錯誤 | 502 說明驗證失敗；日誌沒有憑證 |
 | 31.10 | 兩邊同時改同一個檔 | 後套用的回 409 |
 
+### 32 結構比對（P4）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 32.1 | 兩個內容相同的 schema | 全部 same，腳本沒有修改語句 |
+| 32.2 | 來源多一張有索引與外鍵的表 | only_source；腳本含建立語句、索引與外鍵 |
+| 32.3 | 目標多一張表；include_drops 為 false 與 true | 前者 DROP 是註解，後者是語句；destructive 為 true |
+| 32.4 | 同一張表：來源多一欄、改型別、改不可為空、改預設值 | 各自對應的 ALTER 語句 |
+| 32.5 | 檢視與函式定義不同 | CREATE OR REPLACE |
+| 32.6 | 把 include_drops 的腳本在目標執行後再比一次 | 全部 same |
+| 32.7 | 來源在 PostgreSQL 18、目標在 14 | 能比對；同樣內容判為 same |
+| 32.8 | 來源與目標相同；別人的連線代號 | 422；404 |
+| 32.9 | 表名與欄位名含雙引號、單引號、分號 | 腳本裡名稱都加引號；執行後再比全部 same，標記表還在 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -3006,6 +3079,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-11 · Claude（34）（1 則）
+
+- P4 結構比對：比對兩個 schema 並產生同步腳本，只產生不執行；新增端點 89 與驗收條件 32。
+  📍 [結構比對](#89-結構比對p4)
 
 ### 2026-12-11 · Claude（33）（1 則）
 
