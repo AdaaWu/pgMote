@@ -7,6 +7,7 @@ use super::{
     ObjectRef, TabKind, Ws,
     data_view::DataView,
     ops_view::{OpsPanel, has_ops},
+    transfer_view::TransferView,
     tree::kind_icon,
 };
 use crate::{
@@ -127,7 +128,8 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
     let has_data = matches!(object.kind.as_str(), "table" | "view");
     let ws = expect_context::<Ws>();
     let with_ops = has_ops(&object.kind);
-    // 0 資料、1 SQL 定義、2 相依關係、3 操作
+    let with_transfer = matches!(object.kind.as_str(), "table" | "view" | "matview" | "foreign_table");
+    // 0 資料、1 SQL 定義、2 相依關係、3 操作、4 匯入匯出
     let sub = RwSignal::new(if has_data { 0_u8 } else { 1 });
     let copied = RwSignal::new(false);
     let object = StoredValue::new(object);
@@ -208,6 +210,14 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                             </button>
                         }
                     })}
+                {with_transfer
+                    .then(|| {
+                        view! {
+                            <button class="nav-btn" class:active=move || sub.get() == 4 on:click=move |_| sub.set(4)>
+                                "匯入匯出"
+                            </button>
+                        }
+                    })}
             </nav>
             <ErrorBox error=error />
             {has_data
@@ -263,6 +273,14 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                     view! {
                         <div class="object-body" class:hidden=move || sub.get() != 3>
                             <OpsPanel object=object.get_value() on_done=on_done />
+                        </div>
+                    }
+                })}
+            {with_transfer
+                .then(|| {
+                    view! {
+                        <div class="object-body" class:hidden=move || sub.get() != 4>
+                            <TransferView object=object.get_value() />
                         </div>
                     }
                 })}
