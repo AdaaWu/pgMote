@@ -8,6 +8,7 @@ use crate::{
         audit::AuditView,
         auth::{PasswordDialog, logout},
         backups::BackupsView,
+        erd::ErdView,
         jobs::JobsView,
         server::ServerView,
     },
@@ -26,10 +27,11 @@ pub fn Shell() -> impl IntoView {
     let on_jobs = move || route.get() == "/jobs";
     let on_backups = move || route.get() == "/backups";
     let on_server = move || route.get() == "/server";
+    let on_erd = move || route.get() == "/erd";
 
     Effect::new(move |_| {
         let path = route.get();
-        if path != "/" && path != "/audit" && path != "/jobs" && path != "/backups" && path != "/server" {
+        if path != "/" && path != "/audit" && path != "/jobs" && path != "/backups" && path != "/server" && path != "/erd" {
             navigate("/");
         }
     });
@@ -39,7 +41,7 @@ pub fn Shell() -> impl IntoView {
             <header class="topbar">
                 <Brand />
                 <nav>
-                    <button class="nav-btn" class:active=move || !on_audit() && !on_jobs() && !on_backups() && !on_server() on:click=move |_| navigate("/")>
+                    <button class="nav-btn" class:active=move || !on_audit() && !on_jobs() && !on_backups() && !on_server() && !on_erd() on:click=move |_| navigate("/")>
                         "工作區"
                     </button>
                     <button class="nav-btn" class:active=on_audit on:click=move |_| navigate("/audit")>
@@ -53,6 +55,9 @@ pub fn Shell() -> impl IntoView {
                     </button>
                     <button class="nav-btn" class:active=on_server on:click=move |_| navigate("/server")>
                         "伺服器"
+                    </button>
+                    <button class="nav-btn" class:active=on_erd on:click=move |_| navigate("/erd")>
+                        "ERD"
                     </button>
                 </nav>
                 <div class="topbar-end">
@@ -68,7 +73,7 @@ pub fn Shell() -> impl IntoView {
                 </div>
             </header>
             <div class="shell-body">
-                <div class="shell-pane" class:hidden=move || on_audit() || on_jobs() || on_backups() || on_server()>
+                <div class="shell-pane" class:hidden=move || on_audit() || on_jobs() || on_backups() || on_server() || on_erd()>
                     <Workspace />
                 </div>
                 <Show when=on_audit>
@@ -84,6 +89,11 @@ pub fn Shell() -> impl IntoView {
                 <Show when=on_backups>
                     <div class="shell-pane">
                         <BackupsView />
+                    </div>
+                </Show>
+                <Show when=on_erd>
+                    <div class="shell-pane">
+                        <ErdView />
                     </div>
                 </Show>
                 <Show when=on_server>

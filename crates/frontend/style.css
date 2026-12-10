@@ -1992,3 +1992,22 @@ td.query-cell {
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+
+/* ERD */
+.erd-canvas {
+    overflow: auto;
+    max-height: 70vh;
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+    border-radius: 8px;
+    margin: 8px 0 16px;
+    user-select: none;
+}
+.erd-canvas g[data-oid] {
+    cursor: move;
+}
+textarea.erd-design {
+    width: 100%;
+}
+.page.wide {
+    max-width: none;
+}
