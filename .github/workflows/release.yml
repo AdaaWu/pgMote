@@ -90,6 +90,8 @@ jobs:
           mkdir -p docker/bin/amd64 docker/bin/arm64
           install -m 0755 artifacts/pgmote-linux-x86_64 docker/bin/amd64/pgmote
           install -m 0755 artifacts/pgmote-linux-arm64 docker/bin/arm64/pgmote
+      - name: 映像檔名稱改小寫
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pgmote" >> "$GITHUB_ENV"
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - name: 登入 GitHub 容器庫
@@ -105,7 +107,7 @@ jobs:
           context: docker
           platforms: linux/amd64,linux/arm64
           push: ${{ startsWith(github.ref, 'refs/tags/v') }}
-          tags: ghcr.io/${{ github.repository_owner }}/pgmote:${{ github.ref_name }}
+          tags: ${{ env.IMAGE }}:${{ github.ref_name }}
       - name: 驗證映像檔以非 root 執行
         run: |
           docker buildx build --load --platform linux/amd64 -t pgmote:check docker
