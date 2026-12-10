@@ -1,7 +1,10 @@
 //! 使用者與網段精靈分頁
 
 use leptos::{prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, DatabaseItem, Items, SchemaItem, WizardApplied, WizardPreview, WizardRequest};
+use pgmote_shared::{
+    ApiError, DatabaseItem, HbaApplied, HbaApplyRequest, HbaFile, HbaInsert, HbaInsertRequest, Items, SchemaItem,
+    WizardApplied, WizardPreview, WizardRequest,
+};
 
 use crate::{
     api,
@@ -52,6 +55,122 @@ fn CopyLine(#[prop(into)] label: String, text: String) -> impl IntoView {
                 {move || if copied.get() { "已複製" } else { "複製" }}
             </button>
         </div>
+    }
+}
+
+/// 同機模式：把規則行放進規則檔，確認差異後安全套用
+#[component]
+fn DirectApply(link_id: String, line: String) -> impl IntoView {
+    let link_id = StoredValue::new(link_id);
+    let line = StoredValue::new(line);
+    let same_host = RwSignal::new(false);
+    let proposal = RwSignal::new(None::<HbaInsert>);
+    let done = RwSignal::new(None::<HbaApplied>);
+    let error = RwSignal::new(None::<ApiError>);
+    let busy = RwSignal::new(false);
+    let url = move |tail: &str| format!("/api/links/{}/hba{tail}", api::enc(&link_id.get_value()));
+
+    spawn_local(async move {
+        if let Ok(file) = api::get::<HbaFile>(&url("/file")).await {
+            same_host.set(file.mode == "same_host");
+        }
+    });
+    let propose = move |_| {
+        error.set(None);
+        busy.set(true);
+        spawn_local(async move {
+            match api::post::<_, HbaInsert>(&url("/insert"), &HbaInsertRequest { line: line.get_value() }).await {
+                Ok(out) => proposal.set(Some(out)),
+                Err(e) => error.set(Some(e)),
+            }
+            busy.set(false);
+        });
+    };
+    let confirm = move |_| {
+        let Some(plan) = proposal.get_untracked() else { return };
+        error.set(None);
+        busy.set(true);
+        spawn_local(async move {
+            let body = HbaApplyRequest { content: plan.content, base_sha256: plan.base_sha256 };
+            match api::post::<_, HbaApplied>(&url("/apply"), &body).await {
+                Ok(out) => {
+                    proposal.set(None);
+                    done.set(Some(out));
+                }
+                Err(e) => error.set(Some(e)),
+            }
+            busy.set(false);
+        });
+    };
+
+    view! {
+        <Show when=move || same_host.get()>
+            <div class="direct-apply">
+                <h2>"同機模式：直接加入規則檔"</h2>
+                <ErrorBox error=error />
+                {move || match (done.get(), proposal.get()) {
+                    (Some(out), _) => {
+                        view! {
+                            <p class="notice ok">
+                                "✓ 規則已加入並重新載入，新連線驗證成功。原檔備份在 "
+                                <code class="mono">{out.backup.unwrap_or_default()}</code>
+                            </p>
+                        }
+                            .into_any()
+                    }
+                    (None, Some(plan)) => {
+                        let blocked = !plan.preview.errors.is_empty();
+                        view! {
+                            <p>{format!("新規則會放在第 {} 行，排在會擋掉它的規則之前：", plan.line_number)}</p>
+                            {plan
+                                .preview
+                                .shadowed
+                                .iter()
+                                .filter(|s| s.line == plan.line_number)
+                                .map(|s| {
+                                    view! {
+                                        <p class="notice warn">
+                                            {format!("⚠ 新規則會被第 {} 行遮蔽，不會生效", s.by_line)}
+                                        </p>
+                                    }
+                                })
+                                .collect_view()}
+                            <pre class="code diff">
+                                {plan
+                                    .preview
+                                    .diff
+                                    .iter()
+                                    .filter(|d| d.op != "same")
+                                    .map(|d| {
+                                        let (mark, class) = if d.op == "add" { ("+ ", "diff-add") } else { ("- ", "diff-remove") };
+                                        view! { <span class=class>{mark} {d.text.clone()} "\n"</span> }
+                                    })
+                                    .collect_view()}
+                            </pre>
+                            <div class="actions">
+                                <button class="btn primary" disabled=move || busy.get() || blocked on:click=confirm>
+                                    "確認並套用"
+                                </button>
+                            </div>
+                        }
+                            .into_any()
+                    }
+                    (None, None) => {
+                        view! {
+                            <p class="muted small">
+                                "pgMote 可以直接修改這台伺服器的規則檔：先備份、寫入、重新載入並驗證，失敗會自動還原。"
+                            </p>
+                            <div class="actions">
+                                <button class="btn primary" disabled=move || busy.get() on:click=propose>
+                                    "加入規則檔並重新載入"
+                                </button>
+                            </div>
+                        }
+                            .into_any()
+                    }
+                }}
+            </div>
+        </Show>
     }
 }
 
@@ -314,7 +433,16 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
                             view! {
                                 <div class="wizard-preview">
                                     <p class="notice ok">{format!("✓ 已執行 {} 句語句，使用者與授權已建立", out.executed)}</p>
-                                    <h2>"接著手動完成存取規則"</h2>
+                                    {out
+                                        .warnings
+                                        .iter()
+                                        .map(|w| view! { <p class="notice warn">"⚠ " {w.message.clone()}</p> })
+                                        .collect_view()}
+                                    {out
+                                        .hba_line
+                                        .clone()
+                                        .map(|line| view! { <DirectApply link_id=link_id.get_value() line=line /> })}
+                                    <h2>"或手動完成存取規則"</h2>
                                     <ol class="steps">
                                         <li>
                                             "在伺服器的存取規則檔加入這一行，放在會擋掉它的規則之前："

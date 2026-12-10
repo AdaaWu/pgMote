@@ -1528,3 +1528,15 @@ label.small-label {
 .code.diff .diff-remove {
   color: var(--danger);
 }
+
+.direct-apply {
+  margin: 12px 0 20px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+}
+
+.direct-apply h2 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
