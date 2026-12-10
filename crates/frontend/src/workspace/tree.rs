@@ -73,6 +73,9 @@ pub fn kind_icon(kind: &str) -> &'static str {
         "trigger" => "Tg",
         "event_trigger" => "Ev",
         "language" => "L",
+        "policy" => "Po",
+        "publication" => "Pb",
+        "subscription" => "Sb",
         _ => "·",
     }
 }
@@ -126,6 +129,8 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
                     group("轉型", NodeKind::DbGroup { db: db.to_owned(), kind: "cast" }),
                     group("事件觸發器", NodeKind::DbGroup { db: db.to_owned(), kind: "event_trigger" }),
                     group("程序語言", NodeKind::DbGroup { db: db.to_owned(), kind: "language" }),
+                    group("發布", NodeKind::DbGroup { db: db.to_owned(), kind: "publication" }),
+                    group("訂閱", NodeKind::DbGroup { db: db.to_owned(), kind: "subscription" }),
                 ])
                 .collect())
         }

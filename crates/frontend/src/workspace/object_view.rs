@@ -37,6 +37,9 @@ pub fn kind_label(kind: &str) -> &'static str {
         "trigger" => "觸發器",
         "event_trigger" => "事件觸發器",
         "language" => "程序語言",
+        "policy" => "原則",
+        "publication" => "發布",
+        "subscription" => "訂閱",
         _ => "物件",
     }
 }

@@ -341,6 +341,65 @@ const CREATE_LANGUAGE: Op = op(
     ],
 );
 
+const CREATE_POLICY: Op = op(
+    "create_policy",
+    "建立原則",
+    &[
+        NAME,
+        f(
+            "command",
+            "適用指令",
+            Ty::Pick(&[
+                ("all", "ALL"),
+                ("select", "SELECT"),
+                ("insert", "INSERT"),
+                ("update", "UPDATE"),
+                ("delete", "DELETE"),
+            ]),
+        ),
+        f("permissive", "寬鬆型（不勾為限制型，須同時符合）", Ty::Bool),
+        f("roles", "套用角色（逗號分隔，留空為 PUBLIC）", Ty::Csv),
+        f("using", "USING：可看到或可改的列，例如 owner = current_user", Ty::OptArea),
+        f("with_check", "WITH CHECK：寫入的新列必須符合", Ty::OptArea),
+    ],
+);
+const ROW_SECURITY: Op = op(
+    "row_security",
+    "列層級安全",
+    &[f("enabled", "開啟列層級安全", Ty::Bool), f("force", "連擁有者也受原則限制（FORCE）", Ty::Bool)],
+);
+const CREATE_PUBLICATION: Op = op(
+    "create_publication",
+    "建立發布",
+    &[
+        NAME,
+        f("all_tables", "發布全部資料表", Ty::Bool),
+        f("tables", "資料表（schema.名稱，逗號分隔）", Ty::Csv),
+        f("publish", "發布的變更（insert, update, delete, truncate；留空全部）", Ty::Csv),
+    ],
+);
+const PUBLICATION_ADD: Op = op("publication_add_table", "加入資料表", &[f("table", "資料表 schema.名稱", Ty::Text)]);
+const PUBLICATION_DROP: Op = Op {
+    action: "publication_drop_table",
+    label: "移除資料表",
+    danger: true,
+    fields: &[f("table", "資料表 schema.名稱", Ty::Text)],
+};
+const CREATE_SUBSCRIPTION: Op = op(
+    "create_subscription",
+    "建立訂閱",
+    &[
+        NAME,
+        f("conninfo", "來源連線字串，例如 host=10.0.0.5 dbname=shop user=repl password=…", Ty::Text),
+        f("publications", "來源的發布名稱（逗號分隔）", Ty::Csv),
+        f("connect", "立即連線、建立複寫槽並開始同步", Ty::Bool),
+    ],
+);
+const ENABLE_SUBSCRIPTION: Op =
+    op("enable_subscription", "啟用或停用", &[f("enabled", "啟用（不勾即停用）", Ty::Bool)]);
+const REFRESH_SUBSCRIPTION: Op = op("refresh_subscription", "重新讀取來源資料表清單", &[]);
+const DETACH_SLOT: Op = Op { action: "detach_slot", label: "解除複寫槽", danger: true, fields: &[] };
+
 /// 物件種類可做的操作；第一組是建立，第二組是修改與通用操作
 fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
     let owner = matches!(
@@ -358,6 +417,8 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
             | "tablespace"
             | "event_trigger"
             | "language"
+            | "publication"
+            | "subscription"
     );
     let set_schema = matches!(
         kind,
@@ -374,9 +435,18 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
     );
     let rename = !matches!(kind, "extension" | "cast" | "database" | "role");
     let (create, own): (Vec<&'static Op>, Vec<&'static Op>) = match kind {
-        "database" => {
-            (vec![&CREATE_EXTENSION, &CREATE_CAST, &CREATE_TABLESPACE, &CREATE_EVENT_TRIGGER, &CREATE_LANGUAGE], vec![])
-        }
+        "database" => (
+            vec![
+                &CREATE_EXTENSION,
+                &CREATE_CAST,
+                &CREATE_TABLESPACE,
+                &CREATE_EVENT_TRIGGER,
+                &CREATE_LANGUAGE,
+                &CREATE_PUBLICATION,
+                &CREATE_SUBSCRIPTION,
+            ],
+            vec![],
+        ),
         "schema" => (
             vec![
                 &CREATE_SEQUENCE,
@@ -396,6 +466,8 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
             vec![
                 &ADD_CONSTRAINT,
                 &CREATE_TRIGGER,
+                &CREATE_POLICY,
+                &ROW_SECURITY,
                 &CREATE_RULE,
                 &CREATE_STATISTICS,
                 &CREATE_PARTITION,
@@ -405,6 +477,8 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
         ),
         "view" => (vec![&CREATE_TRIGGER], vec![]),
         "trigger" => (vec![], vec![&ENABLE_TRIGGER]),
+        "publication" => (vec![], vec![&PUBLICATION_ADD, &PUBLICATION_DROP]),
+        "subscription" => (vec![], vec![&ENABLE_SUBSCRIPTION, &REFRESH_SUBSCRIPTION, &DETACH_SLOT]),
         "event_trigger" => (vec![], vec![&ENABLE_EVENT_TRIGGER]),
         "sequence" => (vec![], vec![&ALTER_SEQUENCE]),
         "type" => (vec![], vec![&ADD_ENUM_VALUE, &RENAME_ENUM_VALUE, &ADD_ATTRIBUTE, &DROP_ATTRIBUTE]),
