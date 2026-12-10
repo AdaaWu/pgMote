@@ -5,10 +5,12 @@ pub mod connect;
 pub mod create;
 pub mod ddl;
 pub mod ident;
+pub mod ops;
 pub mod passfile;
 pub mod pool;
 pub mod query;
 pub mod sqlscan;
+pub mod structure;
 pub mod tls;
 
 pub use tokio_postgres;

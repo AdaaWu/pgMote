@@ -447,6 +447,7 @@ flowchart TD
 | `wizard.applied` | 精靈執行語句成功或失敗 | 建立的使用者名稱與資料庫名稱 |
 | `data.edited` | 儲存資料表變更成功或失敗 | 資料表名稱與新增、修改、刪除筆數 |
 | `ddl.created` | 執行建立語句成功或失敗 | 物件種類與名稱 |
+| `ddl.changed` | 執行物件操作語句成功或失敗 | 操作名稱、物件種類與名稱 |
 | `hba.applied` | 套用規則檔成功或失敗 | 失敗階段；成功時為備份檔名 |
 
 - 只可新增：更新一律被觸發器擋下；刪除只允許發生時間早於 30 天前的列。
@@ -577,8 +578,11 @@ flowchart TD
 | 46 | POST | `/api/tabs/{tid}/explain` | 執行計畫（P2） | 16.2–16.3 |
 | 47 | GET、DELETE | `/api/history` | 查詢歷史（P2） | 16.4–16.5 |
 | 48 | GET、POST、PUT、DELETE | `/api/snippets`、`/api/snippets/{id}` | 常用語句（P2） | 16.6 |
+| 49 | GET | `/api/links/{lid}/db/{db}/list?kind=&parent=` | 列出結構類物件（P2） | 17.1–17.3 |
+| 50 | POST | `/api/links/{lid}/db/{db}/ddl/preview` | 預覽物件操作語句（P2） | 17.4–17.9 |
+| 51 | POST | `/api/links/{lid}/db/{db}/ddl/apply` | 執行物件操作語句（P2） | 17.10–17.12 |
 
-路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一。
+路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`。
 
 ### 詳細設計
 
@@ -1887,6 +1891,72 @@ DELETE /api/snippets/{id}
 
 **狀態碼**：`200`／`401`／`404`／`409 shortcut_taken`／`422`
 
+#### 49 列出結構類物件（P2）
+
+```
+GET /api/links/{lid}/db/{db}/list?kind=sequence&parent=2200
+```
+
+**Query**：`kind` 決定 `parent` 的意義。
+
+- schema 層：`sequence`、`type`、`domain`、`matview`、`collation`、`statistics`，`parent` 是 schema 的 oid。
+- 資料表層：`constraint`、`rule`、`partition`，`parent` 是資料表的 oid。
+- 資料庫層：`extension`、`cast`、`available_extension`，不帶 `parent`；`cast` 只列使用者建立的轉型。
+- 叢集層：`tablespace`，不帶 `parent`。
+
+**Response (200)**：與端點 18 相同的物件清單；`note` 是補充說明，例如型別種類、擴充套件版本、分割範圍。
+
+```json
+{ "items": [{ "oid": 16500, "kind": "sequence", "name": "order_no", "owner": "app", "signature": null, "estimated_rows": null, "note": "bigint" }] }
+```
+
+**狀態碼**：`200`／`401`／`404`／`422`／`502 pg_error`
+
+#### 50 預覽物件操作語句（P2）
+
+```
+POST /api/links/{lid}/db/{db}/ddl/preview
+```
+
+**Request**：`target` 是被操作的物件；建立類操作的 `target` 是上層物件（schema、資料表），建立擴充套件、轉型、表空間時為 `null`。伺服器用 oid 從 catalog 查出名稱，不接受前端送來的物件名稱。
+
+```json
+{
+  "target": { "kind": "sequence", "oid": 16500 },
+  "action": { "action": "alter_sequence", "increment": 10, "restart": 1000, "min": null, "max": null, "cache": null, "cycle": null }
+}
+```
+
+操作分三類：
+
+- 通用：`drop`（可選 `cascade`）、`rename`、`owner`、`set_schema`、`comment`。
+- 建立：`create_sequence`、`create_enum`、`create_composite`、`create_range`、`create_domain`、`create_extension`、`create_matview`、`create_partition`、`add_constraint`、`create_rule`、`create_tablespace`、`create_collation`、`create_cast`、`create_statistics`。
+- 修改：`alter_sequence`、`add_enum_value`、`rename_enum_value`、`add_attribute`、`drop_attribute`、`domain_default`、`domain_not_null`、`add_domain_check`、`drop_constraint`、`validate_constraint`、`update_extension`、`refresh`、`attach_partition`、`detach_partition`。
+
+**Response (200)**：
+
+```json
+{ "sql": "ALTER SEQUENCE \"app\".\"order_no\" INCREMENT BY 10 RESTART WITH 1000;", "summary": "修改序列 app.order_no" }
+```
+
+**狀態碼**：`200`／`401`／`404`／`422`／`502 pg_error`
+
+#### 51 執行物件操作語句（P2）
+
+```
+POST /api/links/{lid}/db/{db}/ddl/apply
+```
+
+**Request**：與端點 50 相同；伺服器重新產生語句，以單一語句執行，不接受前端送來的 SQL。
+
+**Response (200)**：
+
+```json
+{ "sql": "ALTER SEQUENCE ...", "summary": "修改序列 app.order_no", "dropped": false }
+```
+
+**狀態碼**：`200`／`401`／`404`／`422`／`502 pg_error`
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -1929,6 +1999,11 @@ DELETE /api/snippets/{id}
 | 常用語句名稱 | 1 到 100 字元 | 16.6 |
 | 常用語句內容 | 1 到 100000 位元組 | 16.6 |
 | 快捷鍵 | `Alt+1` 到 `Alt+9` 或空值，不可重複 | 16.6 |
+| 物件操作 | 操作必須在該物件種類的允許清單內 | 17.5 |
+| 運算式欄位（預設值、檢查條件、規則條件、分割範圍、查詢） | 1 到 100000 位元組；只能是一個語句 | 17.6 |
+| 分割範圍 | `FOR VALUES` 開頭或等於 `DEFAULT` | 17.6 |
+| 列舉值、擴充套件版本 | 1 到 63 位元組 | 17.4 |
+| 序列數值 | 64 位元整數；遞增量不可為 0 | 17.4 |
 
 ## 🎨 前端設計
 
@@ -2333,6 +2408,23 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 16.8 | 執行會 `RAISE NOTICE` 的語句 | 訊息分頁依序顯示通知與層級 |
 | 16.9 | 對查詢結果畫圖 | 選類別欄與數值欄，畫出長條圖或折線圖 |
 
+### 17 結構類物件（P2）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 17.1 | 展開 schema | 多出序列、型別、Domain、具體化檢視、定序、擴充統計六組，各自列出物件 |
+| 17.2 | 展開分割表與一般資料表 | 分割表列出分割區與範圍；資料表下有索引、約束、規則三組 |
+| 17.3 | 展開資料庫與連線 | 資料庫下有擴充套件與轉型；連線下有表空間 |
+| 17.4 | 對序列、列舉型別、Domain、擴充套件、具體化檢視、定序、擴充統計各做一次建立 | 預覽語句正確、名稱一律加引號；執行後出現在樹中 |
+| 17.5 | 對檢視送出 `alter_sequence` | 422；不執行任何語句 |
+| 17.6 | 檢查條件填 `true); DROP TABLE x; --` | 422 或 502，資料表 x 仍存在 |
+| 17.7 | 對資料表新增檢查、唯一、外鍵約束，再驗證與刪除 | 預覽為 `ALTER TABLE … ADD CONSTRAINT`，執行成功 |
+| 17.8 | 分割表新增分割區、卸離、再掛回 | 分割區清單隨之變動 |
+| 17.9 | 每種物件看 SQL 定義 | 定義可直接在空資料庫重放 |
+| 17.10 | 刪除有相依物件的序列，不勾連帶刪除 | 502 `pg_error`，提示有物件依賴它 |
+| 17.11 | 改名、改擁有者、搬 schema、加註解 | 定義隨之更新 |
+| 17.12 | 執行任一操作 | 稽核有 `ddl.changed`，含操作名稱與物件名稱 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -2385,6 +2477,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-10 · Claude（19）（1 則）
+
+- P2 結構類物件：序列、型別、Domain、擴充套件、具體化檢視、分割表、約束、規則、表空間、定序、轉型、擴充統計的檢視與操作；新增端點 49 到 51 與驗收條件 17。
+  📍 [列出結構類物件](#49-列出結構類物件p2)
 
 ### 2026-12-10 · Claude（18）（1 則）
 

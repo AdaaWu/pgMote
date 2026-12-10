@@ -10,6 +10,7 @@ mod connections;
 mod create;
 mod crypto;
 mod data;
+mod ddl_ops;
 mod error;
 mod guard;
 mod hba_file;
@@ -76,6 +77,9 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/db/{db}/editable", post(data::editable))
         .route("/links/{lid}/db/{db}/create/preview", post(create::preview))
         .route("/links/{lid}/db/{db}/create/apply", post(create::apply))
+        .route("/links/{lid}/db/{db}/list", get(ddl_ops::list))
+        .route("/links/{lid}/db/{db}/ddl/preview", post(ddl_ops::preview))
+        .route("/links/{lid}/db/{db}/ddl/apply", post(ddl_ops::apply))
         .route("/links/{lid}/hba", get(hba_view::list))
         .route("/links/{lid}/hba/file", get(hba_file::file))
         .route("/links/{lid}/hba/preview", post(hba_file::preview))

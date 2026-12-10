@@ -239,6 +239,9 @@ pub struct ObjectItem {
     pub owner: String,
     pub signature: Option<String>,
     pub estimated_rows: Option<i64>,
+    /// 補充說明，例如型別種類、擴充套件版本、分割範圍
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -690,4 +693,204 @@ pub struct ExplainResult {
     pub plan: String,
     pub analyze: bool,
     pub tx: String,
+}
+
+/// 物件操作的對象；伺服器用 oid 查出名稱
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DdlTarget {
+    pub kind: String,
+    pub oid: u32,
+}
+
+/// 物件操作：建立類的對象是上層物件
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DdlRequest {
+    pub target: Option<DdlTarget>,
+    pub action: DdlAction,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum DdlAction {
+    Drop {
+        #[serde(default)]
+        cascade: bool,
+    },
+    Rename {
+        name: String,
+    },
+    Owner {
+        role: String,
+    },
+    SetSchema {
+        schema: String,
+    },
+    Comment {
+        text: Option<String>,
+    },
+    CreateSequence {
+        name: String,
+        data_type: Option<String>,
+        start: Option<i64>,
+        increment: Option<i64>,
+        min: Option<i64>,
+        max: Option<i64>,
+        cache: Option<i64>,
+        #[serde(default)]
+        cycle: bool,
+    },
+    AlterSequence {
+        increment: Option<i64>,
+        min: Option<i64>,
+        max: Option<i64>,
+        cache: Option<i64>,
+        restart: Option<i64>,
+        cycle: Option<bool>,
+    },
+    CreateEnum {
+        name: String,
+        labels: Vec<String>,
+    },
+    /// 每行一個屬性：名稱與型別
+    CreateComposite {
+        name: String,
+        attributes: Vec<String>,
+    },
+    CreateRange {
+        name: String,
+        subtype: String,
+    },
+    CreateDomain {
+        name: String,
+        base_type: String,
+        default: Option<String>,
+        #[serde(default)]
+        not_null: bool,
+        check: Option<String>,
+    },
+    CreateExtension {
+        name: String,
+        schema: Option<String>,
+        version: Option<String>,
+        #[serde(default)]
+        cascade: bool,
+    },
+    CreateMatview {
+        name: String,
+        query: String,
+        #[serde(default)]
+        no_data: bool,
+    },
+    CreatePartition {
+        name: String,
+        bound: String,
+    },
+    AddConstraint {
+        name: String,
+        /// check、unique、primary_key、foreign_key
+        constraint_type: String,
+        #[serde(default)]
+        columns: Vec<String>,
+        expression: Option<String>,
+        ref_table: Option<String>,
+        #[serde(default)]
+        ref_columns: Vec<String>,
+        on_delete: Option<String>,
+        #[serde(default)]
+        not_valid: bool,
+    },
+    CreateRule {
+        name: String,
+        /// select、insert、update、delete
+        event: String,
+        condition: Option<String>,
+        #[serde(default)]
+        instead: bool,
+        command: String,
+    },
+    CreateTablespace {
+        name: String,
+        location: String,
+        owner: Option<String>,
+    },
+    CreateCollation {
+        name: String,
+        /// icu、libc
+        provider: String,
+        locale: String,
+        #[serde(default)]
+        nondeterministic: bool,
+    },
+    CreateCast {
+        source: String,
+        target: String,
+        /// function、binary、inout
+        method: String,
+        function: Option<String>,
+        /// explicit、assignment、implicit
+        context: String,
+    },
+    CreateStatistics {
+        name: String,
+        /// ndistinct、dependencies、mcv
+        kinds: Vec<String>,
+        columns: Vec<String>,
+    },
+    AddEnumValue {
+        label: String,
+        before: Option<String>,
+    },
+    RenameEnumValue {
+        from: String,
+        to: String,
+    },
+    AddAttribute {
+        name: String,
+        type_name: String,
+    },
+    DropAttribute {
+        name: String,
+    },
+    DomainDefault {
+        default: Option<String>,
+    },
+    DomainNotNull {
+        not_null: bool,
+    },
+    AddDomainCheck {
+        name: String,
+        expression: String,
+    },
+    DropConstraint {
+        name: String,
+    },
+    ValidateConstraint,
+    UpdateExtension {
+        version: Option<String>,
+    },
+    Refresh {
+        #[serde(default)]
+        concurrently: bool,
+        #[serde(default)]
+        no_data: bool,
+    },
+    AttachPartition {
+        table: String,
+        bound: String,
+    },
+    DetachPartition,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DdlPreview {
+    pub sql: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DdlApplied {
+    pub sql: String,
+    pub summary: String,
+    /// 物件已被刪除，前端應關閉它的分頁
+    pub dropped: bool,
 }

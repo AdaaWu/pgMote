@@ -1,4 +1,4 @@
-//! 七種物件的 catalog 查詢、相依關係與搜尋
+//! 物件的 catalog 查詢、相依關係與搜尋
 
 use pgmote_shared::{
     DatabaseItem, Dependencies, DependencyItem, IndexItem, ObjectItem, RoleItem, SchemaItem, SearchItem, SearchResult,
@@ -15,20 +15,44 @@ pub enum Kind {
     Index,
     Function,
     Role,
+    Sequence,
+    Type,
+    Domain,
+    Extension,
+    MatView,
+    Constraint,
+    Rule,
+    Tablespace,
+    Collation,
+    Cast,
+    Statistics,
 }
+
+/// 全部種類
+pub const KINDS: [Kind; 18] = [
+    Kind::Database,
+    Kind::Schema,
+    Kind::Table,
+    Kind::View,
+    Kind::Index,
+    Kind::Function,
+    Kind::Role,
+    Kind::Sequence,
+    Kind::Type,
+    Kind::Domain,
+    Kind::Extension,
+    Kind::MatView,
+    Kind::Constraint,
+    Kind::Rule,
+    Kind::Tablespace,
+    Kind::Collation,
+    Kind::Cast,
+    Kind::Statistics,
+];
 
 impl Kind {
     pub fn parse(text: &str) -> Option<Self> {
-        Some(match text {
-            "database" => Self::Database,
-            "schema" => Self::Schema,
-            "table" => Self::Table,
-            "view" => Self::View,
-            "index" => Self::Index,
-            "function" => Self::Function,
-            "role" => Self::Role,
-            _ => return None,
-        })
+        KINDS.into_iter().find(|kind| kind.as_str() == text)
     }
 
     pub fn as_str(self) -> &'static str {
@@ -40,6 +64,17 @@ impl Kind {
             Self::Index => "index",
             Self::Function => "function",
             Self::Role => "role",
+            Self::Sequence => "sequence",
+            Self::Type => "type",
+            Self::Domain => "domain",
+            Self::Extension => "extension",
+            Self::MatView => "matview",
+            Self::Constraint => "constraint",
+            Self::Rule => "rule",
+            Self::Tablespace => "tablespace",
+            Self::Collation => "collation",
+            Self::Cast => "cast",
+            Self::Statistics => "statistics",
         }
     }
 
@@ -48,9 +83,17 @@ impl Kind {
         match self {
             Self::Database => "pg_database",
             Self::Schema => "pg_namespace",
-            Self::Table | Self::View | Self::Index => "pg_class",
+            Self::Table | Self::View | Self::Index | Self::Sequence | Self::MatView => "pg_class",
             Self::Function => "pg_proc",
             Self::Role => "pg_authid",
+            Self::Type | Self::Domain => "pg_type",
+            Self::Extension => "pg_extension",
+            Self::Constraint => "pg_constraint",
+            Self::Rule => "pg_rewrite",
+            Self::Tablespace => "pg_tablespace",
+            Self::Collation => "pg_collation",
+            Self::Cast => "pg_cast",
+            Self::Statistics => "pg_statistic_ext",
         }
     }
 }
@@ -134,17 +177,19 @@ pub async fn objects(client: &Client, schema_oid: u32, kind: Kind) -> Result<Vec
                 owner: row.get(2),
                 signature: Some(row.get(3)),
                 estimated_rows: None,
+                note: None,
             })
             .collect());
     }
 
-    let relkinds: &[&str] = if kind == Kind::Table { &["r", "p"] } else { &["v", "m"] };
+    let relkinds: &[&str] = if kind == Kind::Table { &["r", "p"] } else { &["v"] };
     let rows = client
         .query(
             "SELECT c.oid, c.relname, pg_catalog.pg_get_userbyid(c.relowner),
-                    CASE WHEN c.reltuples < 0 OR c.relkind = 'v' THEN NULL ELSE c.reltuples::int8 END
+                    CASE WHEN c.reltuples < 0 OR c.relkind = 'v' THEN NULL ELSE c.reltuples::int8 END,
+                    CASE WHEN c.relkind = 'p' THEN '分割表' END
              FROM pg_catalog.pg_class c
-             WHERE c.relnamespace = $1 AND c.relkind::text = ANY($2::text[])
+             WHERE c.relnamespace = $1 AND c.relkind::text = ANY($2::text[]) AND NOT c.relispartition
              ORDER BY c.relname",
             &[&schema_oid, &relkinds],
         )
@@ -158,6 +203,7 @@ pub async fn objects(client: &Client, schema_oid: u32, kind: Kind) -> Result<Vec
             owner: row.get(2),
             signature: None,
             estimated_rows: row.get(3),
+            note: row.get(4),
         })
         .collect())
 }
@@ -212,7 +258,8 @@ resolved AS (
     FROM raw r
 ),
 named AS (
-    SELECT CASE WHEN c.relkind IN ('r', 'p') THEN 'table' WHEN c.relkind IN ('v', 'm') THEN 'view' ELSE 'index' END
+    SELECT CASE WHEN c.relkind IN ('r', 'p') THEN 'table' WHEN c.relkind = 'v' THEN 'view'
+                WHEN c.relkind = 'm' THEN 'matview' WHEN c.relkind = 'S' THEN 'sequence' ELSE 'index' END
                AS kind,
            c.oid,
            pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname) AS qualified_name,
@@ -220,7 +267,31 @@ named AS (
     FROM resolved x
     JOIN pg_catalog.pg_class c ON x.classid = 'pg_catalog.pg_class'::regclass AND c.oid = x.objid
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-    WHERE c.relkind IN ('r', 'p', 'v', 'm', 'i', 'I')
+    WHERE c.relkind IN ('r', 'p', 'v', 'm', 'i', 'I', 'S')
+    UNION ALL
+    SELECT CASE WHEN t.typtype = 'd' THEN 'domain' ELSE 'type' END, t.oid,
+           pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(t.typname), x.deptype
+    FROM resolved x
+    JOIN pg_catalog.pg_type t ON x.classid = 'pg_catalog.pg_type'::regclass AND t.oid = x.objid
+    JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+    WHERE t.typtype IN ('d', 'e', 'r') OR (t.typtype = 'c'
+          AND (SELECT k.relkind FROM pg_catalog.pg_class k WHERE k.oid = t.typrelid) = 'c')
+    UNION ALL
+    SELECT 'extension', e.oid, pg_catalog.quote_ident(e.extname), x.deptype
+    FROM resolved x
+    JOIN pg_catalog.pg_extension e ON x.classid = 'pg_catalog.pg_extension'::regclass AND e.oid = x.objid
+    UNION ALL
+    SELECT 'collation', l.oid,
+           pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(l.collname), x.deptype
+    FROM resolved x
+    JOIN pg_catalog.pg_collation l ON x.classid = 'pg_catalog.pg_collation'::regclass AND l.oid = x.objid
+    JOIN pg_catalog.pg_namespace n ON n.oid = l.collnamespace
+    UNION ALL
+    SELECT 'statistics', st.oid,
+           pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(st.stxname), x.deptype
+    FROM resolved x
+    JOIN pg_catalog.pg_statistic_ext st ON x.classid = 'pg_catalog.pg_statistic_ext'::regclass AND st.oid = x.objid
+    JOIN pg_catalog.pg_namespace n ON n.oid = st.stxnamespace
     UNION ALL
     SELECT 'function', p.oid,
            pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(p.proname)
@@ -257,7 +328,9 @@ async fn dependency_rows(client: &Client, raw: &str, oid: u32, kind: Kind) -> Re
 pub async fn dependencies(client: &Client, kind: Kind, oid: u32) -> Result<Dependencies, Error> {
     let catalog = format!("'pg_catalog.{}'::regclass", kind.catalog());
     let (depends_on, dependents) = match kind {
-        Kind::Database => return Ok(Dependencies { depends_on: Vec::new(), dependents: Vec::new() }),
+        Kind::Database | Kind::Tablespace => {
+            return Ok(Dependencies { depends_on: Vec::new(), dependents: Vec::new() });
+        }
         Kind::Role => (
             None,
             // 角色的相依記在跨資料庫的共用目錄，只取目前資料庫內的物件
@@ -267,7 +340,7 @@ pub async fn dependencies(client: &Client, kind: Kind, oid: u32) -> Result<Depen
                AND s.dbid = (SELECT d.oid FROM pg_catalog.pg_database d WHERE d.datname = pg_catalog.current_database())"
                 .to_owned(),
         ),
-        Kind::Table | Kind::View => (
+        Kind::Table | Kind::View | Kind::MatView => (
             Some(format!(
                 "SELECT d.refclassid AS classid, d.refobjid AS objid, d.deptype
                  FROM pg_catalog.pg_depend d
@@ -319,12 +392,20 @@ pub async fn search(client: &Client, text: &str, limit: i64) -> Result<SearchRes
                  FROM pg_catalog.pg_namespace n
                  UNION ALL
                  SELECT CASE WHEN c.relkind IN ('r', 'p') THEN 'table'
-                             WHEN c.relkind IN ('v', 'm') THEN 'view'
+                             WHEN c.relkind = 'v' THEN 'view'
+                             WHEN c.relkind = 'm' THEN 'matview'
+                             WHEN c.relkind = 'S' THEN 'sequence'
                              ELSE 'index' END,
                         c.oid, n.nspname, c.relname
                  FROM pg_catalog.pg_class c
                  JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                 WHERE c.relkind IN ('r', 'p', 'v', 'm', 'i', 'I')
+                 WHERE c.relkind IN ('r', 'p', 'v', 'm', 'i', 'I', 'S')
+                 UNION ALL
+                 SELECT CASE WHEN t.typtype = 'd' THEN 'domain' ELSE 'type' END, t.oid, n.nspname, t.typname
+                 FROM pg_catalog.pg_type t
+                 JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+                 WHERE t.typtype IN ('d', 'e', 'r') OR (t.typtype = 'c'
+                       AND (SELECT k.relkind FROM pg_catalog.pg_class k WHERE k.oid = t.typrelid) = 'c')
                  UNION ALL
                  SELECT 'function', p.oid, n.nspname, p.proname
                  FROM pg_catalog.pg_proc p

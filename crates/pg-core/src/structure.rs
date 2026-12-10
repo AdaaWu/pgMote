@@ -1,0 +1,601 @@
+//! 結構類物件：清單與 SQL 定義
+
+use pgmote_shared::{Definition, ObjectItem};
+use tokio_postgres::{Client, Error, Row};
+
+use crate::{
+    catalog::Kind,
+    ident::{literal, quote},
+};
+
+/// 清單種類與它的上層
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListKind {
+    /// schema 層，參數為 schema oid
+    InSchema(Kind),
+    /// 資料表層，參數為資料表 oid
+    Constraint,
+    Rule,
+    Partition,
+    /// 資料庫與叢集層
+    Extension,
+    AvailableExtension,
+    Cast,
+    Tablespace,
+}
+
+impl ListKind {
+    pub fn parse(text: &str) -> Option<Self> {
+        Some(match text {
+            "sequence" => Self::InSchema(Kind::Sequence),
+            "type" => Self::InSchema(Kind::Type),
+            "domain" => Self::InSchema(Kind::Domain),
+            "matview" => Self::InSchema(Kind::MatView),
+            "collation" => Self::InSchema(Kind::Collation),
+            "statistics" => Self::InSchema(Kind::Statistics),
+            "constraint" => Self::Constraint,
+            "rule" => Self::Rule,
+            "partition" => Self::Partition,
+            "extension" => Self::Extension,
+            "available_extension" => Self::AvailableExtension,
+            "cast" => Self::Cast,
+            "tablespace" => Self::Tablespace,
+            _ => return None,
+        })
+    }
+
+    pub fn needs_parent(self) -> bool {
+        matches!(self, Self::InSchema(_) | Self::Constraint | Self::Rule | Self::Partition)
+    }
+}
+
+/// 每列依序為 oid、名稱、擁有者、補充說明，資料表另有估計列數
+fn items(rows: &[Row], kind: &str) -> Vec<ObjectItem> {
+    rows.iter()
+        .map(|row| ObjectItem {
+            oid: row.get(0),
+            kind: kind.to_owned(),
+            name: row.get(1),
+            owner: row.get(2),
+            signature: None,
+            estimated_rows: if row.len() > 4 { row.get(4) } else { None },
+            note: row.get(3),
+        })
+        .collect()
+}
+
+pub async fn list(client: &Client, kind: ListKind, parent: u32) -> Result<Vec<ObjectItem>, Error> {
+    let (sql, item_kind): (&str, &str) = match kind {
+        ListKind::InSchema(Kind::Sequence) => (
+            "SELECT c.oid, c.relname::text, pg_catalog.pg_get_userbyid(c.relowner)::text,
+                    pg_catalog.format_type(s.seqtypid, NULL)
+             FROM pg_catalog.pg_class c
+             JOIN pg_catalog.pg_sequence s ON s.seqrelid = c.oid
+             WHERE c.relnamespace = $1 AND c.relkind = 'S'
+             ORDER BY 2",
+            "sequence",
+        ),
+        ListKind::InSchema(Kind::MatView) => (
+            "SELECT c.oid, c.relname::text, pg_catalog.pg_get_userbyid(c.relowner)::text,
+                    CASE WHEN NOT c.relispopulated THEN '未填入資料' END,
+                    CASE WHEN c.reltuples < 0 THEN NULL ELSE c.reltuples::int8 END
+             FROM pg_catalog.pg_class c
+             WHERE c.relnamespace = $1 AND c.relkind = 'm'
+             ORDER BY 2",
+            "matview",
+        ),
+        ListKind::InSchema(Kind::Type) => (
+            "SELECT t.oid, t.typname::text, pg_catalog.pg_get_userbyid(t.typowner)::text,
+                    CASE t.typtype WHEN 'e' THEN '列舉' WHEN 'c' THEN '複合' ELSE '範圍' END
+             FROM pg_catalog.pg_type t
+             LEFT JOIN pg_catalog.pg_class c ON c.oid = t.typrelid
+             WHERE t.typnamespace = $1 AND t.typtype IN ('e', 'c', 'r') AND (t.typrelid = 0 OR c.relkind = 'c')
+             ORDER BY 2",
+            "type",
+        ),
+        ListKind::InSchema(Kind::Domain) => (
+            "SELECT t.oid, t.typname::text, pg_catalog.pg_get_userbyid(t.typowner)::text,
+                    pg_catalog.format_type(t.typbasetype, t.typtypmod)
+             FROM pg_catalog.pg_type t
+             WHERE t.typnamespace = $1 AND t.typtype = 'd'
+             ORDER BY 2",
+            "domain",
+        ),
+        ListKind::InSchema(Kind::Collation) => (
+            "SELECT c.oid, c.collname::text, pg_catalog.pg_get_userbyid(c.collowner)::text,
+                    CASE c.collprovider WHEN 'i' THEN 'icu' WHEN 'c' THEN 'libc' WHEN 'b' THEN 'builtin'
+                         ELSE '預設' END
+             FROM pg_catalog.pg_collation c
+             WHERE c.collnamespace = $1
+             ORDER BY 2",
+            "collation",
+        ),
+        ListKind::InSchema(_) => (
+            "SELECT s.oid, s.stxname::text, pg_catalog.pg_get_userbyid(s.stxowner)::text,
+                    s.stxrelid::pg_catalog.regclass::text
+             FROM pg_catalog.pg_statistic_ext s
+             WHERE s.stxnamespace = $1
+             ORDER BY 2",
+            "statistics",
+        ),
+        ListKind::Constraint => (
+            "SELECT k.oid, k.conname::text, pg_catalog.pg_get_userbyid(c.relowner)::text,
+                    CASE k.contype WHEN 'c' THEN '檢查' WHEN 'f' THEN '外鍵' WHEN 'p' THEN '主鍵' WHEN 'u' THEN '唯一'
+                         WHEN 'x' THEN '排除' WHEN 'n' THEN '非空' ELSE '觸發' END
+                    || CASE WHEN k.convalidated THEN '' ELSE ' · 未驗證' END
+             FROM pg_catalog.pg_constraint k
+             JOIN pg_catalog.pg_class c ON c.oid = k.conrelid
+             WHERE k.conrelid = $1
+             ORDER BY 2",
+            "constraint",
+        ),
+        ListKind::Rule => (
+            "SELECT r.oid, r.rulename::text, pg_catalog.pg_get_userbyid(c.relowner)::text,
+                    CASE r.ev_type WHEN '1' THEN 'SELECT' WHEN '2' THEN 'UPDATE' WHEN '3' THEN 'INSERT' ELSE 'DELETE' END
+                    || CASE WHEN r.is_instead THEN ' · INSTEAD' ELSE '' END
+             FROM pg_catalog.pg_rewrite r
+             JOIN pg_catalog.pg_class c ON c.oid = r.ev_class
+             WHERE r.ev_class = $1 AND r.rulename <> '_RETURN'
+             ORDER BY 2",
+            "rule",
+        ),
+        ListKind::Partition => (
+            "SELECT c.oid,
+                    CASE WHEN c.relnamespace = p.relnamespace THEN c.relname::text
+                         ELSE n.nspname || '.' || c.relname END,
+                    pg_catalog.pg_get_userbyid(c.relowner)::text,
+                    pg_catalog.pg_get_expr(c.relpartbound, c.oid)
+                    || CASE WHEN c.relkind = 'p' THEN ' · 分割表' ELSE '' END,
+                    CASE WHEN c.reltuples < 0 THEN NULL ELSE c.reltuples::int8 END
+             FROM pg_catalog.pg_inherits i
+             JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
+             JOIN pg_catalog.pg_class p ON p.oid = i.inhparent
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE i.inhparent = $1 AND c.relispartition
+             ORDER BY 2",
+            "table",
+        ),
+        ListKind::Extension => (
+            "SELECT e.oid, e.extname::text, pg_catalog.pg_get_userbyid(e.extowner)::text,
+                    e.extversion || ' · ' || n.nspname
+             FROM pg_catalog.pg_extension e
+             JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+             WHERE $1::oid IS NOT NULL
+             ORDER BY 2",
+            "extension",
+        ),
+        ListKind::AvailableExtension => (
+            "SELECT 0::oid, a.name::text, ''::text, a.default_version || COALESCE(' · ' || a.comment, '')
+             FROM pg_catalog.pg_available_extensions a
+             WHERE a.installed_version IS NULL AND $1::oid IS NOT NULL
+             ORDER BY 2",
+            "available_extension",
+        ),
+        ListKind::Cast => (
+            "SELECT c.oid,
+                    pg_catalog.format_type(c.castsource, NULL) || ' → ' || pg_catalog.format_type(c.casttarget, NULL),
+                    ''::text,
+                    CASE c.castcontext WHEN 'e' THEN '明確' WHEN 'a' THEN '指派' ELSE '隱含' END
+             FROM pg_catalog.pg_cast c
+             WHERE c.oid >= 16384 AND $1::oid IS NOT NULL
+             ORDER BY 2",
+            "cast",
+        ),
+        ListKind::Tablespace => (
+            "SELECT t.oid, t.spcname::text, pg_catalog.pg_get_userbyid(t.spcowner)::text,
+                    COALESCE(NULLIF(pg_catalog.pg_tablespace_location(t.oid), ''), '內建')
+             FROM pg_catalog.pg_tablespace t
+             WHERE $1::oid IS NOT NULL
+             ORDER BY 2",
+            "tablespace",
+        ),
+    };
+    let rows = client.query(sql, &[&parent]).await?;
+    Ok(items(&rows, item_kind))
+}
+
+fn definition(kind: Kind, oid: u32, qualified_name: String, sql: String) -> Definition {
+    Definition { kind: kind.as_str().into(), oid, qualified_name, sql }
+}
+
+fn tail(what: &str, name: &str, owner: Option<String>, comment: Option<String>) -> String {
+    let mut sql = String::new();
+    if let Some(owner) = owner {
+        sql.push_str(&format!("\nALTER {what} {name} OWNER TO {owner};\n"));
+    }
+    if let Some(text) = comment {
+        sql.push_str(&format!("\nCOMMENT ON {what} {name} IS {};\n", literal(&text)));
+    }
+    sql
+}
+
+async fn sequence(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname),
+                    pg_catalog.format_type(s.seqtypid, NULL), s.seqstart, s.seqincrement, s.seqmin, s.seqmax,
+                    s.seqcache, s.seqcycle, pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(c.relowner)),
+                    pg_catalog.obj_description(c.oid, 'pg_class'),
+                    (SELECT pg_catalog.quote_ident(tn.nspname) || '.' || pg_catalog.quote_ident(t.relname) || '.'
+                            || pg_catalog.quote_ident(a.attname) || pg_catalog.chr(9) || d.deptype::text
+                     FROM pg_catalog.pg_depend d
+                     JOIN pg_catalog.pg_class t ON t.oid = d.refobjid
+                     JOIN pg_catalog.pg_namespace tn ON tn.oid = t.relnamespace
+                     JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
+                     WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid
+                       AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.deptype IN ('a', 'i')
+                     LIMIT 1)
+             FROM pg_catalog.pg_class c
+             JOIN pg_catalog.pg_sequence s ON s.seqrelid = c.oid
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE c.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    let owned: Option<String> = row.get(10);
+    let mut sql = String::new();
+    let identity = owned.as_deref().is_some_and(|o| o.ends_with("\ti"));
+    if identity {
+        sql.push_str("-- 由自動編號欄位建立，隨資料表一起產生\n");
+    }
+    sql.push_str(&format!(
+        "CREATE SEQUENCE {name}\n    AS {}\n    START WITH {}\n    INCREMENT BY {}\n    MINVALUE {}\n    MAXVALUE {}\n    CACHE {}\n    {};\n",
+        row.get::<_, String>(1),
+        row.get::<_, i64>(2),
+        row.get::<_, i64>(3),
+        row.get::<_, i64>(4),
+        row.get::<_, i64>(5),
+        row.get::<_, i64>(6),
+        if row.get(7) { "CYCLE" } else { "NO CYCLE" },
+    ));
+    sql.push_str(&tail("SEQUENCE", &name, Some(row.get(8)), row.get(9)));
+    if let Some((column, _)) = owned.as_deref().and_then(|o| o.split_once('\t')).filter(|_| !identity) {
+        sql.push_str(&format!("\nALTER SEQUENCE {name} OWNED BY {column};\n"));
+    }
+    Ok(Some(definition(Kind::Sequence, oid, name, sql)))
+}
+
+async fn pg_type(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(t.typname),
+                    t.typtype::text, pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(t.typowner)),
+                    pg_catalog.obj_description(t.oid, 'pg_type'), t.typrelid
+             FROM pg_catalog.pg_type t
+             JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+             WHERE t.oid = $1 AND t.typtype IN ('e', 'c', 'r')",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    let typtype: String = row.get(1);
+    let body = match typtype.as_str() {
+        "e" => {
+            let labels = client
+                .query(
+                    "SELECT e.enumlabel::text FROM pg_catalog.pg_enum e WHERE e.enumtypid = $1 ORDER BY e.enumsortorder",
+                    &[&oid],
+                )
+                .await?;
+            let labels: Vec<String> = labels.iter().map(|r| format!("    {}", literal(r.get::<_, &str>(0)))).collect();
+            format!("CREATE TYPE {name} AS ENUM (\n{}\n);\n", labels.join(",\n"))
+        }
+        "c" => {
+            let relid: u32 = row.get(4);
+            let attributes = client
+                .query(
+                    "SELECT pg_catalog.quote_ident(a.attname) || ' ' || pg_catalog.format_type(a.atttypid, a.atttypmod)
+                            || CASE WHEN a.attcollation <> 0 AND a.attcollation <> ty.typcollation
+                                    THEN ' COLLATE ' || a.attcollation::pg_catalog.regcollation::text ELSE '' END
+                     FROM pg_catalog.pg_attribute a
+                     JOIN pg_catalog.pg_type ty ON ty.oid = a.atttypid
+                     WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped
+                     ORDER BY a.attnum",
+                    &[&relid],
+                )
+                .await?;
+            let lines: Vec<String> = attributes.iter().map(|r| format!("    {}", r.get::<_, String>(0))).collect();
+            format!("CREATE TYPE {name} AS (\n{}\n);\n", lines.join(",\n"))
+        }
+        _ => {
+            let range = client
+                .query_one(
+                    "SELECT pg_catalog.format_type(r.rngsubtype, NULL),
+                            (SELECT pg_catalog.quote_ident(cn.nspname) || '.' || pg_catalog.quote_ident(oc.opcname)
+                             FROM pg_catalog.pg_opclass oc JOIN pg_catalog.pg_namespace cn ON cn.oid = oc.opcnamespace
+                             WHERE oc.oid = r.rngsubopc AND NOT oc.opcdefault),
+                            CASE WHEN r.rngcollation <> 0
+                                      AND r.rngcollation <> (SELECT s.typcollation FROM pg_catalog.pg_type s
+                                                             WHERE s.oid = r.rngsubtype)
+                                 THEN r.rngcollation::pg_catalog.regcollation::text END,
+                            NULLIF(r.rngcanonical, 0)::pg_catalog.regproc::text,
+                            NULLIF(r.rngsubdiff, 0)::pg_catalog.regproc::text
+                     FROM pg_catalog.pg_range r
+                     WHERE r.rngtypid = $1",
+                    &[&oid],
+                )
+                .await?;
+            let mut parts = vec![format!("    SUBTYPE = {}", range.get::<_, String>(0))];
+            for (index, label) in [(1, "SUBTYPE_OPCLASS"), (2, "COLLATION"), (3, "CANONICAL"), (4, "SUBTYPE_DIFF")] {
+                if let Some(value) = range.get::<_, Option<String>>(index) {
+                    parts.push(format!("    {label} = {value}"));
+                }
+            }
+            format!("CREATE TYPE {name} AS RANGE (\n{}\n);\n", parts.join(",\n"))
+        }
+    };
+    let sql = format!("{body}{}", tail("TYPE", &name, Some(row.get(2)), row.get(3)));
+    Ok(Some(definition(Kind::Type, oid, name, sql)))
+}
+
+async fn domain(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(t.typname),
+                    pg_catalog.format_type(t.typbasetype, t.typtypmod),
+                    CASE WHEN t.typcollation <> 0
+                              AND t.typcollation <> (SELECT b.typcollation FROM pg_catalog.pg_type b
+                                                     WHERE b.oid = t.typbasetype)
+                         THEN t.typcollation::pg_catalog.regcollation::text END,
+                    t.typdefault, t.typnotnull,
+                    pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(t.typowner)),
+                    pg_catalog.obj_description(t.oid, 'pg_type')
+             FROM pg_catalog.pg_type t
+             JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
+             WHERE t.oid = $1 AND t.typtype = 'd'",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    let mut sql = format!("CREATE DOMAIN {name} AS {}", row.get::<_, String>(1));
+    if let Some(collation) = row.get::<_, Option<String>>(2) {
+        sql.push_str(&format!("\n    COLLATE {collation}"));
+    }
+    if let Some(default) = row.get::<_, Option<String>>(3) {
+        sql.push_str(&format!("\n    DEFAULT {default}"));
+    }
+    if row.get(4) {
+        sql.push_str("\n    NOT NULL");
+    }
+    let checks = client
+        .query(
+            "SELECT pg_catalog.quote_ident(k.conname), pg_catalog.pg_get_constraintdef(k.oid, true)
+             FROM pg_catalog.pg_constraint k
+             WHERE k.contypid = $1 AND k.contype = 'c'
+             ORDER BY k.conname",
+            &[&oid],
+        )
+        .await?;
+    for check in &checks {
+        sql.push_str(&format!("\n    CONSTRAINT {} {}", check.get::<_, String>(0), check.get::<_, String>(1)));
+    }
+    sql.push_str(";\n");
+    sql.push_str(&tail("DOMAIN", &name, Some(row.get(5)), row.get(6)));
+    Ok(Some(definition(Kind::Domain, oid, name, sql)))
+}
+
+async fn extension(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(e.extname), pg_catalog.quote_ident(n.nspname), e.extversion,
+                    pg_catalog.obj_description(e.oid, 'pg_extension')
+             FROM pg_catalog.pg_extension e
+             JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace
+             WHERE e.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    let sql = format!(
+        "CREATE EXTENSION IF NOT EXISTS {name}\n    WITH SCHEMA {}\n    VERSION {};\n{}",
+        row.get::<_, String>(1),
+        literal(row.get::<_, &str>(2)),
+        tail("EXTENSION", &name, None, row.get(3)),
+    );
+    Ok(Some(definition(Kind::Extension, oid, name, sql)))
+}
+
+async fn constraint(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname),
+                    pg_catalog.quote_ident(k.conname), pg_catalog.pg_get_constraintdef(k.oid, true),
+                    pg_catalog.obj_description(k.oid, 'pg_constraint')
+             FROM pg_catalog.pg_constraint k
+             JOIN pg_catalog.pg_class c ON c.oid = k.conrelid
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE k.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let (table, name): (String, String) = (row.get(0), row.get(1));
+    let mut sql = format!("ALTER TABLE {table}\n    ADD CONSTRAINT {name} {};\n", row.get::<_, String>(2));
+    if let Some(text) = row.get::<_, Option<String>>(3) {
+        sql.push_str(&format!("\nCOMMENT ON CONSTRAINT {name} ON {table} IS {};\n", literal(&text)));
+    }
+    Ok(Some(definition(Kind::Constraint, oid, format!("{table}.{name}"), sql)))
+}
+
+async fn rule(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname),
+                    pg_catalog.quote_ident(r.rulename), pg_catalog.pg_get_ruledef(r.oid, true),
+                    pg_catalog.obj_description(r.oid, 'pg_rewrite')
+             FROM pg_catalog.pg_rewrite r
+             JOIN pg_catalog.pg_class c ON c.oid = r.ev_class
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE r.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let (table, name): (String, String) = (row.get(0), row.get(1));
+    let mut sql = format!("{}\n", row.get::<_, String>(2));
+    if let Some(text) = row.get::<_, Option<String>>(3) {
+        sql.push_str(&format!("\nCOMMENT ON RULE {name} ON {table} IS {};\n", literal(&text)));
+    }
+    Ok(Some(definition(Kind::Rule, oid, format!("{table}.{name}"), sql)))
+}
+
+async fn tablespace(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(t.spcname), pg_catalog.pg_tablespace_location(t.oid),
+                    pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(t.spcowner)),
+                    pg_catalog.array_to_string(t.spcoptions, ', '),
+                    pg_catalog.shobj_description(t.oid, 'pg_tablespace')
+             FROM pg_catalog.pg_tablespace t
+             WHERE t.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    let location: String = row.get(1);
+    if location.is_empty() {
+        let sql = format!("-- {name} 是內建表空間，隨資料庫叢集建立\n");
+        return Ok(Some(definition(Kind::Tablespace, oid, name, sql)));
+    }
+    let mut sql =
+        format!("CREATE TABLESPACE {name}\n    OWNER {}\n    LOCATION {}", row.get::<_, String>(2), literal(&location));
+    if let Some(options) = row.get::<_, Option<String>>(3) {
+        sql.push_str(&format!("\n    WITH ({options})"));
+    }
+    sql.push_str(";\n");
+    sql.push_str(&tail("TABLESPACE", &name, None, row.get(4)));
+    Ok(Some(definition(Kind::Tablespace, oid, name, sql)))
+}
+
+async fn collation(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    // 定序的地區欄位各版本不同，經由 JSON 讀取避免依版本分支
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.collname),
+                    c.collprovider::text, c.collisdeterministic,
+                    COALESCE(pg_catalog.to_jsonb(c) ->> 'colllocale', pg_catalog.to_jsonb(c) ->> 'colliculocale'),
+                    pg_catalog.to_jsonb(c) ->> 'collcollate', pg_catalog.to_jsonb(c) ->> 'collctype',
+                    pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(c.collowner)),
+                    pg_catalog.obj_description(c.oid, 'pg_collation')
+             FROM pg_catalog.pg_collation c
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.collnamespace
+             WHERE c.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    let provider: String = row.get(1);
+    let locale: Option<String> = row.get(3);
+    let (collate, ctype): (Option<String>, Option<String>) = (row.get(4), row.get(5));
+    let mut options = Vec::new();
+    match provider.as_str() {
+        "i" => {
+            options.push("provider = icu".to_owned());
+            options.push(format!("locale = {}", literal(locale.as_deref().unwrap_or_default())));
+        }
+        "b" => {
+            options.push("provider = builtin".to_owned());
+            options.push(format!("locale = {}", literal(locale.as_deref().unwrap_or_default())));
+        }
+        "c" => {
+            options.push("provider = libc".to_owned());
+            if collate == ctype {
+                options.push(format!("locale = {}", literal(collate.as_deref().unwrap_or_default())));
+            } else {
+                options.push(format!("lc_collate = {}", literal(collate.as_deref().unwrap_or_default())));
+                options.push(format!("lc_ctype = {}", literal(ctype.as_deref().unwrap_or_default())));
+            }
+        }
+        _ => {
+            let sql = format!("-- {name} 是資料庫預設定序，不需要建立\n");
+            return Ok(Some(definition(Kind::Collation, oid, name, sql)));
+        }
+    }
+    if !row.get::<_, bool>(2) {
+        options.push("deterministic = false".to_owned());
+    }
+    let sql = format!(
+        "CREATE COLLATION {name} (\n    {}\n);\n{}",
+        options.join(",\n    "),
+        tail("COLLATION", &name, Some(row.get(6)), row.get(7))
+    );
+    Ok(Some(definition(Kind::Collation, oid, name, sql)))
+}
+
+async fn cast(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.format_type(c.castsource, NULL), pg_catalog.format_type(c.casttarget, NULL),
+                    c.castmethod::text, NULLIF(c.castfunc, 0)::pg_catalog.regprocedure::text, c.castcontext::text,
+                    pg_catalog.obj_description(c.oid, 'pg_cast')
+             FROM pg_catalog.pg_cast c
+             WHERE c.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name = format!("({} AS {})", row.get::<_, String>(0), row.get::<_, String>(1));
+    let method = match (row.get::<_, &str>(2), row.get::<_, Option<String>>(3)) {
+        ("f", Some(function)) => format!("WITH FUNCTION {function}"),
+        ("i", _) => "WITH INOUT".to_owned(),
+        _ => "WITHOUT FUNCTION".to_owned(),
+    };
+    let context = match row.get::<_, &str>(4) {
+        "a" => "\n    AS ASSIGNMENT",
+        "i" => "\n    AS IMPLICIT",
+        _ => "",
+    };
+    let mut sql = format!("CREATE CAST {name}\n    {method}{context};\n");
+    if let Some(text) = row.get::<_, Option<String>>(5) {
+        sql.push_str(&format!("\nCOMMENT ON CAST {name} IS {};\n", literal(&text)));
+    }
+    Ok(Some(definition(Kind::Cast, oid, name, sql)))
+}
+
+async fn statistics(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(s.stxname),
+                    pg_catalog.pg_get_statisticsobjdef(s.oid),
+                    pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(s.stxowner)),
+                    pg_catalog.obj_description(s.oid, 'pg_statistic_ext')
+             FROM pg_catalog.pg_statistic_ext s
+             JOIN pg_catalog.pg_namespace n ON n.oid = s.stxnamespace
+             WHERE s.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    let sql = format!("{};\n{}", row.get::<_, String>(1), tail("STATISTICS", &name, Some(row.get(2)), row.get(3)));
+    Ok(Some(definition(Kind::Statistics, oid, name, sql)))
+}
+
+/// 結構類物件的建立語句；不屬於結構類時回傳 None
+pub async fn definition_of(client: &Client, kind: Kind, oid: u32) -> Result<Option<Definition>, Error> {
+    match kind {
+        Kind::Sequence => sequence(client, oid).await,
+        Kind::Type => pg_type(client, oid).await,
+        Kind::Domain => domain(client, oid).await,
+        Kind::Extension => extension(client, oid).await,
+        Kind::Constraint => constraint(client, oid).await,
+        Kind::Rule => rule(client, oid).await,
+        Kind::Tablespace => tablespace(client, oid).await,
+        Kind::Collation => collation(client, oid).await,
+        Kind::Cast => cast(client, oid).await,
+        Kind::Statistics => statistics(client, oid).await,
+        _ => Ok(None),
+    }
+}
+
+/// 名稱加引號，供組語句時使用
+pub fn qualified(schema: &str, name: &str) -> String {
+    format!("{}.{}", quote(schema), quote(name))
+}

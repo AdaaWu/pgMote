@@ -19,31 +19,48 @@ fn comment_on(what: &str, name: &str, comment: Option<String>) -> String {
     }
 }
 
-async fn view(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+async fn view(client: &Client, oid: u32, kind: Kind) -> Result<Option<Definition>, Error> {
+    let materialized = kind == Kind::MatView;
     let row = client
         .query_opt(
             "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname),
-                    c.relkind = 'm', pg_catalog.pg_get_viewdef(c.oid, true),
+                    c.relispopulated, pg_catalog.pg_get_viewdef(c.oid, true),
                     pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(c.relowner)),
                     pg_catalog.obj_description(c.oid, 'pg_class')
              FROM pg_catalog.pg_class c
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-             WHERE c.oid = $1 AND c.relkind IN ('v', 'm')",
-            &[&oid],
+             WHERE c.oid = $1 AND c.relkind::text = $2",
+            &[&oid, &if materialized { "m" } else { "v" }],
         )
         .await?;
     let Some(row) = row else { return Ok(None) };
-    let (name, materialized, body, owner): (String, bool, String, String) =
+    let (name, populated, body, owner): (String, bool, String, String) =
         (row.get(0), row.get(1), row.get(2), row.get(3));
     let body = body.trim_end().trim_end_matches(';');
-    let (create, what) = if materialized {
-        ("CREATE MATERIALIZED VIEW", "MATERIALIZED VIEW")
+    let (create, what, data) = if materialized {
+        ("CREATE MATERIALIZED VIEW", "MATERIALIZED VIEW", if populated { "\nWITH DATA" } else { "\nWITH NO DATA" })
     } else {
-        ("CREATE OR REPLACE VIEW", "VIEW")
+        ("CREATE OR REPLACE VIEW", "VIEW", "")
     };
-    let mut sql = format!("{create} {name} AS\n{body};\n\nALTER {what} {name} OWNER TO {owner};\n");
+    let mut sql = format!("{create} {name} AS\n{body}{data};\n\nALTER {what} {name} OWNER TO {owner};\n");
+    if materialized {
+        let indexes = client
+            .query(
+                "SELECT pg_catalog.pg_get_indexdef(i.indexrelid) FROM pg_catalog.pg_index i
+                 JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
+                 WHERE i.indrelid = $1 ORDER BY c.relname",
+                &[&oid],
+            )
+            .await?;
+        if !indexes.is_empty() {
+            sql.push('\n');
+        }
+        for index in &indexes {
+            sql.push_str(&format!("{};\n", index.get::<_, String>(0)));
+        }
+    }
     sql.push_str(&comment_on(what, &name, row.get(4)));
-    Ok(Some(definition(Kind::View, oid, name, sql)))
+    Ok(Some(definition(kind, oid, name, sql)))
 }
 
 async fn function(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
@@ -387,9 +404,10 @@ pub async fn definition_of(
         Kind::Database => database(client, oid, version_num).await,
         Kind::Schema => schema(client, oid).await,
         Kind::Table => table(client, oid).await,
-        Kind::View => view(client, oid).await,
+        Kind::View | Kind::MatView => view(client, oid, kind).await,
         Kind::Index => index(client, oid).await,
         Kind::Function => function(client, oid).await,
         Kind::Role => role(client, oid).await,
+        _ => crate::structure::definition_of(client, kind, oid).await,
     }
 }
