@@ -404,6 +404,7 @@ pub struct WizardPreview {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WizardApplied {
     pub executed: usize,
+    pub warnings: Vec<WizardWarning>,
     pub hba_line: Option<String>,
     pub hba_file: Option<String>,
     pub reload_sql: String,
@@ -467,4 +468,18 @@ pub struct HbaApplyRequest {
 pub struct HbaApplied {
     pub outcome: String,
     pub backup: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HbaInsertRequest {
+    pub line: String,
+}
+
+/// 插入規則行後的新內容，確認後用套用端點寫入
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HbaInsert {
+    pub content: String,
+    pub base_sha256: String,
+    pub line_number: usize,
+    pub preview: HbaPreview,
 }

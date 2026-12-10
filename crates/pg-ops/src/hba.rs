@@ -437,3 +437,25 @@ pub fn name_field(name: &str) -> Option<String> {
         && !matches!(name, "all" | "sameuser" | "samerole" | "samegroup" | "replication");
     Some(if simple { name.to_owned() } else { format!("\"{name}\"") })
 }
+
+/// 把一行新規則插進規則檔：放在第一條會遮蔽它的規則之前，沒有就接在檔尾；回傳新內容與插入的行號
+pub fn insert_rule(content: &str, line: &str) -> Result<(String, usize), Vec<ParseError>> {
+    let entries = parse(content)?;
+    let new_rule = match parse(line)?.into_iter().next() {
+        Some(Entry::Rule(rule)) => rule,
+        _ => return Err(vec![ParseError { line: 1, message: "不是一條規則".into() }]),
+    };
+    let before = entries.iter().find_map(|entry| match entry {
+        Entry::Rule(rule) if covers(rule, &new_rule) => Some(rule.line),
+        _ => None,
+    });
+    let mut lines: Vec<&str> = content.lines().collect();
+    let at = match before {
+        Some(target) => target - 1,
+        None => lines.len(),
+    };
+    lines.insert(at, line);
+    let mut out = lines.join("\n");
+    out.push('\n');
+    Ok((out, at + 1))
+}

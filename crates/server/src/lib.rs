@@ -68,6 +68,7 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/hba/file", get(hba_file::file))
         .route("/links/{lid}/hba/preview", post(hba_file::preview))
         .route("/links/{lid}/hba/apply", post(hba_file::apply_rules))
+        .route("/links/{lid}/hba/insert", post(hba_file::insert))
         .route("/links/{lid}/wizard/preview", post(wizard::preview))
         .route("/links/{lid}/wizard/apply", post(wizard::apply))
         .route("/links/{lid}/tabs", post(tabs::open))

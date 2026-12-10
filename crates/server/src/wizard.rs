@@ -130,6 +130,27 @@ async fn setting(link: &Link, name: &str) -> ApiResult<Option<String>> {
     Ok(row.map(|row| row.get(0)))
 }
 
+/// 監聽位址只含本機、或已修改但還沒重啟時提醒
+async fn listen_warnings(link: &Link, cidr: (std::net::IpAddr, u8)) -> ApiResult<Vec<WizardWarning>> {
+    let mut warnings = Vec::new();
+    if wizard::is_loopback(cidr) {
+        return Ok(warnings);
+    }
+    let client = link.default_client().await?;
+    let row = client
+        .query_opt("SELECT setting, pending_restart FROM pg_catalog.pg_settings WHERE name = 'listen_addresses'", &[])
+        .await
+        .map_err(|e| ApiErr::pg(&e))?;
+    let Some(row) = row else { return Ok(warnings) };
+    let (listen, pending): (String, bool) = (row.get(0), row.get(1));
+    if pending {
+        warnings.push(warning("listen_pending_restart", "監聽位址已修改但還沒生效，重啟伺服器後這個網段才連得進來"));
+    } else if wizard::listens_local_only(&listen) {
+        warnings.push(warning("listen_local_only", "伺服器目前只監聽本機位址，需修改監聽位址並重啟才能從這個網段連入"));
+    }
+    Ok(warnings)
+}
+
 pub async fn preview(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
@@ -140,11 +161,7 @@ pub async fn preview(
     let checked = check(&link, &request).await?;
     let plan = plan(&request, &checked, "");
 
-    let mut warnings = Vec::new();
-    let listen = setting(&link, "listen_addresses").await?;
-    if !wizard::is_loopback(checked.cidr) && listen.as_deref().is_some_and(wizard::listens_local_only) {
-        warnings.push(warning("listen_local_only", "伺服器目前只監聽本機位址，需修改監聽位址並重啟才能從這個網段連入"));
-    }
+    let mut warnings = listen_warnings(&link, checked.cidr).await?;
     if checked.cidr.1 == 0 {
         warnings.push(warning("cidr_any", "來源網段涵蓋所有位址，任何地方都能嘗試以這個帳號登入"));
     }
@@ -189,6 +206,7 @@ pub async fn apply(
 
     Ok(Json(WizardApplied {
         executed: plan.statements.len(),
+        warnings: listen_warnings(&link, checked.cidr).await?,
         hba_line: plan.hba_line,
         hba_file: setting(&link, "hba_file").await?,
         reload_sql: RELOAD_SQL.into(),

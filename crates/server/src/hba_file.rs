@@ -17,7 +17,8 @@ use pgmote_ops::{
     pg_server::PgHbaServer,
 };
 use pgmote_shared::{
-    HbaApplied, HbaApplyRequest, HbaContent, HbaDiffLine, HbaFile, HbaLineError, HbaPreview, HbaShadow,
+    HbaApplied, HbaApplyRequest, HbaContent, HbaDiffLine, HbaFile, HbaInsert, HbaInsertRequest, HbaLineError,
+    HbaPreview, HbaShadow,
 };
 use tokio::sync::Mutex;
 
@@ -123,7 +124,12 @@ pub async fn preview(
         return Err(not_same_host());
     };
 
-    let (errors, shadowed) = match hba::parse(&request.content) {
+    Ok(Json(build_preview(&current, &request.content)))
+}
+
+/// 新內容對目前內容的差異、語法錯誤與遮蔽
+fn build_preview(current: &str, content: &str) -> HbaPreview {
+    let (errors, shadowed) = match hba::parse(content) {
         Ok(entries) => (
             Vec::new(),
             hba::find_shadowed(&entries).into_iter().map(|s| HbaShadow { line: s.line, by_line: s.by_line }).collect(),
@@ -132,7 +138,7 @@ pub async fn preview(
             (errors.into_iter().map(|e| HbaLineError { line: e.line, message: e.message }).collect(), Vec::new())
         }
     };
-    let diff = apply::line_diff(&current, &request.content)
+    let diff = apply::line_diff(current, content)
         .into_iter()
         .map(|(op, text)| HbaDiffLine {
             op: match op {
@@ -145,7 +151,41 @@ pub async fn preview(
         })
         .collect();
 
-    Ok(Json(HbaPreview { diff, errors, shadowed, unchanged: current == request.content }))
+    HbaPreview { diff, errors, shadowed, unchanged: current == content }
+}
+
+/// 精靈產生的規則行放進目前的規則檔，回傳套用前要確認的內容
+pub async fn insert(
+    State(state): State<AppState>,
+    Extension(Owner(owner)): Extension<Owner>,
+    Path(lid): Path<String>,
+    ApiJson(request): ApiJson<HbaInsertRequest>,
+) -> ApiResult<Json<HbaInsert>> {
+    let mut fields = Fields::default();
+    fields.check(
+        !request.line.trim().is_empty() && !request.line.contains(['\n', '\r']) && request.line.len() <= 1024,
+        "line",
+        "規則行必須是單獨一行，最多 1024 字元",
+    );
+    fields.finish()?;
+    let link = state.links.get(&owner, &lid)?;
+    let Located::SameHost { content: current, .. } = locate(&link).await? else {
+        return Err(not_same_host());
+    };
+    let (content, line_number) = hba::insert_rule(&current, request.line.trim()).map_err(|errors| {
+        ApiErr::validation(
+            errors
+                .into_iter()
+                .map(|e| pgmote_shared::FieldError { field: "line".into(), message: e.message })
+                .collect(),
+        )
+    })?;
+    Ok(Json(HbaInsert {
+        preview: build_preview(&current, &content),
+        base_sha256: digest(&current),
+        content,
+        line_number,
+    }))
 }
 
 fn apply_failed(stage: &str, message: &str, restored: bool, details: Vec<String>) -> ApiErr {
