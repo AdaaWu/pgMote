@@ -4,3 +4,4 @@ pub mod apply;
 pub mod doctor;
 pub mod hba;
 pub mod pg_server;
+pub mod wizard;

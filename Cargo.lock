@@ -1647,6 +1647,7 @@ version = "0.0.1"
 dependencies = [
  "pgmote-core",
  "pgmote-shared",
+ "postgres-protocol",
  "tempfile",
  "tokio",
  "tokio-postgres",

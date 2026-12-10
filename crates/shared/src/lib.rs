@@ -361,3 +361,39 @@ pub struct HbaRuleItem {
     pub error: Option<String>,
     pub shadowed_by: Option<i32>,
 }
+
+/// 使用者與網段精靈的輸入
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WizardRequest {
+    pub username: String,
+    pub password: String,
+    pub database: String,
+    pub privilege: String,
+    pub schemas: Vec<String>,
+    pub source_cidr: String,
+    pub require_ssl: bool,
+    pub method: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WizardWarning {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WizardPreview {
+    pub statements: Vec<String>,
+    pub hba_line: Option<String>,
+    pub hba_file: Option<String>,
+    pub reload_sql: String,
+    pub warnings: Vec<WizardWarning>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WizardApplied {
+    pub executed: usize,
+    pub hba_line: Option<String>,
+    pub hba_file: Option<String>,
+    pub reload_sql: String,
+}

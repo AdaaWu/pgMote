@@ -427,3 +427,13 @@ pub fn address_text(address: &Address) -> String {
         Address::Hostname(name) => name.clone(),
     }
 }
+
+/// 規則行中的名稱欄位：不是全小寫的簡單名稱就加雙引號；含雙引號或控制字元時無法表示
+pub fn name_field(name: &str) -> Option<String> {
+    if name.is_empty() || name.contains('"') || name.chars().any(char::is_control) {
+        return None;
+    }
+    let simple = name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && !matches!(name, "all" | "sameuser" | "samerole" | "samegroup" | "replication");
+    Some(if simple { name.to_owned() } else { format!("\"{name}\"") })
+}

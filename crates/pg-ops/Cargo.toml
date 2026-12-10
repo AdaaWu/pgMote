@@ -10,6 +10,7 @@ pgmote-core = { version = "0.0.1", path = "../pg-core" }
 pgmote-shared = { version = "0.0.1", path = "../shared" }
 tokio = { version = "1", features = ["rt", "time"] }
 tokio-postgres = "0.7"
+postgres-protocol = "0.6"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }
