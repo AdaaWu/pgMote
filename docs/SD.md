@@ -620,6 +620,9 @@ flowchart TD
 | 75 | POST | `/api/links/{lid}/server/restore-point` | 建立還原點（P3） | 29.3–29.4 |
 | 76 | POST | `/api/links/{lid}/server/replay` | 暫停或恢復重播（P3） | 29.5 |
 | 77 | POST | `/api/links/{lid}/server/password` | 變更連線角色的密碼（P3） | 29.6–29.7 |
+| 78 | GET | `/api/links/{lid}/db/{db}/erd?schema={oid}` | 讀取 schema 的關聯圖資料（P4） | 30.1–30.2 |
+| 79 | POST | `/api/links/{lid}/db/{db}/erd/sql` | 由設計產生建立語句（P4） | 30.3–30.5 |
+| 80 | POST | `/api/links/{lid}/db/{db}/erd/apply` | 執行設計的建立語句（P4） | 30.6 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`。
 
@@ -2179,6 +2182,38 @@ POST /api/links/{lid}/db/{db}/ddl/job
 - 77 Request `{ "password": "…" }`：以 SCRAM 驗證碼變更目前連線角色的密碼；若這條連線來自「儲存密碼」的連線設定且帳號相同，同時更新儲存的密碼。成功後關閉這條 link，回 `{ "saved": true }`，前端提示重新開啟連線。
 - 稽核：`server.reloaded`、`server.restore_point`（名稱）、`server.replay`（暫停或恢復）、`server.password_changed`（角色名稱，不含密碼）。
 
+#### 78 讀取關聯圖資料（P4）
+
+**Response (200)**：
+
+```json
+{ "tables": [ { "oid": 16384, "schema": "public", "name": "orders", "kind": "table", "external": false,
+    "columns": [ { "name": "id", "type": "integer", "nullable": false, "pk": true, "fk": false } ] } ],
+  "relations": [ { "name": "orders_customer_fk", "from": 16384, "from_columns": ["customer_id"],
+    "to": 16390, "to_columns": ["id"] } ] }
+```
+
+- 列出 schema 內的資料表、分割表、外部資料表；被參照到的其他 schema 資料表以 `external: true` 附上（只列主鍵欄）。
+- 最多 300 張資料表，超過回 422 請使用者縮小範圍。
+
+#### 79 由設計產生建立語句（P4）
+
+```json
+{ "schema": "public",
+  "tables": [ { "name": "invoice", "columns": [ { "name": "id", "type": "bigint", "nullable": false, "pk": true } ] } ],
+  "relations": [ { "from_table": "invoice", "from_columns": ["order_id"], "to_table": "orders", "to_columns": ["id"] } ] }
+```
+
+- 每張新資料表產生一個 CREATE TABLE（沿用建立精靈的欄位寫法）；每個關聯產生 ALTER TABLE … ADD FOREIGN KEY。
+- `to_table` 可以是設計中的新表或 schema 裡已存在的表；欄位必須存在於對應的設計或資料庫中，兩邊欄位數相同。
+- 名稱 1 到 63 位元組；型別寫法同建立精靈的檢查；最多 50 張表、每張 200 欄。
+- **Response (200)**：`{ "statements": ["CREATE TABLE …;", "ALTER TABLE …;"] }`
+
+#### 80 執行設計的建立語句（P4）
+
+- Request 同端點 79；在同一條連線的交易內逐句執行，任一句失敗就整批回復並回 502（指出第幾句）。
+- **Response (200)**：`{ "statements": […] }`；稽核 `ddl.changed`，內容為新資料表名稱清單。
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -2810,6 +2845,17 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 29.6 | 變更連線角色密碼（儲存密碼的連線） | 新密碼可登入、舊密碼不行；link 已關閉；重新開啟連線成功 |
 | 29.7 | 密碼空白 | 422 |
 
+### 30 ERD 關聯圖（P4）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 30.1 | 讀取含外鍵的 schema | 每張表與欄位、主鍵與外鍵標記、關聯線都正確 |
+| 30.2 | 外鍵指向其他 schema | 被參照的表以 external 出現 |
+| 30.3 | 設計兩張新表與一條關聯 | 產生兩個 CREATE TABLE 與一個 ADD FOREIGN KEY，名稱都加引號 |
+| 30.4 | 關聯的欄位不存在；兩邊欄位數不同 | 422 |
+| 30.5 | 表名含 `"; DROP TABLE x; --`；型別含 `;` | 前者只建出同名表；後者 422 |
+| 30.6 | 執行設計，其中第二句會失敗 | 502 指出第幾句；第一張表也沒有建立 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -2862,6 +2908,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-11 · Claude（32）（1 則）
+
+- P4 ERD 關聯圖：由既有 schema 產生可拖曳的關聯圖並匯出 SVG，設計新表與關聯後產生並執行建立語句；新增端點 78 到 80 與驗收條件 30。
+  📍 [讀取關聯圖資料](#78-讀取關聯圖資料p4)
 
 ### 2026-12-11 · Claude（31）（1 則）
 

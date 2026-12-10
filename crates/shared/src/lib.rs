@@ -1174,6 +1174,83 @@ pub struct DdlPreview {
     pub summary: String,
 }
 
+/// ERD：資料表欄位
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErdColumn {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    pub nullable: bool,
+    pub pk: bool,
+    pub fk: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErdTable {
+    pub oid: u32,
+    pub schema: String,
+    pub name: String,
+    pub kind: String,
+    /// 其他 schema 被參照到的表
+    pub external: bool,
+    pub columns: Vec<ErdColumn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErdRelation {
+    pub name: String,
+    pub from: u32,
+    pub from_columns: Vec<String>,
+    pub to: u32,
+    pub to_columns: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErdModel {
+    pub tables: Vec<ErdTable>,
+    pub relations: Vec<ErdRelation>,
+}
+
+/// ERD 設計：新表與關聯
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErdDesignColumn {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    #[serde(default)]
+    pub nullable: bool,
+    #[serde(default)]
+    pub pk: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErdDesignTable {
+    pub name: String,
+    pub columns: Vec<ErdDesignColumn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErdDesignRelation {
+    pub from_table: String,
+    pub from_columns: Vec<String>,
+    pub to_table: String,
+    pub to_columns: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErdDesign {
+    pub schema: String,
+    #[serde(default)]
+    pub tables: Vec<ErdDesignTable>,
+    #[serde(default)]
+    pub relations: Vec<ErdDesignRelation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErdStatements {
+    pub statements: Vec<String>,
+}
+
 /// 監控：連線數分類
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectionCounts {

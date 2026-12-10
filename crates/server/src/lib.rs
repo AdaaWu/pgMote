@@ -12,6 +12,7 @@ mod create;
 mod crypto;
 mod data;
 mod ddl_ops;
+mod erd;
 mod error;
 mod guard;
 mod hba_file;
@@ -85,6 +86,9 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/db/{db}/create/apply", post(create::apply))
         .route("/links/{lid}/db/{db}/tables/{oid}/export", get(transfer::export))
         .route("/links/{lid}/db/{db}/tables/{oid}/import", post(transfer::import))
+        .route("/links/{lid}/db/{db}/erd", get(erd::model))
+        .route("/links/{lid}/db/{db}/erd/sql", post(erd::sql))
+        .route("/links/{lid}/db/{db}/erd/apply", post(erd::apply))
         .route("/links/{lid}/db/{db}/list", get(ddl_ops::list))
         .route("/links/{lid}/db/{db}/ddl/preview", post(ddl_ops::preview))
         .route("/links/{lid}/db/{db}/ddl/apply", post(ddl_ops::apply))
