@@ -85,6 +85,10 @@ pub fn kind_icon(kind: &str) -> &'static str {
         "foreign_server" => "Sv",
         "foreign_table" => "FT",
         "user_mapping" => "U",
+        "ts_config" => "Fc",
+        "ts_dictionary" => "Fd",
+        "ts_parser" => "Fp",
+        "ts_template" => "Ft",
         _ => "·",
     }
 }
@@ -158,6 +162,10 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
             ("domain", "Domain"),
             ("collation", "定序"),
             ("statistics", "擴充統計"),
+            ("ts_config", "全文檢索設定"),
+            ("ts_dictionary", "全文檢索字典"),
+            ("ts_parser", "全文檢索解析器"),
+            ("ts_template", "全文檢索樣板"),
         ]
         .into_iter()
         .map(|(kind, label)| group(label, NodeKind::Group { db: db.clone(), schema_oid: *oid, kind }))

@@ -452,6 +452,51 @@ const CREATE_FOREIGN_TABLE: Op = op(
 const SET_OPTIONS: Op =
     op("set_options", "修改選項", &[f("options", "選項（每行一個 名稱=值；值留空代表移除）", Ty::Lines)]);
 
+const CREATE_TS_CONFIG: Op = op(
+    "create_ts_config",
+    "建立全文檢索設定",
+    &[
+        NAME,
+        f("copy_from", "複製自設定，例如 english（與解析器擇一）", Ty::Opt),
+        f("parser", "解析器，例如 default", Ty::Opt),
+    ],
+);
+const CREATE_TS_DICTIONARY: Op = op(
+    "create_ts_dictionary",
+    "建立全文檢索字典",
+    &[
+        NAME,
+        f("template", "樣板，例如 simple、snowball", Ty::Text),
+        f("options", "選項（每行一個 名稱=值，例如 stopwords=english）", Ty::Lines),
+    ],
+);
+const CREATE_TS_PARSER: Op = op(
+    "create_ts_parser",
+    "建立全文檢索解析器",
+    &[
+        NAME,
+        f("start", "START 函式", Ty::Text),
+        f("gettoken", "GETTOKEN 函式", Ty::Text),
+        f("end", "END 函式", Ty::Text),
+        f("lextypes", "LEXTYPES 函式", Ty::Text),
+        f("headline", "HEADLINE 函式", Ty::Opt),
+    ],
+);
+const CREATE_TS_TEMPLATE: Op = op(
+    "create_ts_template",
+    "建立全文檢索樣板",
+    &[NAME, f("init", "INIT 函式", Ty::Opt), f("lexize", "LEXIZE 函式", Ty::Text)],
+);
+const TS_MAPPING: Op = op(
+    "ts_mapping",
+    "詞元對應",
+    &[
+        f("mode", "動作", Ty::Pick(&[("add", "新增"), ("alter", "取代"), ("drop", "移除")])),
+        f("token_types", "詞元類型（逗號分隔，例如 asciiword, word）", Ty::Csv),
+        f("dictionaries", "依序使用的字典（逗號分隔）", Ty::Csv),
+    ],
+);
+
 /// 物件種類可做的操作；第一組是建立，第二組是修改與通用操作
 fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
     let owner = matches!(
@@ -474,6 +519,8 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
             | "fdw"
             | "foreign_server"
             | "foreign_table"
+            | "ts_config"
+            | "ts_dictionary"
     );
     let set_schema = matches!(
         kind,
@@ -488,6 +535,10 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
             | "statistics"
             | "extension"
             | "foreign_table"
+            | "ts_config"
+            | "ts_dictionary"
+            | "ts_parser"
+            | "ts_template"
     );
     let rename = !matches!(kind, "extension" | "cast" | "database" | "role" | "user_mapping");
     let (create, own): (Vec<&'static Op>, Vec<&'static Op>) = match kind {
@@ -518,6 +569,10 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
                 &CREATE_PROCEDURE,
                 &CREATE_TRIGGER_FUNCTION,
                 &CREATE_FOREIGN_TABLE,
+                &CREATE_TS_CONFIG,
+                &CREATE_TS_DICTIONARY,
+                &CREATE_TS_PARSER,
+                &CREATE_TS_TEMPLATE,
             ],
             vec![],
         ),
@@ -537,7 +592,8 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
         "view" => (vec![&CREATE_TRIGGER], vec![]),
         "trigger" => (vec![], vec![&ENABLE_TRIGGER]),
         "foreign_server" => (vec![&CREATE_USER_MAPPING, &IMPORT_FOREIGN_SCHEMA], vec![&SET_OPTIONS]),
-        "fdw" | "user_mapping" | "foreign_table" => (vec![], vec![&SET_OPTIONS]),
+        "fdw" | "user_mapping" | "foreign_table" | "ts_dictionary" => (vec![], vec![&SET_OPTIONS]),
+        "ts_config" => (vec![], vec![&TS_MAPPING]),
         "publication" => (vec![], vec![&PUBLICATION_ADD, &PUBLICATION_DROP]),
         "subscription" => (vec![], vec![&ENABLE_SUBSCRIPTION, &REFRESH_SUBSCRIPTION, &DETACH_SLOT]),
         "event_trigger" => (vec![], vec![&ENABLE_EVENT_TRIGGER]),

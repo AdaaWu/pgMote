@@ -44,6 +44,10 @@ pub fn kind_label(kind: &str) -> &'static str {
         "foreign_server" => "外部伺服器",
         "foreign_table" => "外部資料表",
         "user_mapping" => "使用者對應",
+        "ts_config" => "全文檢索設定",
+        "ts_dictionary" => "全文檢索字典",
+        "ts_parser" => "全文檢索解析器",
+        "ts_template" => "全文檢索樣板",
         _ => "物件",
     }
 }
