@@ -69,6 +69,7 @@ fn commands(ws: Ws) -> Vec<Item> {
             TabKind::Sql(_) => "SQL",
             TabKind::Hba { .. } => "HBA",
             TabKind::Wizard { .. } => "USR",
+            TabKind::Create { .. } => "NEW",
         };
         items.push(command(icon, format!("切換到 {}", tab.title), "分頁", Action::Switch(tab.id)));
     }

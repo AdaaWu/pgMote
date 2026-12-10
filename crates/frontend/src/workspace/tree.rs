@@ -446,6 +446,13 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
                 >
                     "精靈"
                 </button>
+                <button
+                    class="btn small ghost"
+                    title="在目前展開的資料庫建立資料表、索引或 schema"
+                    on:click=move |_| ws.open_create(&stored.get_value(), current_db.get_untracked())
+                >
+                    "建立"
+                </button>
                 <button class="icon-btn" title="重新整理資料庫清單" on:click=move |_| fetch()>
                     "↻"
                 </button>

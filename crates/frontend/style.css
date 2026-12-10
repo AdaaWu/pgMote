@@ -903,7 +903,8 @@ ul.plain {
 
 .link-meta {
   display: flex;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: 4px 6px;
   align-items: center;
   padding: 0 6px 4px 26px;
   margin: 0;
@@ -1658,4 +1659,53 @@ table.data-edit .row-actions {
 .notice.error {
   color: var(--danger);
   background: var(--danger-soft);
+}
+
+.create-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 24px;
+  overflow: auto;
+}
+
+.create-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  align-items: flex-end;
+}
+
+.create-columns input {
+  width: 100%;
+  min-width: 120px;
+}
+
+.index-columns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip.pick {
+  padding: 4px 12px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  cursor: pointer;
+}
+
+.chip.pick.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.create-view label.check {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.create-view > .btn {
+  align-self: flex-start;
 }

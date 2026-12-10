@@ -1,6 +1,7 @@
 //! 工作區：連線側欄與主區
 
 mod conn_dialog;
+mod create_view;
 mod data_view;
 mod hba_view;
 mod object_view;
@@ -43,6 +44,7 @@ pub enum TabKind {
     Sql(SqlRef),
     Hba { link_id: String, link_name: String, database: String },
     Wizard { link_id: String, link_name: String, database: String },
+    Create { link_id: String, link_name: String, database: String },
 }
 
 impl TabKind {
@@ -50,7 +52,7 @@ impl TabKind {
         match self {
             Self::Object(object) => &object.link_id,
             Self::Sql(sql) => &sql.link_id,
-            Self::Hba { link_id, .. } | Self::Wizard { link_id, .. } => link_id,
+            Self::Hba { link_id, .. } | Self::Wizard { link_id, .. } | Self::Create { link_id, .. } => link_id,
         }
     }
 
@@ -59,7 +61,9 @@ impl TabKind {
         match self {
             Self::Object(object) => (&object.link_id, &object.db),
             Self::Sql(sql) => (&sql.link_id, &sql.database),
-            Self::Hba { link_id, database, .. } | Self::Wizard { link_id, database, .. } => (link_id, database),
+            Self::Hba { link_id, database, .. }
+            | Self::Wizard { link_id, database, .. }
+            | Self::Create { link_id, database, .. } => (link_id, database),
         }
     }
 }
@@ -158,6 +162,13 @@ impl Ws {
         let kind =
             TabKind::Wizard { link_id: link.id.clone(), link_name: link.name.clone(), database: link.database.clone() };
         self.open_unique(format!("新增使用者 @ {}", link.name), kind);
+    }
+
+    /// 開啟建立精靈；同一個資料庫已經開著就切過去
+    pub fn open_create(self, link: &LinkInfo, database: String) {
+        let title = format!("建立物件 @ {database}");
+        let kind = TabKind::Create { link_id: link.id.clone(), link_name: link.name.clone(), database };
+        self.open_unique(title, kind);
     }
 
     fn open_unique(self, title: String, kind: TabKind) {
@@ -287,6 +298,7 @@ fn TabBar() -> impl IntoView {
                         TabKind::Sql(_) => "SQL",
                         TabKind::Hba { .. } => "HBA",
                         TabKind::Wizard { .. } => "USR",
+                        TabKind::Create { .. } => "NEW",
                     };
                     view! {
                         <div
@@ -400,6 +412,10 @@ pub fn Workspace() -> impl IntoView {
                                         }
                                         TabKind::Wizard { link_id, link_name, database } => {
                                             view! { <wizard::WizardView link_id=link_id link_name=link_name database=database /> }
+                                                .into_any()
+                                        }
+                                        TabKind::Create { link_id, link_name, database } => {
+                                            view! { <create_view::CreateView link_id=link_id link_name=link_name database=database /> }
                                                 .into_any()
                                         }
                                     }}

@@ -1,0 +1,437 @@
+//! 建立精靈：資料表、索引、schema
+
+use leptos::{prelude::*, task::spawn_local};
+use pgmote_shared::{
+    ApiError, CreateApplied, CreateColumn, CreatePreview, CreateRequest, Items, ObjectItem, RoleItem, RowsRequest,
+    SchemaItem, TableRows,
+};
+
+use crate::{api, ui::ErrorBox};
+
+const TYPES: [&str; 14] = [
+    "bigint",
+    "integer",
+    "smallint",
+    "numeric(12,2)",
+    "text",
+    "varchar(255)",
+    "boolean",
+    "date",
+    "timestamptz",
+    "uuid",
+    "jsonb",
+    "bytea",
+    "double precision",
+    "text[]",
+];
+
+/// 表單上的一個欄位
+#[derive(Clone, Copy)]
+struct ColumnForm {
+    id: usize,
+    name: RwSignal<String>,
+    type_name: RwSignal<String>,
+    nullable: RwSignal<bool>,
+    default: RwSignal<String>,
+    primary_key: RwSignal<bool>,
+    identity: RwSignal<bool>,
+}
+
+impl ColumnForm {
+    fn new(id: usize, name: &str, type_name: &str, key: bool) -> Self {
+        Self {
+            id,
+            name: RwSignal::new(name.into()),
+            type_name: RwSignal::new(type_name.into()),
+            nullable: RwSignal::new(!key),
+            default: RwSignal::new(String::new()),
+            primary_key: RwSignal::new(key),
+            identity: RwSignal::new(key),
+        }
+    }
+
+    fn value(&self) -> CreateColumn {
+        let default = self.default.get();
+        CreateColumn {
+            name: self.name.get(),
+            type_name: self.type_name.get(),
+            nullable: self.nullable.get(),
+            default: (!default.trim().is_empty()).then_some(default),
+            primary_key: self.primary_key.get(),
+            identity: self.identity.get(),
+        }
+    }
+}
+
+fn checkbox(label: &'static str, value: RwSignal<bool>) -> impl IntoView {
+    view! {
+        <label class="check">
+            <input type="checkbox" prop:checked=move || value.get() on:change=move |e| value.set(event_target_checked(&e)) />
+            {label}
+        </label>
+    }
+}
+
+#[component]
+pub fn CreateView(link_id: String, link_name: String, database: String) -> impl IntoView {
+    let base = StoredValue::new(format!("/api/links/{}/db/{}", api::enc(&link_id), api::enc(&database)));
+    let roles_url = format!("/api/links/{}/roles", api::enc(&link_id));
+    let kind = RwSignal::new("table".to_owned());
+    let schemas = RwSignal::new(Vec::<SchemaItem>::new());
+    let roles = RwSignal::new(Vec::<RoleItem>::new());
+    let schema = RwSignal::new(String::new());
+    let name = RwSignal::new(String::new());
+    let next_id = StoredValue::new(1_usize);
+    let columns = RwSignal::new(vec![ColumnForm::new(0, "id", "bigint", true)]);
+    let tables = RwSignal::new(Vec::<ObjectItem>::new());
+    let table = RwSignal::new(String::new());
+    let table_columns = RwSignal::new(Vec::<String>::new());
+    let index_columns = RwSignal::new(Vec::<String>::new());
+    let unique = RwSignal::new(false);
+    let concurrently = RwSignal::new(false);
+    let method = RwSignal::new("btree".to_owned());
+    let owner = RwSignal::new(String::new());
+    let preview = RwSignal::new(None::<String>);
+    let created = RwSignal::new(None::<CreateApplied>);
+    let error = RwSignal::new(None::<ApiError>);
+    let busy = RwSignal::new(false);
+
+    spawn_local(async move {
+        if let Ok(found) = api::get::<Items<SchemaItem>>(&format!("{}/schemas", base.get_value())).await {
+            let first = found.items.iter().find(|s| !s.is_system).map(|s| s.name.clone()).unwrap_or_default();
+            schemas.set(found.items);
+            schema.set(first);
+        }
+        if let Ok(found) = api::get::<Items<RoleItem>>(&roles_url).await {
+            roles.set(found.items);
+        }
+    });
+
+    // 選了 schema 就列出它的資料表
+    Effect::new(move |_| {
+        let picked = schema.get();
+        let Some(oid) = schemas.with(|list| list.iter().find(|s| s.name == picked).map(|s| s.oid)) else { return };
+        spawn_local(async move {
+            let url = format!("{}/schemas/{oid}/objects?kind=table", base.get_value());
+            if let Ok(found) = api::get::<Items<ObjectItem>>(&url).await {
+                table.set(found.items.first().map(|t| t.name.clone()).unwrap_or_default());
+                tables.set(found.items);
+            }
+        });
+    });
+    // 選了資料表就讀出它的欄位
+    Effect::new(move |_| {
+        let picked = table.get();
+        index_columns.set(Vec::new());
+        let Some(oid) = tables.with(|list| list.iter().find(|t| t.name == picked).map(|t| t.oid)) else {
+            table_columns.set(Vec::new());
+            return;
+        };
+        spawn_local(async move {
+            let url = format!("{}/tables/{oid}/rows", base.get_value());
+            let request = RowsRequest { offset: 0, limit: 1, sort: Vec::new(), filters: Vec::new() };
+            if let Ok(found) = api::post::<_, TableRows>(&url, &request).await {
+                table_columns.set(found.columns.into_iter().map(|c| c.name).collect());
+            }
+        });
+    });
+
+    let request = move || {
+        let kind = kind.get();
+        CreateRequest {
+            schema: (kind != "schema").then(|| schema.get()),
+            name: name.get(),
+            columns: if kind == "table" { columns.get().iter().map(ColumnForm::value).collect() } else { Vec::new() },
+            table: (kind == "index").then(|| table.get()),
+            index_columns: if kind == "index" { index_columns.get() } else { Vec::new() },
+            unique: kind == "index" && unique.get(),
+            method: (kind == "index").then(|| method.get()),
+            concurrently: kind == "index" && concurrently.get(),
+            owner: (kind == "schema").then(|| owner.get()).filter(|o| !o.is_empty()),
+            kind,
+        }
+    };
+    // 換種類時清掉上一次的結果
+    Effect::new(move |_| {
+        kind.track();
+        created.set(None);
+        error.set(None);
+    });
+    // 表單一改，舊的預覽就失效
+    Effect::new(move |_| {
+        request();
+        preview.set(None);
+    });
+
+    let do_preview = move |_| {
+        let body = request();
+        error.set(None);
+        created.set(None);
+        busy.set(true);
+        spawn_local(async move {
+            match api::post::<_, CreatePreview>(&format!("{}/create/preview", base.get_value()), &body).await {
+                Ok(found) => preview.set(Some(found.sql)),
+                Err(e) => error.set(Some(e)),
+            }
+            busy.set(false);
+        });
+    };
+    let do_apply = move |_| {
+        let body = request();
+        error.set(None);
+        busy.set(true);
+        spawn_local(async move {
+            match api::post::<_, CreateApplied>(&format!("{}/create/apply", base.get_value()), &body).await {
+                Ok(done) => {
+                    created.set(Some(done));
+                    name.set(String::new());
+                }
+                Err(e) => error.set(Some(e)),
+            }
+            busy.set(false);
+        });
+    };
+
+    let kind_button = move |value: &'static str, label: &'static str| {
+        view! {
+            <button class="nav-btn" class:active=move || kind.get() == value on:click=move |_| kind.set(value.into())>
+                {label}
+            </button>
+        }
+    };
+    let schema_select = move || {
+        view! {
+            <label class="field">
+                <span>"Schema"</span>
+                <select prop:value=move || schema.get() on:change=move |e| schema.set(event_target_value(&e))>
+                    {move || {
+                        schemas
+                            .get()
+                            .into_iter()
+                            .map(|s| view! { <option value=s.name.clone() selected=s.name == schema.get_untracked()>{s.name.clone()}</option> })
+                            .collect_view()
+                    }}
+                </select>
+            </label>
+        }
+    };
+
+    view! {
+        <section class="create-view">
+            <header class="object-head">
+                <span class="kind-icon big">"NEW"</span>
+                <div class="object-title">
+                    <h1>"建立物件"</h1>
+                    <p class="muted">{link_name} " · " {database}</p>
+                </div>
+            </header>
+            <nav class="subtabs">
+                {kind_button("table", "資料表")} {kind_button("index", "索引")} {kind_button("schema", "Schema")}
+            </nav>
+            <div class="create-form">
+                <Show when=move || kind.get() != "schema">{schema_select}</Show>
+                <Show when=move || kind.get() == "index">
+                    <label class="field">
+                        <span>"資料表"</span>
+                        <select prop:value=move || table.get() on:change=move |e| table.set(event_target_value(&e))>
+                            {move || {
+                                tables
+                                    .get()
+                                    .into_iter()
+                                    .map(|t| view! { <option value=t.name.clone()>{t.name.clone()}</option> })
+                                    .collect_view()
+                            }}
+                        </select>
+                    </label>
+                </Show>
+                <label class="field">
+                    <span>"名稱"</span>
+                    <input
+                        class="mono"
+                        prop:value=move || name.get()
+                        on:input=move |e| name.set(event_target_value(&e))
+                        placeholder=move || match kind.get().as_str() {
+                            "index" => "例如 orders_customer_id_idx",
+                            "schema" => "例如 reporting",
+                            _ => "例如 invoices",
+                        }
+                    />
+                </label>
+                <Show when=move || kind.get() == "schema">
+                    <label class="field">
+                        <span>"擁有者（可不填）"</span>
+                        <input
+                            class="mono"
+                            list="create-roles"
+                            prop:value=move || owner.get()
+                            on:input=move |e| owner.set(event_target_value(&e))
+                        />
+                        <datalist id="create-roles">
+                            {move || roles.get().into_iter().map(|r| view! { <option value=r.name></option> }).collect_view()}
+                        </datalist>
+                    </label>
+                </Show>
+            </div>
+
+            <Show when=move || kind.get() == "table">
+                <datalist id="create-types">
+                    {TYPES.iter().map(|t| view! { <option value=*t></option> }).collect_view()}
+                </datalist>
+                <div class="table-wrap">
+                    <table class="data create-columns">
+                        <thead>
+                            <tr>
+                                <th>"欄位名稱"</th>
+                                <th>"型別"</th>
+                                <th>"可為 NULL"</th>
+                                <th>"預設值（SQL 運算式）"</th>
+                                <th>"主鍵"</th>
+                                <th>"自動編號"</th>
+                                <th></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <For each=move || columns.get() key=|c| c.id let:column>
+                                <tr>
+                                    <td>
+                                        <input
+                                            class="mono"
+                                            aria-label="欄位名稱"
+                                            prop:value=move || column.name.get()
+                                            on:input=move |e| column.name.set(event_target_value(&e))
+                                        />
+                                    </td>
+                                    <td>
+                                        <input
+                                            class="mono"
+                                            aria-label="型別"
+                                            list="create-types"
+                                            prop:value=move || column.type_name.get()
+                                            on:input=move |e| column.type_name.set(event_target_value(&e))
+                                        />
+                                    </td>
+                                    <td>{checkbox("", column.nullable)}</td>
+                                    <td>
+                                        <input
+                                            class="mono"
+                                            aria-label="預設值"
+                                            placeholder="例如 now()"
+                                            prop:value=move || column.default.get()
+                                            on:input=move |e| column.default.set(event_target_value(&e))
+                                        />
+                                    </td>
+                                    <td>{checkbox("", column.primary_key)}</td>
+                                    <td>{checkbox("", column.identity)}</td>
+                                    <td>
+                                        <button
+                                            class="btn tiny ghost"
+                                            title="移除這個欄位"
+                                            on:click=move |_| columns.update(|list| list.retain(|c| c.id != column.id))
+                                        >
+                                            "移除"
+                                        </button>
+                                    </td>
+                                </tr>
+                            </For>
+                        </tbody>
+                    </table>
+                </div>
+                <button
+                    class="btn small"
+                    on:click=move |_| {
+                        let id = next_id.get_value();
+                        next_id.set_value(id + 1);
+                        columns.update(|list| list.push(ColumnForm::new(id, "", "text", false)));
+                    }
+                >
+                    "新增欄位"
+                </button>
+            </Show>
+
+            <Show when=move || kind.get() == "index">
+                <p class="muted small">"依點選順序組成索引欄位"</p>
+                <div class="index-columns">
+                    {move || {
+                        table_columns
+                            .get()
+                            .into_iter()
+                            .map(|c| {
+                                let name = StoredValue::new(c.clone());
+                                let position = move || {
+                                    index_columns
+                                        .with(|list| name.with_value(|n| list.iter().position(|x| x == n).map(|p| p + 1)))
+                                };
+                                let toggle = c.clone();
+                                view! {
+                                    <button
+                                        class="chip pick"
+                                        class:active=move || position().is_some()
+                                        on:click=move |_| {
+                                            index_columns
+                                                .update(|list| {
+                                                    match list.iter().position(|x| *x == toggle) {
+                                                        Some(at) => {
+                                                            list.remove(at);
+                                                        }
+                                                        None => list.push(toggle.clone()),
+                                                    }
+                                                })
+                                        }
+                                    >
+                                        {move || position().map(|p| format!("{p}. ")).unwrap_or_default()}
+                                        <span class="mono">{c.clone()}</span>
+                                    </button>
+                                }
+                            })
+                            .collect_view()
+                    }}
+                </div>
+                <div class="create-form">
+                    {checkbox("唯一（UNIQUE）", unique)}
+                    {checkbox("不鎖表建立（CONCURRENTLY）", concurrently)}
+                    <label class="field">
+                        <span>"索引方法"</span>
+                        <select prop:value=move || method.get() on:change=move |e| method.set(event_target_value(&e))>
+                            {["btree", "hash", "gist", "gin", "brin", "spgist"]
+                                .iter()
+                                .map(|m| view! { <option value=*m>{*m}</option> })
+                                .collect_view()}
+                        </select>
+                    </label>
+                </div>
+            </Show>
+
+            <ErrorBox error=error />
+            <div class="actions">
+                <button class="btn" disabled=move || busy.get() on:click=do_preview>
+                    "預覽語句"
+                </button>
+            </div>
+            {move || {
+                preview
+                    .get()
+                    .map(|sql| {
+                        view! {
+                            <pre class="code">{sql}</pre>
+                            <div class="actions">
+                                <button class="btn primary" disabled=move || busy.get() on:click=do_apply>
+                                    "確認並建立"
+                                </button>
+                            </div>
+                        }
+                    })
+            }}
+            {move || {
+                created
+                    .get()
+                    .map(|done| {
+                        view! {
+                            <p class="notice ok">
+                                {format!("✓ 已建立 {}，重新整理左側清單即可看到", done.qualified_name)}
+                            </p>
+                        }
+                    })
+            }}
+        </section>
+    }
+}
