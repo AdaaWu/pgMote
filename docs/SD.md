@@ -354,6 +354,9 @@ flowchart TD
 | 警告 `cidr_any` | 來源網段為 `0.0.0.0/0` 或 `::/0` |
 | 警告 `weak_method` | 認證方式為 `md5` |
 | 警告 `role_exists` | 使用者已存在；語句改為只變更密碼與補授權 |
+| 警告 `hba_line_unavailable` | 名稱含雙引號，規則檔無法表示；`hba_line` 為 `null` |
+| 驗證 | 使用者名稱非空、最多 63 位元組、不以 `pg_` 開頭；密碼至少 12 字元；網段必須是起點位址；資料庫與 schema 必須存在；`readonly`、`readwrite` 至少一個 schema |
+| 執行 | 所有語句放進同一個簡單查詢，伺服器當成單一交易 |
 
 ### 系統關聯
 
@@ -1784,6 +1787,7 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | `tokio-postgres-rustls`、`webpki-roots` | 連到 PostgreSQL 的 TLS 與預設信任根 | `pg-core` |
 | `rustls`、`zeroize`、`tokio` | TLS 設定、清除記憶體中的密碼、連線與逾時 | `pg-core` |
 | `futures-util` | 處理查詢結果串流 | `pg-core`、`server` |
+| `postgres-protocol` | 精靈把密碼算成 SCRAM 驗證碼；已是資料庫驅動的相依，不增加套件 | `pg-ops` |
 | `web-sys`、`wasm-bindgen`、`wasm-bindgen-futures`、`js-sys` | 串流讀取、檔案開啟與下載、編輯器橋接 | `frontend` |
 | CodeMirror 6（`@codemirror/*`、`@lezer/highlight`） | SQL 編輯器；打包成同源腳本放進 repo，版本與雜湊記在清單檔 | `frontend` 的編輯器打包檔 |
 | `esbuild` | 只在打包編輯器時使用，不進發行檔 | `frontend` 的編輯器打包檔 |
@@ -1982,6 +1986,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-10 · Claude（11）（1 則）
+
+- 精靈補上驗證細則、名稱含雙引號時的警告與執行方式；相依表加上 SCRAM 驗證碼套件。
+  📍 [使用者與網段精靈](#使用者與網段精靈)
 
 ### 2026-12-10 · Claude（10）（1 則）
 
