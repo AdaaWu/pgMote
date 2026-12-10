@@ -29,6 +29,8 @@ enum Ty {
     Lines,
     /// 逗號分隔
     Csv,
+    /// 密碼：畫面遮蔽，空字串送 null
+    Secret,
 }
 
 struct Field {
@@ -53,6 +55,100 @@ const fn op(action: &'static str, label: &'static str, fields: &'static [Field])
 }
 
 const NAME: Field = f("name", "名稱", Ty::Text);
+
+const GRANTEES: Field = f("roles", "授權對象（逗號分隔，可填 PUBLIC）", Ty::Csv);
+const GRANT: Op = op(
+    "grant_privileges",
+    "授權或撤銷",
+    &[
+        f("privileges", "權限（逗號分隔，例如 SELECT, INSERT 或 ALL）", Ty::Csv),
+        GRANTEES,
+        f("grant_option", "允許轉授（WITH GRANT OPTION）", Ty::Bool),
+        f("revoke", "改為撤銷這些權限", Ty::Bool),
+    ],
+);
+const GRANT_SCHEMA: Op = op(
+    "grant_privileges",
+    "授權或撤銷",
+    &[
+        f(
+            "scope",
+            "範圍",
+            Ty::Pick(&[
+                ("object", "schema 本身（USAGE、CREATE）"),
+                ("all_tables", "schema 內全部資料表與檢視"),
+                ("all_sequences", "schema 內全部序列"),
+                ("all_functions", "schema 內全部函式與程序"),
+            ]),
+        ),
+        f("privileges", "權限（逗號分隔，例如 SELECT, INSERT 或 ALL）", Ty::Csv),
+        GRANTEES,
+        f("grant_option", "允許轉授（WITH GRANT OPTION）", Ty::Bool),
+        f("revoke", "改為撤銷這些權限", Ty::Bool),
+    ],
+);
+const DEFAULT_PRIVILEGES: Op = op(
+    "default_privileges",
+    "預設權限（之後新建的物件）",
+    &[
+        f(
+            "scope",
+            "物件類別",
+            Ty::Pick(&[("tables", "資料表"), ("sequences", "序列"), ("functions", "函式"), ("types", "型別")]),
+        ),
+        f("privileges", "權限（逗號分隔或 ALL）", Ty::Csv),
+        GRANTEES,
+        f("for_role", "建立者角色（留空為目前角色）", Ty::Opt),
+        f("revoke", "改為撤銷", Ty::Bool),
+    ],
+);
+const CREATE_ROLE: Op = op(
+    "create_role",
+    "建立角色",
+    &[
+        NAME,
+        f("login", "可登入（LOGIN）", Ty::Bool),
+        f("password", "密碼（留空不設定）", Ty::Secret),
+        f("superuser", "超級使用者", Ty::Bool),
+        f("createdb", "可建立資料庫", Ty::Bool),
+        f("createrole", "可建立角色", Ty::Bool),
+        f("replication", "可複寫", Ty::Bool),
+        f("bypassrls", "略過資料列安全性", Ty::Bool),
+        f("connection_limit", "連線上限（-1 不限）", Ty::Num),
+        f("valid_until", "密碼有效期限，例如 2027-12-31", Ty::Opt),
+        f("member_of", "加入的群組（逗號分隔）", Ty::Csv),
+    ],
+);
+const ALTER_ROLE: Op = op(
+    "alter_role",
+    "修改屬性",
+    &[
+        f("login", "可登入", Ty::Tri),
+        f("superuser", "超級使用者", Ty::Tri),
+        f("createdb", "可建立資料庫", Ty::Tri),
+        f("createrole", "可建立角色", Ty::Tri),
+        f("inherit", "繼承群組權限", Ty::Tri),
+        f("replication", "可複寫", Ty::Tri),
+        f("bypassrls", "略過資料列安全性", Ty::Tri),
+        f("connection_limit", "連線上限（-1 不限）", Ty::Num),
+        f("valid_until", "密碼有效期限，例如 2027-12-31 或 infinity", Ty::Opt),
+    ],
+);
+const SET_PASSWORD: Op = op("set_password", "變更密碼", &[f("password", "新密碼", Ty::Secret)]);
+const GRANT_MEMBERSHIP: Op = op(
+    "grant_membership",
+    "加入群組",
+    &[f("roles", "群組角色（逗號分隔）", Ty::Csv), f("admin", "可再授予他人（WITH ADMIN OPTION）", Ty::Bool)],
+);
+const REVOKE_MEMBERSHIP: Op = op("revoke_membership", "移出群組", &[f("roles", "群組角色（逗號分隔）", Ty::Csv)]);
+const REASSIGN_OWNED: Op =
+    op("reassign_owned", "轉移擁有的物件（此資料庫）", &[f("role", "接手的角色", Ty::Text)]);
+const DROP_OWNED: Op = Op {
+    action: "drop_owned",
+    label: "清除擁有的物件與授權（此資料庫）",
+    danger: true,
+    fields: &[f("cascade", "連帶刪除依賴的物件（CASCADE）", Ty::Bool)],
+};
 
 const DROP: Op = Op {
     action: "drop",
@@ -576,7 +672,7 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
             | "ts_parser"
             | "ts_template"
     );
-    let rename = !matches!(kind, "extension" | "cast" | "database" | "role" | "user_mapping");
+    let rename = !matches!(kind, "extension" | "cast" | "database" | "user_mapping");
     let (create, own): (Vec<&'static Op>, Vec<&'static Op>) = match kind {
         "database" => (
             vec![
@@ -589,8 +685,13 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
                 &CREATE_SUBSCRIPTION,
                 &CREATE_FDW,
                 &CREATE_SERVER,
+                &CREATE_ROLE,
             ],
-            vec![],
+            vec![&GRANT],
+        ),
+        "role" => (
+            vec![&CREATE_ROLE],
+            vec![&ALTER_ROLE, &SET_PASSWORD, &GRANT_MEMBERSHIP, &REVOKE_MEMBERSHIP, &REASSIGN_OWNED, &DROP_OWNED],
         ),
         "schema" => (
             vec![
@@ -610,7 +711,7 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
                 &CREATE_TS_PARSER,
                 &CREATE_TS_TEMPLATE,
             ],
-            vec![],
+            vec![&GRANT_SCHEMA, &DEFAULT_PRIVILEGES],
         ),
         "table" => (
             vec![
@@ -642,8 +743,15 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
         _ => (vec![], vec![]),
     };
     let mut alter = own;
-    if kind == "database" || kind == "role" {
+    if kind == "database" {
         return (create, alter);
+    }
+    if matches!(
+        kind,
+        "table" | "view" | "matview" | "foreign_table" | "sequence" | "function" | "type" | "domain" | "language" | "fdw"
+            | "foreign_server" | "tablespace"
+    ) {
+        alter.push(&GRANT);
     }
     if rename {
         alter.push(&RENAME);
@@ -684,7 +792,7 @@ fn action_json(op: &Op, values: &[RwSignal<String>]) -> Result<Value, ApiError> 
         let trimmed = text.trim();
         let json = match field.ty {
             Ty::Text | Ty::Area => Value::String(text.clone()),
-            Ty::Opt | Ty::OptArea => {
+            Ty::Opt | Ty::OptArea | Ty::Secret => {
                 if trimmed.is_empty() {
                     Value::Null
                 } else {
@@ -773,6 +881,18 @@ fn input(field: &'static Field, value: RwSignal<String>) -> AnyView {
                     prop:value=move || value.get()
                     on:input=move |e| value.set(event_target_value(&e))
                 ></textarea>
+            </label>
+        }
+        .into_any(),
+        Ty::Secret => view! {
+            <label class="field">
+                <span>{field.label}</span>
+                <input
+                    type="password"
+                    autocomplete="new-password"
+                    prop:value=move || value.get()
+                    on:input=move |e| value.set(event_target_value(&e))
+                />
             </label>
         }
         .into_any(),
