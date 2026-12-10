@@ -445,6 +445,7 @@ flowchart TD
 | `link.opened` | 開啟 link 成功或失敗 | 失敗時為原因碼 |
 | `sql.statement` | 執行結構變更或刪除類語句 | 開頭兩個關鍵字與資料庫名稱 |
 | `wizard.applied` | 精靈執行語句成功或失敗 | 建立的使用者名稱與資料庫名稱 |
+| `data.edited` | 儲存資料表變更成功或失敗 | 資料表名稱與新增、修改、刪除筆數 |
 | `hba.applied` | 套用規則檔成功或失敗 | 失敗階段；成功時為備份檔名 |
 
 - 只可新增：更新一律被觸發器擋下；刪除只允許發生時間早於 30 天前的列。
@@ -566,6 +567,9 @@ flowchart TD
 | 37 | POST | `/api/links/{lid}/hba/preview` | 預覽規則檔變更（P1） | 13.3 |
 | 38 | POST | `/api/links/{lid}/hba/apply` | 套用規則檔（P1） | 13.4–13.7 |
 | 39 | POST | `/api/links/{lid}/hba/insert` | 插入規則行（P1） | 13.8 |
+| 40 | POST | `/api/links/{lid}/db/{db}/tables/{oid}/rows` | 瀏覽資料表資料（P1） | 14.1–14.3 |
+| 41 | POST | `/api/links/{lid}/db/{db}/tables/{oid}/edits` | 儲存資料表變更（P1） | 14.4–14.7 |
+| 42 | POST | `/api/links/{lid}/db/{db}/editable` | 判斷查詢結果可否編輯（P1） | 14.8 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一。
 
@@ -1676,6 +1680,84 @@ POST /api/links/{lid}/hba/insert
 
 **狀態碼**：`200`／`401`／`404`／`409 hba_not_same_host`／`422`
 
+#### 40 瀏覽資料表資料（P1）
+
+```
+POST /api/links/{lid}/db/{db}/tables/{oid}/rows
+```
+
+**Request**：`op` 為 `eq`、`ne`、`lt`、`gt`、`le`、`ge`、`like`、`ilike`、`null`、`not_null`；比較值以文字送出，由伺服器轉成欄位型別。
+
+```json
+{ "offset": 0, "limit": 500, "sort": [{ "column": "id", "desc": true }], "filters": [{ "column": "amount", "op": "ge", "value": "100" }] }
+```
+
+**Response (200)**：值一律為文字或 `null`；每格最多 4000 字元，`cut` 是該列被截斷的欄位索引，截斷的儲存格不可編輯；產生欄位 `editable` 為 false；`key` 為主鍵欄位，空陣列表示只能瀏覽，原因在 `readonly_reason`。
+
+```json
+{
+  "columns": [{ "name": "id", "type": "bigint", "nullable": false, "has_default": true, "editable": false }],
+  "key": ["id"],
+  "readonly_reason": null,
+  "rows": [{ "v": ["1"], "cut": [] }],
+  "has_more": true
+}
+```
+
+**狀態碼**：`200`／`401`／`404`／`422`／`502 pg_error`
+
+#### 41 儲存資料表變更（P1）
+
+```
+POST /api/links/{lid}/db/{db}/tables/{oid}/edits
+```
+
+**Request**：`key` 是主鍵值；`original` 是修改前的值，修改的欄位都要附上，用來偵測別人已改過。
+
+```json
+{
+  "changes": [
+    { "op": "update", "key": { "id": "1" }, "values": { "note": "新備註" }, "original": { "note": "舊備註" } },
+    { "op": "insert", "values": { "customer_id": "3", "amount": "120" } },
+    { "op": "delete", "key": { "id": "2" } }
+  ]
+}
+```
+
+**Response (200)**：
+
+```json
+{ "inserted": 1, "updated": 1, "deleted": 1 }
+```
+
+**Response (409)**：`index` 是出問題的變更；整批已復原。
+
+```json
+{ "code": "row_changed", "message": "第 1 筆變更的資料已被別人修改或刪除，整批沒有儲存", "index": 0 }
+```
+
+**狀態碼**：`200`／`401`／`404`／`409 row_changed`／`409 table_readonly`／`422`／`502 pg_error`（整批已復原）
+
+#### 42 判斷查詢結果可否編輯（P1）
+
+```
+POST /api/links/{lid}/db/{db}/editable
+```
+
+**Request**：
+
+```json
+{ "sql": "SELECT id, note FROM app.orders WHERE amount > 100" }
+```
+
+**Response (200)**：只解析不執行；結果所有欄位都來自同一張有主鍵的資料表、且含全部主鍵欄位時才可編輯，之後用端點 41 儲存。
+
+```json
+{ "editable": true, "table_oid": 16390, "table": "app.orders", "columns": ["id", "note"], "types": ["bigint", "text"], "key": ["id"], "reason": null }
+```
+
+**狀態碼**：`200`／`401`／`404`／`422`
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -1708,6 +1790,9 @@ POST /api/links/{lid}/hba/insert
 | `row_limit` | 必填；100 到 100000 的整數 | 11.1 |
 | `content`（規則檔） | 必填；最多 1 MiB；UTF-8 | 13.3 |
 | `base_sha256` | 必填；64 個十六進位字元 | 13.6 |
+| `limit`（資料表） | 必填；1 到 1000 | 14.1 |
+| `sort`、`filters` | 各最多 10 個；欄位必須存在；運算子在允許清單內 | 14.2 |
+| `changes` | 1 到 1000 筆；`update` 與 `delete` 必須帶完整主鍵 | 14.4 |
 
 ## 🎨 前端設計
 
@@ -2074,6 +2159,19 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 13.8 | 同機模式下精靈完成後直接加入規則檔，檔中已有涵蓋該網段的 reject | 新規則插在 reject 之前；套用成功 |
 | 13.9 | 監聽位址已修改但未重啟時執行精靈 | 結果含 `listen_pending_restart` 警告 |
 
+### 14 資料表瀏覽與編輯（P1）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 14.1 | 開啟 2500 列的資料表 | 每頁 500 列，可翻到最後一頁；超過 4000 字元的儲存格標示截斷 |
+| 14.2 | 依金額過濾並依日期倒序 | 只出現符合條件的列且順序正確；欄位名稱含特殊字元也正確 |
+| 14.3 | 開啟沒有主鍵的資料表或檢視 | 可瀏覽、不可編輯，顯示原因 |
+| 14.4 | 修改一格、新增一列、刪除一列後儲存 | 三種變更都生效；稽核有 `data.edited` |
+| 14.5 | 儲存前別人已改了同一格 | 409 `row_changed`；整批都沒有寫入 |
+| 14.6 | 把某格設為 NULL、在 JSON 欄位輸入不合法的 JSON | 前者寫入 NULL；後者在送出前被擋下 |
+| 14.7 | 修改後的值不符合欄位型別 | 502 `pg_error`；整批已復原 |
+| 14.8 | SQL 分頁執行單表查詢後編輯結果 | 可修改並儲存；多表合併的查詢顯示不可編輯的原因 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -2126,6 +2224,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-10 · Claude（16）（1 則）
+
+- P1 資料表瀏覽與編輯：瀏覽、過濾排序、批次儲存與衝突偵測、查詢結果直接編輯，新增端點 40 到 42 與驗收條件 14。
+  📍 [瀏覽資料表資料](#40-瀏覽資料表資料p1)
 
 ### 2026-12-10 · Claude（15）（1 則）
 
