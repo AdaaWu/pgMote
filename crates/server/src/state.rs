@@ -12,6 +12,7 @@ use crate::{
     config::Config,
     links::{Link, Links},
     storage::Store,
+    tabs::Tabs,
 };
 
 pub struct Inner {
@@ -23,6 +24,7 @@ pub struct Inner {
     /// 首頁行內腳本的雜湊，已組成內容安全政策的來源清單
     pub script_hashes: String,
     pub links: Links,
+    pub tabs: Tabs,
 }
 
 #[derive(Clone)]
@@ -45,6 +47,7 @@ impl AppState {
             argon: Semaphore::new(1),
             script_hashes,
             links: Links::default(),
+            tabs: Tabs::default(),
         }))
     }
 
@@ -61,7 +64,10 @@ impl AppState {
 
     /// 關閉符合條件的 link 與它的連線
     pub fn close_links(&self, matches: impl Fn(&Link) -> bool) {
-        let _closed = self.links.remove_where(matches);
+        let closed = self.links.remove_where(matches);
+        if !closed.is_empty() {
+            self.tabs.remove_where(|tab| closed.contains(&tab.link_id));
+        }
     }
 
     pub fn close_links_of_connection(&self, connection_id: i64) {

@@ -14,6 +14,7 @@ mod links;
 mod net;
 mod state;
 mod storage;
+mod tabs;
 
 use std::{io::Write, time::Duration};
 
@@ -58,6 +59,13 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/db/{db}/objects/{kind}/{oid}/definition", get(browser::definition))
         .route("/links/{lid}/db/{db}/objects/{kind}/{oid}/dependencies", get(browser::dependencies))
         .route("/links/{lid}/db/{db}/search", get(browser::search))
+        .route("/links/{lid}/tabs", post(tabs::open))
+        .route("/tabs", get(tabs::list))
+        .route("/tabs/{tid}", delete(tabs::close))
+        .route("/tabs/{tid}/execute", post(tabs::execute))
+        .route("/tabs/{tid}/cancel", post(tabs::cancel))
+        .route("/tabs/{tid}/tx", post(tabs::tx))
+        .route("/tabs/{tid}/autocommit", put(tabs::autocommit))
         .fallback(api_not_found);
 
     Router::new()

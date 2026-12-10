@@ -6,6 +6,8 @@ pub mod ddl;
 pub mod ident;
 pub mod passfile;
 pub mod pool;
+pub mod query;
+pub mod sqlscan;
 pub mod tls;
 
 pub use tokio_postgres;

@@ -270,3 +270,79 @@ pub struct SearchResult {
     pub items: Vec<SearchItem>,
     pub truncated: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenTabRequest {
+    pub database: String,
+}
+
+/// 交易狀態：idle、in_tx、failed
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabInfo {
+    pub id: String,
+    pub link_id: String,
+    pub database: String,
+    pub autocommit: bool,
+    pub tx: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecuteRequest {
+    pub sql: String,
+}
+
+/// 執行結果串流的一行
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+pub enum ExecEvent {
+    Columns {
+        names: Vec<String>,
+    },
+    Row {
+        v: Vec<Option<String>>,
+        cut: Vec<usize>,
+    },
+    Done {
+        affected: u64,
+        shown: u64,
+        discarded: u64,
+    },
+    Error {
+        code: String,
+        sqlstate: Option<String>,
+        message: String,
+        detail: Option<String>,
+        hint: Option<String>,
+        position: Option<u32>,
+    },
+    End {
+        elapsed_ms: u64,
+        tx: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelResult {
+    pub sent: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TxRequest {
+    pub action: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TxResult {
+    pub tx: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutocommitRequest {
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutocommitResult {
+    pub autocommit: bool,
+    pub tx: String,
+}
