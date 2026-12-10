@@ -454,6 +454,7 @@ flowchart TD
 | `backup.created` | 備份完成或失敗 | 範圍、資料庫、檔名 |
 | `backup.restored` | 還原完成或失敗 | 檔名與目標資料庫 |
 | `backup.deleted` | 刪除備份檔 | 檔名 |
+| `settings.changed` | 套用伺服器參數 | 參數名稱清單 |
 | `hba.applied` | 套用規則檔成功或失敗 | 失敗階段；成功時為備份檔名 |
 
 - 只可新增：更新一律被觸發器擋下；刪除只允許發生時間早於 30 天前的列。
@@ -601,6 +602,9 @@ flowchart TD
 | 63 | DELETE | `/api/backups/{name}` | 刪除備份檔（P3） | 26.9 |
 | 64 | POST | `/api/backups?name=` | 上傳備份檔（P3） | 26.7 |
 | 65 | POST | `/api/links/{lid}/restore` | 以背景程序還原（P3） | 26.7–26.8 |
+| 66 | GET | `/api/links/{lid}/settings` | 列出伺服器參數（P3） | 27.1 |
+| 67 | POST | `/api/links/{lid}/settings/preview` | 預覽參數變更（P3） | 27.2–27.4 |
+| 68 | POST | `/api/links/{lid}/settings/apply` | 套用參數變更（P3） | 27.2–27.6 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`。
 
@@ -2093,6 +2097,33 @@ POST /api/links/{lid}/db/{db}/ddl/job
 
 **Response (202)**：背景程序資訊，`kind` 為 `restore`。
 
+#### 66 列出伺服器參數（P3）
+
+**Response (200)**：`{ "items": [ { "name": "work_mem", "setting": "4MB", "unit": "kB", "category": "…", "description": "…",
+"context": "user", "vartype": "integer", "source": "default", "min": "64", "max": "…", "enumvals": [],
+"boot_value": "4MB", "reset_value": "4MB", "pending_restart": false, "file_value": null, "apply": "reload" } ] }`
+
+- 讀 `pg_settings`，`setting` 依單位換成人看得懂的寫法。
+- `file_value`：自動設定檔（`postgresql.auto.conf`）裡的值，由 `pg_file_settings` 取得；沒有權限讀取時為 `null`。
+- `apply`：`reload`（重載即生效）、`restart`（需要重啟，context 為 postmaster）、`readonly`（internal，不能改）。
+
+#### 67 預覽參數變更（P3）
+
+```json
+{ "changes": [ { "name": "work_mem", "value": "16MB" }, { "name": "max_connections", "value": null } ] }
+```
+
+- `value` 為 `null` 代表恢復預設（從自動設定檔移除）。
+- 參數名稱必須存在於 `pg_settings`；`readonly` 參數回 422；`enum` 參數的值必須在可選清單內；值最多 1000 位元組、不可換行。
+- **Response (200)**：`{ "statements": ["ALTER SYSTEM SET work_mem = '16MB';", "…", "SELECT pg_reload_conf();"], "restart_required": ["max_connections"] }`
+
+#### 68 套用參數變更（P3）
+
+- 依序執行預覽的每個語句，任一語句失敗就停止，回 502 並指出參數名稱；已成功的不回復（ALTER SYSTEM 不能放在交易內）。
+- 全部成功後重載設定。**Response (200)**：與端點 66 相同格式，只含這次變更的參數，另附 `restart_required`。
+- 稽核 `settings.changed`，內容為參數名稱清單，不含值。
+- 需要 superuser 或被授予 ALTER SYSTEM 權限的角色；權限不足時資料庫回錯誤（502）。
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -2689,6 +2720,17 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 26.8 | 還原中終止 | 狀態 cancelled，工具程序結束 |
 | 26.9 | 刪除備份檔 | 清單不再出現；稽核有建立、還原、刪除紀錄 |
 
+### 27 伺服器參數管理（P3）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 27.1 | 列出參數 | 含 work_mem、max_connections；前者 `reload`、後者 `restart` |
+| 27.2 | 把 work_mem 改成 16MB 並套用 | 重新連線後 `SHOW work_mem` 為 16MB；稽核有 `settings.changed` |
+| 27.3 | 把 max_connections 改成 120 | 預覽列出需要重啟；套用後 `pending_restart` 為 true，實際值不變 |
+| 27.4 | 參數名稱不存在；enum 參數填不在清單的值；值含換行 | 皆 422 |
+| 27.5 | 值為 `'; DROP TABLE t; --` 的字串參數 | 值原樣寫入參數或被資料庫拒絕，不執行其他語句 |
+| 27.6 | 把前面改過的參數恢復預設 | 自動設定檔不再有這些參數 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -2741,6 +2783,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-11 · Claude（29）（1 則）
+
+- P3 伺服器參數管理：列出參數並標出重載即生效或需重啟，以 ALTER SYSTEM 修改或恢復預設後重載；新增端點 66 到 68 與驗收條件 27。
+  📍 [列出伺服器參數](#66-列出伺服器參數p3)
 
 ### 2026-12-11 · Claude（28）（1 則）
 

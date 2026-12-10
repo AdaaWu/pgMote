@@ -21,6 +21,7 @@ mod jobs;
 mod links;
 mod net;
 mod preferences;
+mod settings;
 mod state;
 mod storage;
 mod tabs;
@@ -94,6 +95,9 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/restore", post(backup::restore))
         .route("/jobs/{id}", get(jobs::detail).delete(jobs::remove))
         .route("/jobs/{id}/cancel", post(jobs::cancel))
+        .route("/links/{lid}/settings", get(settings::list))
+        .route("/links/{lid}/settings/preview", post(settings::preview))
+        .route("/links/{lid}/settings/apply", post(settings::apply))
         .route("/links/{lid}/hba", get(hba_view::list))
         .route("/links/{lid}/hba/file", get(hba_file::file))
         .route("/links/{lid}/hba/preview", post(hba_file::preview))

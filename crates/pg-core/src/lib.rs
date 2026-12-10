@@ -10,6 +10,7 @@ pub mod passfile;
 pub mod pool;
 pub mod query;
 pub mod sqlscan;
+pub mod settings;
 pub mod structure;
 pub mod transfer;
 pub mod tls;

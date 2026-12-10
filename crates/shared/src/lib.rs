@@ -1174,6 +1174,53 @@ pub struct DdlPreview {
     pub summary: String,
 }
 
+/// 伺服器參數
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingItem {
+    pub name: String,
+    pub setting: String,
+    pub unit: Option<String>,
+    pub category: String,
+    pub description: String,
+    pub context: String,
+    pub vartype: String,
+    pub source: String,
+    pub min: Option<String>,
+    pub max: Option<String>,
+    pub enumvals: Vec<String>,
+    pub boot_value: Option<String>,
+    pub reset_value: Option<String>,
+    pub pending_restart: bool,
+    /// 自動設定檔裡的值
+    pub file_value: Option<String>,
+    /// reload、restart、readonly
+    pub apply: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingChange {
+    pub name: String,
+    /// null 代表恢復預設
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsRequest {
+    pub changes: Vec<SettingChange>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsPlan {
+    pub statements: Vec<String>,
+    pub restart_required: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsApplied {
+    pub items: Vec<SettingItem>,
+    pub restart_required: Vec<String>,
+}
+
 /// 備份還原工具的偵測結果
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolInfo {
