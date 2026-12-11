@@ -2330,7 +2330,7 @@ POST /api/links/{lid}/db/{db}/ddl/job
 | name | 物件名稱，不含 schema；函式含參數型別，例如 `total(integer)` |
 | status | `only_source`（只有來源有）、`only_target`（只有目標有）、`different`、`same` |
 | source_sql、target_sql | 兩邊的建立語句；不存在的一邊為 null |
-| statements | 讓目標變成和來源一樣的語句，一律指向目標的 schema；`same` 為空陣列 |
+| statements | 讓目標變成和來源一樣的語句，一律指向目標的 schema；`same` 為空陣列；include_drops 為 false 時刪除語句以註解呈現，和腳本一致 |
 | destructive | statements 裡有刪除物件或欄位的語句 |
 
 **比對規則**
