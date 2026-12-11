@@ -1215,6 +1215,39 @@ pub struct CompareResult {
     pub items: Vec<CompareItem>,
     pub summary: CompareSummary,
     pub script: String,
+    pub diagram: CompareDiagram,
+}
+
+/// 結構比對圖：兩邊資料表合併後的欄位與外鍵，各自帶比對狀態
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompareDiagram {
+    pub tables: Vec<CompareTable>,
+    pub relations: Vec<CompareRelation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompareTable {
+    pub name: String,
+    pub status: String,
+    pub columns: Vec<CompareColumn>,
+}
+
+/// 型別取來源那邊；只有目標有的欄位取目標
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompareColumn {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    pub status: String,
+    pub pk: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompareRelation {
+    pub name: String,
+    pub from: String,
+    pub to: String,
+    pub status: String,
 }
 
 /// ERD：資料表欄位

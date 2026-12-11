@@ -972,5 +972,5 @@ pub fn compare(source: &Snapshot, target: &Snapshot, include_drops: bool) -> Com
     }
     script.push_str("\nCOMMIT;\n");
 
-    CompareResult { items, summary, script }
+    CompareResult { items, summary, script, diagram: Default::default() }
 }

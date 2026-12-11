@@ -2321,7 +2321,12 @@ POST /api/links/{lid}/db/{db}/ddl/job
                "statements": [ "ALTER TABLE \"public\".\"orders\" ADD COLUMN \"note\" text;" ],
                "destructive": false } ],
   "summary": { "only_source": 1, "only_target": 0, "different": 2, "same": 14 },
-  "script": "-- pgMote 結構同步腳本 …\nBEGIN;\n…\nCOMMIT;\n" }
+  "script": "-- pgMote 結構同步腳本 …\nBEGIN;\n…\nCOMMIT;\n",
+  "diagram": {
+    "tables": [ { "name": "orders", "status": "different",
+                  "columns": [ { "name": "id", "type": "bigint", "status": "same", "pk": true },
+                               { "name": "note", "type": "text", "status": "only_source", "pk": false } ] } ],
+    "relations": [ { "name": "orders_customer_id_fkey", "from": "orders", "to": "customers", "status": "only_source" } ] } }
 ```
 
 | 欄位 | 說明 |
@@ -2332,6 +2337,9 @@ POST /api/links/{lid}/db/{db}/ddl/job
 | source_sql、target_sql | 兩邊的建立語句；不存在的一邊為 null |
 | statements | 讓目標變成和來源一樣的語句，一律指向目標的 schema；`same` 為空陣列；include_drops 為 false 時刪除語句以註解呈現，和腳本一致 |
 | destructive | statements 裡有刪除物件或欄位的語句 |
+| diagram.tables | 兩邊資料表的聯集，status 同 items；只含一般資料表，依名稱排序 |
+| diagram.tables[].columns | 兩邊欄位的聯集，先照來源順序，再接只有目標有的欄位；型別或不可為空、預設值不同即 `different`；pk 取來源，只有目標有時取目標 |
+| diagram.relations | 兩邊外鍵約束的聯集；from、to 是資料表名稱；參照到其他 schema 的外鍵不列；定義不同即 `different` |
 
 **比對規則**
 
@@ -2353,6 +2361,10 @@ POST /api/links/{lid}/db/{db}/ddl/job
 | 502 | 資料庫回報錯誤 |
 
 **畫面**：頂列新增「結構比對」頁。上方左右兩組選單（連線、資料庫、schema）加「包含刪除語句」勾選與「比對」按鈕；下方是差異清單（可依狀態篩選，預設隱藏相同的），點一列在下方並排顯示兩邊的建立語句；最下面是同步腳本，可複製或下載。
+
+**比對圖**：差異清單上方加「清單／圖」切換，預設清單。圖用前端自畫 SVG（沿用 ERD 頁的畫法與屬性寫色規則，不加套件），每張資料表一個方塊列出欄位，外鍵畫連線；方塊外框與欄位依狀態上色：只有來源有用強調色、只有目標有用危險色、不同的表名粗體且差異欄位上色、相同的灰色。預設只畫有差異的表，勾「顯示相同」才畫全部；方塊可拖曳；點方塊等同點清單那一列。
+
+**在 SQL 分頁開啟**：同步腳本旁加「在 SQL 分頁開啟」，在工作區對目標連線與資料庫開一個 SQL 分頁並帶入腳本內容，切到工作區；物件分頁的「SQL 定義」也加同一個按鈕，開在該物件的連線與資料庫。只帶入文字，不自動執行。
 
 ## 📌 驗證規則
 
@@ -3026,6 +3038,10 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 32.7 | 來源在 PostgreSQL 18、目標在 14 | 能比對；同樣內容判為 same |
 | 32.8 | 來源與目標相同；別人的連線代號 | 422；404 |
 | 32.9 | 表名與欄位名含雙引號、單引號、分號 | 腳本裡名稱都加引號；執行後再比全部 same，標記表還在 |
+| 32.10 | 來源多一張有外鍵的表、同一張表多一欄 | diagram 有該表 only_source、該欄 only_source、外鍵 only_source |
+| 32.11 | 切到「圖」 | 預設只畫有差異的表，顏色依狀態；勾「顯示相同」後畫全部；點方塊下方顯示該物件定義 |
+| 32.12 | 同步腳本按「在 SQL 分頁開啟」 | 工作區出現目標連線的 SQL 分頁，內容等於腳本，沒有自動執行 |
+| 32.13 | 物件 SQL 定義按「在 SQL 分頁開啟」 | 開在該物件的連線與資料庫，內容等於定義 |
 
 ## ⚡ 效能與風險評估
 
