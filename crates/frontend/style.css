@@ -2032,3 +2032,72 @@ textarea.erd-design {
 .remote-files .hba-editor {
   margin-top: 12px;
 }
+
+/* 結構比對 */
+.compare-sides {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.compare-side {
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  padding: 8px 12px;
+}
+
+.compare-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.compare-summary {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.compare-count.only_source {
+  color: var(--accent, #8b78ff);
+}
+
+.compare-count.only_target {
+  color: var(--danger);
+}
+
+.compare-count.different {
+  font-weight: 600;
+}
+
+.compare-count.same {
+  opacity: 0.7;
+}
+
+.compare-list {
+  width: 100%;
+}
+
+.compare-row {
+  cursor: pointer;
+}
+
+.compare-row.selected {
+  outline: 2px solid var(--accent, #8b78ff);
+}
+
+.compare-panes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.compare-pane pre {
+  overflow: auto;
+  max-height: 40vh;
+}
+
+textarea.compare-script {
+  width: 100%;
+}

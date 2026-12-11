@@ -8,6 +8,7 @@ use crate::{
         audit::AuditView,
         auth::{PasswordDialog, logout},
         backups::BackupsView,
+        compare::CompareView,
         erd::ErdView,
         jobs::JobsView,
         server::ServerView,
@@ -28,10 +29,11 @@ pub fn Shell() -> impl IntoView {
     let on_backups = move || route.get() == "/backups";
     let on_server = move || route.get() == "/server";
     let on_erd = move || route.get() == "/erd";
+    let on_compare = move || route.get() == "/compare";
 
     Effect::new(move |_| {
         let path = route.get();
-        if path != "/" && path != "/audit" && path != "/jobs" && path != "/backups" && path != "/server" && path != "/erd" {
+        if path != "/" && path != "/audit" && path != "/jobs" && path != "/backups" && path != "/server" && path != "/erd" && path != "/compare" {
             navigate("/");
         }
     });
@@ -41,7 +43,7 @@ pub fn Shell() -> impl IntoView {
             <header class="topbar">
                 <Brand />
                 <nav>
-                    <button class="nav-btn" class:active=move || !on_audit() && !on_jobs() && !on_backups() && !on_server() && !on_erd() on:click=move |_| navigate("/")>
+                    <button class="nav-btn" class:active=move || !on_audit() && !on_jobs() && !on_backups() && !on_server() && !on_erd() && !on_compare() on:click=move |_| navigate("/")>
                         "工作區"
                     </button>
                     <button class="nav-btn" class:active=on_audit on:click=move |_| navigate("/audit")>
@@ -59,6 +61,9 @@ pub fn Shell() -> impl IntoView {
                     <button class="nav-btn" class:active=on_erd on:click=move |_| navigate("/erd")>
                         "ERD"
                     </button>
+                    <button class="nav-btn" class:active=on_compare on:click=move |_| navigate("/compare")>
+                        "結構比對"
+                    </button>
                 </nav>
                 <div class="topbar-end">
                     <button class="btn ghost" title="主題與查詢列數上限" on:click=move |_| prefs.dialog.set(true)>
@@ -73,7 +78,7 @@ pub fn Shell() -> impl IntoView {
                 </div>
             </header>
             <div class="shell-body">
-                <div class="shell-pane" class:hidden=move || on_audit() || on_jobs() || on_backups() || on_server() || on_erd()>
+                <div class="shell-pane" class:hidden=move || on_audit() || on_jobs() || on_backups() || on_server() || on_erd() || on_compare()>
                     <Workspace />
                 </div>
                 <Show when=on_audit>
@@ -94,6 +99,11 @@ pub fn Shell() -> impl IntoView {
                 <Show when=on_erd>
                     <div class="shell-pane">
                         <ErdView />
+                    </div>
+                </Show>
+                <Show when=on_compare>
+                    <div class="shell-pane">
+                        <CompareView />
                     </div>
                 </Show>
                 <Show when=on_server>
