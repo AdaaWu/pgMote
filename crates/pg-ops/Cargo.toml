@@ -6,8 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-pgmote-core = { version = "0.0.1", path = "../pg-core" }
-pgmote-shared = { version = "0.0.1", path = "../shared" }
+pgmote-core = { version = "0.1.0", path = "../pg-core" }
+pgmote-shared = { version = "0.1.0", path = "../shared" }
 tokio = { version = "1", features = ["rt", "time"] }
 tokio-postgres = "0.7"
 postgres-protocol = "0.6"

@@ -30,8 +30,8 @@ serde_json.workspace = true
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 rcgen = "0.14.12"
-pgmote-core = { version = "0.0.1", path = "../pg-core" }
-pgmote-ops = { version = "0.0.1", path = "../pg-ops" }
+pgmote-core = { version = "0.1.0", path = "../pg-core" }
+pgmote-ops = { version = "0.1.0", path = "../pg-ops" }
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 russh = { version = "0.66.1", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption"] }
 russh-sftp = "4.0.0"
