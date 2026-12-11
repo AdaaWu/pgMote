@@ -6,6 +6,7 @@ mod auth;
 mod backup;
 mod browser;
 mod clock;
+mod compare;
 pub mod config;
 mod connections;
 mod create;
@@ -63,6 +64,7 @@ fn app(state: AppState) -> Router {
         .route("/auth/logout", post(auth::logout))
         .route("/auth/password", post(auth::change_password))
         .route("/audit", get(audit::list))
+        .route("/compare", post(compare::run))
         .route("/preferences", get(preferences::get).put(preferences::put))
         .route("/history", get(history::list).delete(history::clear))
         .route("/snippets", get(history::snippets).post(history::create_snippet))
