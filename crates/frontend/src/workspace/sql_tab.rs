@@ -423,7 +423,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
             });
             true
         };
-        let created = Editor::new(&el, "", run, cancel, shortcut);
+        let created = Editor::new(&el, &sql.with_value(|s| s.initial_sql.clone()), run, cancel, shortcut);
         created.focus();
         editor.set_value(Some(created));
         load_completion();

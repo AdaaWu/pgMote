@@ -242,6 +242,17 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                     >
                         {move || if copied.get() { "已複製" } else { "複製" }}
                     </button>
+                    <button
+                        class="btn small"
+                        on:click=move |_| {
+                            if let Some(found) = definition.get_untracked() {
+                                let o = object.get_value();
+                                ws.open_sql_with(&o.link_id, o.db, found.sql);
+                            }
+                        }
+                    >
+                        "在 SQL 分頁開啟"
+                    </button>
                 </div>
                 <pre class="code">{move || definition.get().map(|d| d.sql).unwrap_or_else(|| "載入中…".into())}</pre>
             </div>

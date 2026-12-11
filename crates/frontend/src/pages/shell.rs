@@ -15,7 +15,7 @@ use crate::{
     },
     prefs::{Prefs, PrefsDialog},
     ui::Brand,
-    workspace::Workspace,
+    workspace::{Workspace, Ws},
 };
 
 #[component]
@@ -24,6 +24,7 @@ pub fn Shell() -> impl IntoView {
     let changing_password = RwSignal::new(false);
     let prefs = Prefs::new();
     provide_context(prefs);
+    provide_context(Ws::new());
     let on_audit = move || route.get() == "/audit";
     let on_jobs = move || route.get() == "/jobs";
     let on_backups = move || route.get() == "/backups";

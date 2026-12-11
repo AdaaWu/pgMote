@@ -42,6 +42,8 @@ pub struct SqlRef {
     pub database: String,
     pub autocommit: bool,
     pub tx: String,
+    /// 開啟時帶入編輯器的文字
+    pub initial_sql: String,
 }
 
 #[derive(Clone, PartialEq)]
@@ -99,7 +101,7 @@ pub struct Ws {
 }
 
 impl Ws {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             connections: RwSignal::new(Vec::new()),
             links: RwSignal::new(Vec::new()),
@@ -199,7 +201,7 @@ impl Ws {
         }
     }
 
-    fn sql_tab(self, info: TabInfo, link_name: String) {
+    fn sql_tab(self, info: TabInfo, link_name: String, initial_sql: String) {
         let title = format!("{} @ {}", info.database, link_name);
         self.open_tab(
             title,
@@ -210,16 +212,28 @@ impl Ws {
                 database: info.database,
                 autocommit: info.autocommit,
                 tx: info.tx,
+                initial_sql,
             }),
         );
     }
 
     /// 在指定連線與資料庫開一個 SQL 分頁
     pub fn open_sql(self, link: LinkInfo, database: String) {
+        self.open_sql_text(link, database, String::new());
+    }
+
+    /// 在指定連線與資料庫開 SQL 分頁並帶入文字，不執行
+    pub fn open_sql_with(self, link_id: &str, database: String, text: String) {
+        if let Some(link) = self.links.get_untracked().into_iter().find(|link| link.id == link_id) {
+            self.open_sql_text(link, database, text);
+        }
+    }
+
+    fn open_sql_text(self, link: LinkInfo, database: String, text: String) {
         spawn_local(async move {
             let url = format!("/api/links/{}/tabs", api::enc(&link.id));
             match api::post::<_, TabInfo>(&url, &OpenTabRequest { database }).await {
-                Ok(info) => self.sql_tab(info, link.name),
+                Ok(info) => self.sql_tab(info, link.name, text),
                 Err(e) => self.error.set(Some(e)),
             }
         });
@@ -257,7 +271,7 @@ impl Ws {
             };
             for info in tabs.items {
                 if let Some(link) = links.items.iter().find(|link| link.id == info.link_id) {
-                    self.sql_tab(info, link.name.clone());
+                    self.sql_tab(info, link.name.clone(), String::new());
                 }
             }
         });
@@ -336,8 +350,7 @@ fn TabBar() -> impl IntoView {
 
 #[component]
 pub fn Workspace() -> impl IntoView {
-    let ws = Ws::new();
-    provide_context(ws);
+    let ws = expect_context::<Ws>();
     ws.reload_connections();
     ws.reload_links();
     ws.restore_sql_tabs();
