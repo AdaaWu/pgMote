@@ -183,7 +183,7 @@ pub fn CompareView() -> impl IntoView {
                 <SidePicker title="目標" links=links link=dst_link db=dst_db schema=dst_schema />
             </div>
             <div class="actions left">
-                <label class="compare-check">
+                <label class="inline">
                     <input
                         type="checkbox"
                         prop:checked=move || include_drops.get()

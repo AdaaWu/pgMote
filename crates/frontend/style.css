@@ -2047,12 +2047,6 @@ textarea.erd-design {
   padding: 8px 12px;
 }
 
-.compare-check {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
 .compare-summary {
   display: flex;
   gap: 16px;
