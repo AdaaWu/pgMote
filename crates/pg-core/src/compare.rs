@@ -930,7 +930,13 @@ pub fn compare(source: &Snapshot, target: &Snapshot, include_drops: bool) -> Com
             status: status.to_owned(),
             source_sql: s.map(|o| join_sql(&o.create, &source.schema)),
             target_sql: t.map(|o| join_sql(&o.create, &target.schema)),
-            statements: stmts.iter().map(|x| render(&x.sql, &target.schema)).collect(),
+            statements: stmts
+                .iter()
+                .map(|x| {
+                    let sql = render(&x.sql, &target.schema);
+                    if x.gated && !include_drops { comment_out(&sql) } else { sql }
+                })
+                .collect(),
             destructive: stmts.iter().any(|x| x.gated),
         });
     }
