@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use pgmote_shared::{CompareItem, CompareResult, CompareSummary};
+use pgmote_shared::{CompareColumn, CompareDiagram, CompareItem, CompareRelation, CompareResult, CompareSummary, CompareTable};
 use tokio_postgres::Client;
 
 use crate::{
@@ -972,5 +972,157 @@ pub fn compare(source: &Snapshot, target: &Snapshot, include_drops: bool) -> Com
     }
     script.push_str("\nCOMMIT;\n");
 
-    CompareResult { items, summary, script, diagram: Default::default() }
+    let diagram = build_diagram(source, target, &items);
+    CompareResult { items, summary, script, diagram }
 }
+
+/// 去掉識別字的雙引號並還原內部的雙引號
+fn unquote_ident(text: &str) -> String {
+    let t = text.trim();
+    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
+        t[1..t.len() - 1].replace("\"\"", "\"")
+    } else {
+        t.to_owned()
+    }
+}
+
+/// 讀出一個可能加引號的識別字，回傳（識別字，是否帶 schema 前綴，剩餘文字）
+fn read_ident(text: &str) -> (String, bool, &str) {
+    let mut out = String::new();
+    let mut qualified = false;
+    let mut rest = text;
+    loop {
+        let mut chars = rest.char_indices();
+        match chars.next() {
+            Some((_, '"')) => {
+                let body = &rest[1..];
+                let mut i = 0;
+                let bytes = body.as_bytes();
+                let mut part = String::new();
+                while i < bytes.len() {
+                    if bytes[i] == b'"' {
+                        if bytes.get(i + 1) == Some(&b'"') {
+                            part.push('"');
+                            i += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    let ch = body[i..].chars().next().expect("有字元");
+                    part.push(ch);
+                    i += ch.len_utf8();
+                }
+                out = part;
+                rest = &body[(i + 1).min(body.len())..];
+            }
+            Some(_) => {
+                let end = rest.find(|c: char| c == '.' || c == '(' || c.is_whitespace()).unwrap_or(rest.len());
+                out = rest[..end].to_owned();
+                rest = &rest[end..];
+            }
+            None => break,
+        }
+        if let Some(r) = rest.strip_prefix('.') {
+            qualified = true;
+            rest = r;
+        } else {
+            break;
+        }
+    }
+    (out, qualified, rest)
+}
+
+/// 外鍵定義裡被參照的表；帶 schema 前綴（其他 schema）時回傳 None
+fn fk_target(def: &str) -> Option<String> {
+    let at = def.find(" REFERENCES ")?;
+    let (name, qualified, _) = read_ident(def[at + " REFERENCES ".len()..].trim_start());
+    if qualified || name.is_empty() { None } else { Some(name) }
+}
+
+/// 主鍵約束定義裡的欄位名稱
+fn pk_columns(table: &Table) -> Vec<String> {
+    let Some((_, def)) = table.constraints.iter().find(|(_, d)| d.starts_with("PRIMARY KEY")) else {
+        return Vec::new();
+    };
+    let (Some(open), Some(close)) = (def.find('('), def.find(')')) else { return Vec::new() };
+    def[open + 1..close].split(',').map(unquote_ident).collect()
+}
+
+fn build_diagram(source: &Snapshot, target: &Snapshot, items: &[CompareItem]) -> CompareDiagram {
+    let status_of: HashMap<&str, &str> =
+        items.iter().filter(|i| i.kind == "table").map(|i| (i.name.as_str(), i.status.as_str())).collect();
+    let tables_of = |snap: &'_ Snapshot| -> BTreeMap<String, Table> {
+        snap.objects
+            .iter()
+            .filter(|o| o.kind == "table")
+            .filter_map(|o| o.table.clone().map(|t| (o.name.clone(), t)))
+            .collect()
+    };
+    let (st, tt) = (tables_of(source), tables_of(target));
+    let names: std::collections::BTreeSet<&String> = st.keys().chain(tt.keys()).collect();
+
+    let mut tables = Vec::new();
+    let mut relations = Vec::new();
+    for name in names {
+        let (s, t) = (st.get(name), tt.get(name));
+        let mut columns = Vec::new();
+        let spk = s.map(pk_columns).unwrap_or_default();
+        let tpk = t.map(pk_columns).unwrap_or_default();
+        if let Some(s) = s {
+            for c in &s.columns {
+                let status = match t.and_then(|t| t.columns.iter().find(|x| x.name == c.name)) {
+                    None => "only_source",
+                    Some(o) if o.type_name != c.type_name || o.not_null != c.not_null || o.default != c.default => "different",
+                    Some(_) => "same",
+                };
+                columns.push(CompareColumn {
+                    name: c.name.clone(),
+                    type_name: c.type_name.clone(),
+                    status: status.to_owned(),
+                    pk: spk.contains(&c.name),
+                });
+            }
+        }
+        if let Some(t) = t {
+            for c in &t.columns {
+                if s.is_some_and(|s| s.columns.iter().any(|x| x.name == c.name)) {
+                    continue;
+                }
+                columns.push(CompareColumn {
+                    name: c.name.clone(),
+                    type_name: c.type_name.clone(),
+                    status: "only_target".to_owned(),
+                    pk: tpk.contains(&c.name),
+                });
+            }
+        }
+        tables.push(CompareTable {
+            name: name.clone(),
+            status: status_of.get(name.as_str()).copied().unwrap_or("same").to_owned(),
+            columns,
+        });
+
+        let fks = |t: Option<&Table>| -> Vec<(String, String)> {
+            t.map(|t| t.constraints.iter().filter(|(_, d)| d.starts_with("FOREIGN KEY")).cloned().collect()).unwrap_or_default()
+        };
+        let (sf, tf) = (fks(s), fks(t));
+        for (cname, def) in &sf {
+            let Some(to) = fk_target(def) else { continue };
+            let status = match tf.iter().find(|(n, _)| n == cname) {
+                None => "only_source",
+                Some((_, d)) if norm(d) != norm(def) => "different",
+                Some(_) => "same",
+            };
+            relations.push(CompareRelation { name: cname.clone(), from: name.clone(), to, status: status.to_owned() });
+        }
+        for (cname, def) in &tf {
+            if sf.iter().any(|(n, _)| n == cname) {
+                continue;
+            }
+            let Some(to) = fk_target(def) else { continue };
+            relations.push(CompareRelation { name: cname.clone(), from: name.clone(), to, status: "only_target".to_owned() });
+        }
+    }
+    CompareDiagram { tables, relations }
+}
+
