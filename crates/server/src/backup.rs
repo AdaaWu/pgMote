@@ -113,8 +113,11 @@ fn safe_part(text: &str) -> String {
     part.chars().take(40).collect()
 }
 
+/// 環境變數清單與要在結束後刪除的暫存檔
+type ToolEnv = (Vec<(String, String)>, Vec<PathBuf>);
+
 /// 交給工具的連線環境變數；憑證內容寫成暫存檔，回傳的暫存檔要在結束後刪除
-fn tool_env(params: &ConnParams, temp_dir: &FsPath) -> ApiResult<(Vec<(String, String)>, Vec<PathBuf>)> {
+fn tool_env(params: &ConnParams, temp_dir: &FsPath) -> ApiResult<ToolEnv> {
     let mut env = vec![
         ("PGHOST".to_owned(), params.host.clone()),
         ("PGPORT".to_owned(), params.port.to_string()),

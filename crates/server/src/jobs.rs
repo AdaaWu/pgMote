@@ -45,7 +45,7 @@ struct JobState {
 /// 終止背景程序的方式
 pub enum Stop {
     /// 對資料庫送出取消要求
-    Pg(Canceller),
+    Pg(Box<Canceller>),
     /// 通知執行外部工具的工作結束子程序
     Process(Arc<Notify>),
 }
@@ -284,7 +284,7 @@ pub async fn start_ddl(
     let link = state.links.get(&owner, &lid)?;
     let connected = dedicated(&link, &db).await?;
     let (built, _) = prepare(&connected.client, &request).await?;
-    let job = state.jobs.start(owner, "maintenance", built.summary.clone(), &link, &db, Stop::Pg(connected.canceller()))?;
+    let job = state.jobs.start(owner, "maintenance", built.summary.clone(), &link, &db, Stop::Pg(Box::new(connected.canceller())))?;
     job.pump(connected.notices);
     job.push(built.sql.clone());
     let info = job.info();

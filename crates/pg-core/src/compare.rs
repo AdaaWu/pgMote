@@ -456,13 +456,13 @@ async fn relations(client: &Client, ns: u32, qschema: &str, objects: &mut Vec<Ob
                 );
                 let cmp = sql.clone();
                 let mut create = vec![Stmt::new(P_SEQUENCE, std::mem::take(&mut sql))];
-                if let Some(owned) = row.get::<_, Option<String>>(13) {
-                    if let Some((table, column)) = owned.split_once('\t') {
-                        create.push(Stmt::new(
-                            P_CONSTRAINT,
-                            format!("ALTER SEQUENCE {qn} OWNED BY {Q}{}.{};", quote(table), quote(column)),
-                        ));
-                    }
+                if let Some(owned) = row.get::<_, Option<String>>(13)
+                    && let Some((table, column)) = owned.split_once('\t')
+                {
+                    create.push(Stmt::new(
+                        P_CONSTRAINT,
+                        format!("ALTER SEQUENCE {qn} OWNED BY {Q}{}.{};", quote(table), quote(column)),
+                    ));
                 }
                 objects.push(Obj {
                     kind: "sequence",

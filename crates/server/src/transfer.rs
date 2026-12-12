@@ -108,7 +108,7 @@ pub async fn export(
     let options = query.options();
     let prepared = transfer::export(&client, oid, &options).await.map_err(op_error)?.ok_or_else(ApiErr::not_found)?;
     let format = if options.format == "text" { "text" } else { "csv" };
-    let job = state.jobs.start(owner, "export", format!("匯出 {} · {format}", prepared.name), &link, &db, jobs::Stop::Pg(canceller))?;
+    let job = state.jobs.start(owner, "export", format!("匯出 {} · {format}", prepared.name), &link, &db, jobs::Stop::Pg(Box::new(canceller)))?;
     job.pump(notices);
     let started = client.copy_out(prepared.sql.as_str()).await;
     let target = format!("{} · {format} @ {db}", prepared.name);
@@ -167,7 +167,7 @@ pub async fn import(
     let notices = connected.notices;
     let client = connected.client;
     let prepared = transfer::import(&client, oid, &query.options()).await.map_err(op_error)?.ok_or_else(ApiErr::not_found)?;
-    let job = state.jobs.start(owner, "import", format!("匯入 {}", prepared.name), &link, &db, jobs::Stop::Pg(canceller))?;
+    let job = state.jobs.start(owner, "import", format!("匯入 {}", prepared.name), &link, &db, jobs::Stop::Pg(Box::new(canceller)))?;
     job.pump(notices);
     let limit = state.config.import_body_limit;
     let result: Result<u64, ApiErr> = async {

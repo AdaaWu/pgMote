@@ -216,7 +216,7 @@ pub fn SshSection(id: i64) -> impl IntoView {
     let configured = move || info.with(|i| i.as_ref().is_some_and(|i| !i.username.is_empty()));
 
     view! {
-        <details class="advanced ssh-section" open=move || configured()>
+        <details class="advanced ssh-section" open=configured>
             <summary>"SSH（遠端修改設定檔）"</summary>
             <p class="muted small">
                 "PostgreSQL 在另一台主機時，用 SSH 讀寫它的存取規則檔與參數檔。只用 SFTP，不在遠端執行指令。"
