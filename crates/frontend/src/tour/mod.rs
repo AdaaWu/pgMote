@@ -198,6 +198,20 @@ pub fn TourOverlay(tour: Tour) -> impl IntoView {
     let centered = RwSignal::new(true);
     // 每次換步驟加一，舊步驟的重試看到編號不同就停止
     let generation = StoredValue::new(0u64);
+    // 教學結束當下已在畫面上的章節先不自動播，等它消失再出現才播，避免一章接一章跳出來
+    let suppressed = StoredValue::new(Vec::<&'static str>::new());
+    Effect::new(move |was_active: Option<bool>| {
+        let active = tour.run.with(Option::is_some);
+        if was_active == Some(true) && !active {
+            let showing = chapters()
+                .into_iter()
+                .filter(|def| matches!(def.trigger, Trigger::Seen(selector) if visible(selector).is_some()))
+                .map(|def| def.key)
+                .collect();
+            suppressed.set_value(showing);
+        }
+        active
+    });
 
     // 自動開始：進到有教學的頁面、或教學的元素第一次出現
     let auto_start = move || {
@@ -209,7 +223,14 @@ pub fn TourOverlay(tour: Tour) -> impl IntoView {
             !is_done(def.key)
                 && match def.trigger {
                     Trigger::Route(r) => r == path,
-                    Trigger::Seen(selector) => visible(selector).is_some(),
+                    Trigger::Seen(selector) => {
+                        let shown = visible(selector).is_some();
+                        let held = suppressed.with_value(|keys| keys.contains(&def.key));
+                        if held && !shown {
+                            suppressed.update_value(|keys| keys.retain(|k| *k != def.key));
+                        }
+                        shown && !held
+                    }
                 }
         });
         if let Some(chapter) = found {
