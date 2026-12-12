@@ -248,14 +248,17 @@ pub fn TourOverlay(tour: Tour) -> impl IntoView {
         }
     });
 
-    let locate = move |target: &'static str| {
+    // scroll 為真時把目標捲進畫面；只在剛換步驟時捲，之後跟著目標移動不搶使用者的捲動
+    let locate = move |target: &'static str, scroll: bool| {
         let (Some(spot_el), Some(bubble_el)) = (spot.get_untracked(), bubble.get_untracked()) else { return };
         let view_w = window().inner_width().ok().and_then(|v| v.as_f64()).unwrap_or(1024.0);
         let view_h = window().inner_height().ok().and_then(|v| v.as_f64()).unwrap_or(768.0);
         let (bubble_w, bubble_h) = (bubble_el.offset_width() as f64, bubble_el.offset_height() as f64);
         match (!target.is_empty()).then(|| visible(&target_selector(target))).flatten() {
             Some(el) => {
-                el.scroll_into_view_with_bool(false);
+                if scroll {
+                    el.scroll_into_view_with_bool(false);
+                }
                 let rect = el.get_bounding_client_rect();
                 let pad = 6.0;
                 place(&spot_el, rect.top() - pad, rect.left() - pad, Some((rect.width() + pad * 2.0, rect.height() + pad * 2.0)));
@@ -281,7 +284,7 @@ pub fn TourOverlay(tour: Tour) -> impl IntoView {
         act: &'static Act,
         acted: bool,
         target: &'static str,
-        locate: impl Fn(&'static str) + Copy + 'static,
+        locate: impl Fn(&'static str, bool) + Copy + 'static,
     ) {
         request_animation_frame(move || {
             if generation.get_value() != my_gen {
@@ -307,7 +310,7 @@ pub fn TourOverlay(tour: Tour) -> impl IntoView {
                 };
             }
             let found = target.is_empty() || visible(&target_selector(target)).is_some();
-            locate(target);
+            locate(target, true);
             if (!acted || !found) && tries < 180 {
                 attempt(tries + 1, my_gen, generation, act, acted, target, locate);
             }
@@ -330,12 +333,20 @@ pub fn TourOverlay(tour: Tour) -> impl IntoView {
         attempt(0, generation.get_value(), generation, &step.act, false, step.target, locate);
     });
 
-    let resize = window_event_listener(ev::resize, move |_| {
+    // 頁面內容晚載入、視窗大小或捲動改變時，亮框與泡泡跟著目標移動
+    let follow = move || {
         if let Some(run) = tour.run.get_untracked() {
-            locate(chapters()[run.chapter].steps[run.step].target);
+            locate(chapters()[run.chapter].steps[run.step].target, false);
+        }
+    };
+    let resize = window_event_listener(ev::resize, move |_| follow());
+    on_cleanup(move || resize.remove());
+    let tracker = set_interval_with_handle(follow, std::time::Duration::from_millis(300)).ok();
+    on_cleanup(move || {
+        if let Some(handle) = tracker {
+            handle.clear();
         }
     });
-    on_cleanup(move || resize.remove());
 
     let keys = window_event_listener(ev::keydown, move |e: ev::KeyboardEvent| {
         if tour.run.get_untracked().is_none() {
