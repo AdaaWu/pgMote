@@ -1538,3 +1538,47 @@ pub struct DdlApplied {
     /// 物件已被刪除，前端應關閉它的分頁
     pub dropped: bool,
 }
+
+/// 網頁版 psql 終端機清單
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalList {
+    /// 設定檔是否開啟
+    pub enabled: bool,
+    /// 這個平台能不能用
+    pub supported: bool,
+    /// 偵測到的 psql 路徑
+    pub psql: Option<String>,
+    pub items: Vec<TerminalInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalInfo {
+    pub id: String,
+    pub link_name: String,
+    pub database: String,
+    pub started_at: String,
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalOpen {
+    /// 省略時用 link 的資料庫
+    pub database: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalOutput {
+    /// 下次要帶的位置（累計位元組數）
+    pub next: u64,
+    pub data: String,
+    pub running: bool,
+    /// 最後的輸出是密碼提示
+    pub secret: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalInput {
+    pub line: Option<String>,
+    #[serde(default)]
+    pub interrupt: bool,
+}
