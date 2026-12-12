@@ -35,6 +35,8 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// 備份還原工具所在目錄；空白時自動偵測
     pub tools_dir: Option<PathBuf>,
+    /// 網頁版 psql 終端機開關，預設關閉
+    pub terminal_enabled: bool,
 }
 
 #[derive(Deserialize)]
@@ -51,12 +53,19 @@ struct RawConfig {
     max_query_tabs: usize,
     tls: RawTls,
     tools: RawTools,
+    terminal: RawTerminal,
 }
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
 struct RawTools {
     bin_dir: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct RawTerminal {
+    enabled: bool,
 }
 
 #[derive(Deserialize)]
@@ -81,6 +90,7 @@ impl Default for RawConfig {
             max_query_tabs: 10,
             tls: RawTls::default(),
             tools: RawTools::default(),
+            terminal: RawTerminal::default(),
         }
     }
 }
@@ -184,6 +194,7 @@ impl Config {
             tls_key_file: PathBuf::from(raw.tls.key_file),
             data_dir,
             tools_dir: Some(raw.tools.bin_dir.trim()).filter(|d| !d.is_empty()).map(PathBuf::from),
+            terminal_enabled: raw.terminal.enabled,
         })
     }
 

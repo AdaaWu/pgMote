@@ -3,3 +3,7 @@ bind = "0.0.0.0:8432"
 
 [tls]
 mode = "self_signed"
+
+# 網頁版 psql 終端機，預設關閉
+# [terminal]
+# enabled = true
