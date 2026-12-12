@@ -74,7 +74,7 @@ pub fn Shell() -> impl IntoView {
                     </button>
                 </nav>
                 <div class="topbar-end">
-                    <button class="btn ghost" title="重看這頁的新手教學" data-tour="topbar-tour" on:click=move |_| tour.replay()>
+                    <button class="btn ghost" title="完整導覽與各章教學" data-tour="topbar-tour" on:click=move |_| tour.open_catalog()>
                         "新手教學"
                     </button>
                     <button class="btn ghost" title="主題與查詢列數上限" data-tour="topbar-prefs" on:click=move |_| prefs.dialog.set(true)>

@@ -2197,3 +2197,22 @@ input.terminal-input {
     gap: 8px;
     align-items: center;
 }
+.tour-catalog h3 {
+    margin: 14px 0 6px;
+    font-size: 14px;
+}
+.tour-chapters {
+    padding-left: 22px;
+    margin: 0;
+}
+.tour-chapters li {
+    padding: 3px 0;
+}
+.tour-chapters li span:first-child {
+    display: inline-block;
+    min-width: 190px;
+}
+.tour-chapters li .small {
+    display: inline-block;
+    min-width: 56px;
+}
