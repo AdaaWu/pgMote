@@ -96,9 +96,12 @@ impl Buffer {
         (self.total, String::from_utf8_lossy(&self.kept[from..]).into_owned())
     }
 
+    /// 最後一行是 psql 的密碼提示：連線密碼、\password 的兩次輸入
     fn secret(&self) -> bool {
-        let tail = &self.kept[self.kept.len().saturating_sub(64)..];
-        String::from_utf8_lossy(tail).trim_end().ends_with("assword:")
+        let tail = &self.kept[self.kept.len().saturating_sub(256)..];
+        let tail = String::from_utf8_lossy(tail);
+        let last = tail.rsplit('\n').next().unwrap_or_default().trim_end().to_ascii_lowercase();
+        last.ends_with(':') && (last.contains("password") || last == "enter it again:")
     }
 }
 
@@ -229,6 +232,8 @@ impl Terminal {
             .envs(env)
             .env("LANG", std::env::var("LANG").unwrap_or_else(|_| "C.UTF-8".to_owned()))
             .env("PGCLIENTENCODING", "UTF8")
+            // 密碼提示靠英文字樣判斷，訊息固定英文
+            .env("LC_MESSAGES", "C")
             .env("TERM", "dumb")
             .env("PAGER", "")
             .env("PSQL_PAGER", "")
