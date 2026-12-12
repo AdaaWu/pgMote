@@ -48,6 +48,8 @@ pub enum Trigger {
 pub struct TourDef {
     pub key: &'static str,
     pub title: &'static str,
+    /// 這章所在的頁面，開始時先切過去
+    pub page: &'static str,
     pub trigger: Trigger,
     pub steps: &'static [Step],
 }
@@ -269,6 +271,10 @@ pub fn TourOverlay(tour: Tour) -> impl IntoView {
                 return;
             }
             let mut acted = acted;
+            // 要指的東西已經在畫面上就不用再點，避免把展開的節點又收起來
+            if !acted && !target.is_empty() && visible(&target_selector(target)).is_some() {
+                acted = true;
+            }
             if !acted {
                 acted = match act {
                     Act::Click(selector) => match visible(selector) {
@@ -295,11 +301,8 @@ pub fn TourOverlay(tour: Tour) -> impl IntoView {
         let Some(run) = tour.run.get() else { return };
         let def = chapters()[run.chapter];
         let step = &def.steps[run.step];
-        if run.step == 0
-            && let Trigger::Route(r) = def.trigger
-            && route.get_untracked() != r
-        {
-            navigate(r);
+        if run.step == 0 && route.get_untracked() != def.page {
+            navigate(def.page);
         }
         if let Act::Go(r) = step.act
             && route.get_untracked() != r

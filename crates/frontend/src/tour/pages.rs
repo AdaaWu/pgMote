@@ -5,6 +5,7 @@ use super::{Act, Step, TourDef, Trigger};
 pub const MAIN: TourDef = TourDef {
     key: "main",
     title: "認識工作區",
+    page: "/",
     trigger: Trigger::Route("/"),
     steps: &[
         Step { target: "", title: "歡迎使用 pgMote", body: "先用幾步認識工作區。想把全部功能一次看完，就按「完整導覽」，會自動帶你走過每一頁。隨時可以按「略過」。", act: Act::None },
@@ -19,6 +20,7 @@ pub const MAIN: TourDef = TourDef {
 pub const TERMINAL: TourDef = TourDef {
     key: "terminal",
     title: "網頁版 psql 終端機",
+    page: "/terminal",
     trigger: Trigger::Route("/terminal"),
     steps: &[
         Step { target: "terminal-open", title: "開一個 psql", body: "選連線與資料庫後按「開啟」，就會在下面出現一個真正的 psql。", act: Act::None },
@@ -30,6 +32,7 @@ pub const TERMINAL: TourDef = TourDef {
 pub const AUDIT: TourDef = TourDef {
     key: "audit",
     title: "稽核紀錄",
+    page: "/audit",
     trigger: Trigger::Route("/audit"),
     steps: &[
         Step { target: "audit-filter", title: "挑事件種類", body: "用這個下拉選單只看一種事件，例如「登入」或「建立備份」；選「全部事件」會列出全部。", act: Act::None },
@@ -41,6 +44,7 @@ pub const AUDIT: TourDef = TourDef {
 pub const JOBS: TourDef = TourDef {
     key: "jobs",
     title: "背景程序",
+    page: "/jobs",
     trigger: Trigger::Route("/jobs"),
     steps: &[
         Step { target: "jobs-intro", title: "背景程序是什麼", body: "維護、匯入匯出、備份還原都在背景跑，開始後會列在這裡。登出後清單會清空。", act: Act::None },
@@ -52,6 +56,7 @@ pub const JOBS: TourDef = TourDef {
 pub const BACKUPS: TourDef = TourDef {
     key: "backups",
     title: "備份與還原",
+    page: "/backups",
     trigger: Trigger::Route("/backups"),
     steps: &[
         Step { target: "backups-form", title: "選要備份什麼", body: "先選「連線」與「範圍」，再選資料庫、格式與內容。需要先在工作區開啟連線，下拉選單才有選項。", act: Act::None },
@@ -65,6 +70,7 @@ pub const BACKUPS: TourDef = TourDef {
 pub const SERVER: TourDef = TourDef {
     key: "server",
     title: "伺服器管理",
+    page: "/server",
     trigger: Trigger::Route("/server"),
     steps: &[
         Step { target: "server-link", title: "選連線", body: "先選要管理的連線，下面的內容都屬於這條連線的伺服器。沒有連線時先回工作區開啟一個。", act: Act::None },
@@ -76,6 +82,7 @@ pub const SERVER: TourDef = TourDef {
 pub const ERD: TourDef = TourDef {
     key: "erd",
     title: "ERD 關聯圖",
+    page: "/erd",
     trigger: Trigger::Route("/erd"),
     steps: &[
         Step { target: "erd-pick", title: "選要畫哪個 schema", body: "依序選「連線」、「資料庫」、「Schema」，下面就會畫出這個 schema 的資料表與關聯。", act: Act::None },
@@ -88,6 +95,7 @@ pub const ERD: TourDef = TourDef {
 pub const COMPARE: TourDef = TourDef {
     key: "compare",
     title: "結構比對",
+    page: "/compare",
     trigger: Trigger::Route("/compare"),
     steps: &[
         Step { target: "compare-sides", title: "選來源與目標", body: "左邊「來源」、右邊「目標」各選連線、資料庫與 schema。比對結果會告訴你目標要怎麼改才會跟來源一樣。", act: Act::None },
