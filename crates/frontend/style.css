@@ -2120,3 +2120,32 @@ input.terminal-input {
     width: 100%;
     margin-top: 8px;
 }
+
+/* 說明手冊 */
+.page-guide {
+    margin: 10px 0 14px;
+    padding: 8px 14px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+}
+.page-guide summary {
+    cursor: pointer;
+    font-weight: 600;
+}
+.page-guide h3 {
+    margin: 12px 0 4px;
+    font-size: 14px;
+}
+.guide-commands {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 6px 10px;
+    align-items: center;
+}
+.guide-commands .chip {
+    padding: 2px 10px;
+    border: 0;
+    cursor: pointer;
+    justify-self: start;
+}

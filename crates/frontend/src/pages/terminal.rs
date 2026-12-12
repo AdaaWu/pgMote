@@ -6,12 +6,26 @@ use leptos::{ev, prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, Empty, Items, LinkInfo, TerminalInfo, TerminalInput, TerminalList, TerminalOpen, TerminalOutput};
 use wasm_bindgen::JsCast;
 
-use crate::api;
+use crate::{
+    api,
+    guide::{PageGuide, TERMINAL},
+};
 
 /// 輸出區保留的字元數
 const KEEP_CHARS: usize = 400_000;
 /// 每個分頁保留的輸入紀錄筆數
 const KEEP_HISTORY: usize = 200;
+
+/// 說明手冊裡可點的常用指令：填進輸入框的文字與說明
+const COMMANDS: &[(&str, &str)] = &[
+    ("\\l", "列出資料庫"),
+    ("\\dt", "列出資料表"),
+    ("\\d ", "看一個資料表的欄位與索引，後面接資料表名稱"),
+    ("\\x", "切換直式顯示"),
+    ("\\timing", "顯示執行時間"),
+    ("\\?", "所有反斜線指令的說明"),
+    ("\\q", "結束 psql"),
+];
 
 /// 錯誤的真正原因：422 的原因在 fields，頂層訊息是通用的
 fn reason(error: &ApiError) -> String {
@@ -42,6 +56,8 @@ pub fn TerminalView() -> impl IntoView {
     let opening = RwSignal::new(false);
     // 各分頁的輸入紀錄；切換分頁時分頁元件會重建，紀錄放在這裡
     let history = StoredValue::new(HashMap::<String, Vec<String>>::new());
+    // 說明手冊點選的指令，交給目前分頁填進輸入框
+    let draft = RwSignal::new(None::<String>);
 
     spawn_local(async move {
         match api::get::<TerminalList>("/api/terminals").await {
@@ -119,6 +135,38 @@ pub fn TerminalView() -> impl IntoView {
             <p class="muted">"用真正的 psql 操作資料庫；為了安全，會寫檔、執行主機指令、切換連線的指令會被擋下。"</p>
             {move || error.get().map(|text| view! { <p class="notice fail">{text}</p> })}
             {move || {
+                // 載入完成後才決定展開：還沒開過終端機時展開
+                info.with(Option::is_some)
+                    .then(|| {
+                        view! {
+                            <PageGuide guide=&TERMINAL open=tabs.with_untracked(Vec::is_empty)>
+                                <h3>"常用指令（點一下填進輸入框）"</h3>
+                                <div class="guide-commands">
+                                    {COMMANDS
+                                        .iter()
+                                        .map(|(command, label)| {
+                                            view! {
+                                                <button
+                                                    class="chip pick mono"
+                                                    title=*label
+                                                    disabled=move || active.with(Option::is_none)
+                                                    on:click=move |_| draft.set(Some((*command).to_owned()))
+                                                >
+                                                    {command.trim_end()}
+                                                </button>
+                                                <span class="muted">{*label}</span>
+                                            }
+                                        })
+                                        .collect_view()}
+                                </div>
+                                <Show when=move || active.with(Option::is_none)>
+                                    <p class="muted">"先開啟一個終端機，指令才能填進輸入框。"</p>
+                                </Show>
+                            </PageGuide>
+                        }
+                    })
+            }}
+            {move || {
                 info
                     .get()
                     .map(|i| {
@@ -193,7 +241,7 @@ pub fn TerminalView() -> impl IntoView {
                 {move || {
                     let id = active.get()?;
                     let name = tabs.with(|all| all.iter().find(|t| t.id == id).map(|t| format!("{} / {}", t.link_name, t.database)))?;
-                    Some(view! { <TerminalPane id=id name=name history=history on_close=close /> })
+                    Some(view! { <TerminalPane id=id name=name history=history draft=draft on_close=close /> })
                 }}
             </Show>
         </section>
@@ -206,6 +254,7 @@ fn TerminalPane(
     id: String,
     name: String,
     history: StoredValue<HashMap<String, Vec<String>>>,
+    draft: RwSignal<Option<String>>,
     #[prop(into)] on_close: Callback<String>,
 ) -> impl IntoView {
     let output = RwSignal::new(String::new());
@@ -217,6 +266,20 @@ fn TerminalPane(
     // 上下鍵翻到第幾筆紀錄；None 表示在最新的空白輸入
     let cursor = RwSignal::new(None::<usize>);
     let out_ref = NodeRef::<leptos::html::Pre>::new();
+    let input_ref = NodeRef::<leptos::html::Input>::new();
+    // 說明手冊點選的指令填進輸入框，不直接送出
+    Effect::new(move |_| {
+        if let Some(command) = draft.get() {
+            draft.set(None);
+            if running.get_untracked() && !secret.get_untracked() {
+                cursor.set(None);
+                text.set(command);
+                if let Some(el) = input_ref.get_untracked() {
+                    let _ = el.focus();
+                }
+            }
+        }
+    });
     on_cleanup(move || alive.set(false));
 
     let scroll = move || {
@@ -365,6 +428,7 @@ fn TerminalPane(
                 <p class="notice warn">"psql 已結束，輸出保留到你關閉這個終端機。"</p>
             </Show>
             <input
+                node_ref=input_ref
                 class="mono terminal-input"
                 autocomplete="off"
                 spellcheck="false"

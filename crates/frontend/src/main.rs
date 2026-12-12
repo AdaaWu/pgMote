@@ -5,6 +5,7 @@ mod api;
 mod ctx;
 mod editor;
 mod grid;
+mod guide;
 mod pages;
 mod prefs;
 mod proto;
