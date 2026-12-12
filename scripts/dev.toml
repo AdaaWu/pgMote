@@ -1,0 +1,3 @@
+# 開發用設定：scripts/dev.sh 使用，開啟網頁版 psql
+[terminal]
+enabled = true
