@@ -65,7 +65,7 @@ impl Options {
 
 fn option_fields(options: Options) -> impl IntoView {
     view! {
-        <div class="create-form">
+        <div class="create-form" data-tour="transfer-options">
             <label class="field">
                 <span>"格式"</span>
                 <select prop:value=move || options.format.get() on:change=move |e| options.format.set(event_target_value(&e))>
@@ -157,16 +157,16 @@ pub fn TransferView(object: ObjectRef) -> impl IntoView {
     };
 
     view! {
-        <div class="ops-panel">
+        <div class="ops-panel" data-tour="transfer-panel">
             <h3>"匯出"</h3>
             {option_fields(export_options)}
             <div class="actions">
-                <button class="btn primary" on:click=do_export>"下載檔案"</button>
+                <button class="btn primary" data-tour="transfer-download" on:click=do_export>"下載檔案"</button>
             </div>
             {can_import
                 .then(|| {
                     view! {
-                        <h3>"匯入"</h3>
+                        <h3 data-tour="transfer-import">"匯入"</h3>
                         <p class="muted small">"任一列出錯時預設整批不寫入；PostgreSQL 17 以上可改為略過錯誤列。"</p>
                         <label class="field">
                             <span>"檔案"</span>

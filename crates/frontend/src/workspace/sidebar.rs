@@ -135,7 +135,7 @@ pub fn Sidebar() -> impl IntoView {
         <aside class="sidebar">
             <header class="side-head">
                 <h2>"連線"</h2>
-                <button class="btn small" title="不儲存的臨時連線" on:click=move |_| dialog.set(Dialog::Form(Mode::Temp))>
+                <button class="btn small" data-tour="sidebar-temp" title="不儲存的臨時連線" on:click=move |_| dialog.set(Dialog::Form(Mode::Temp))>
                     "臨時"
                 </button>
                 <button class="btn small primary" data-tour="sidebar-add" on:click=move |_| dialog.set(Dialog::Form(Mode::New))>
@@ -168,6 +168,7 @@ pub fn Sidebar() -> impl IntoView {
                               <div class="conn" class:open=opened>
                                 <div
                                     class="conn-main"
+                                    data-tour-node="conn"
                                     role="button"
                                     tabindex="0"
                                     title="開啟連線"
@@ -193,7 +194,7 @@ pub fn Sidebar() -> impl IntoView {
                                         </span>
                                     </span>
                                 </div>
-                                <div class="conn-actions">
+                                <div class="conn-actions" data-tour="conn-actions">
                                     <Show when=opened>
                                         <button
                                             class="icon-btn"

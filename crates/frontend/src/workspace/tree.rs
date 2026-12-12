@@ -370,11 +370,22 @@ fn TreeNode(link: LinkInfo, node: NodeData, depth: usize, current_db: RwSignal<S
     };
 
     let data = node.get_value();
+    // 教學用的穩定標記：data-tour 是亮框目標，data-tour-node 是自動點選用的選擇器
+    let (tour_target, tour_node) = match &data.kind {
+        NodeKind::Database => (Some("tree-db"), format!("database:{}", data.label)),
+        NodeKind::Schema { .. } => ((data.label == "public").then_some("tree-schema-public"), format!("schema:{}", data.label)),
+        NodeKind::Group { kind, .. } => ((*kind == "table").then_some("tree-group-table"), format!("group:{kind}")),
+        NodeKind::Table { .. } => (Some("tree-table"), format!("table:{}", data.label)),
+        NodeKind::Roles => (Some("tree-roles"), "roles".to_owned()),
+        _ => (data.target.as_ref().is_some_and(|t| t.kind == "role").then_some("tree-role"), "other".to_owned()),
+    };
     let indent = format!("{}px", 8 + depth * 14);
     view! {
         <li class="tree-item">
             <div
                 class="tree-row"
+                data-tour=tour_target
+                data-tour-node=tour_node
                 class:dim=data.dim
                 class:selected=selected
                 aria-selected=move || selected().to_string()
@@ -489,7 +500,7 @@ fn ObjectSearch(link: LinkInfo, current_db: RwSignal<String>) -> impl IntoView {
     });
 
     view! {
-        <div class="tree-search">
+        <div class="tree-search" data-tour="tree-search">
             <input
                 type="search"
                 spellcheck="false"
@@ -566,7 +577,7 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
     let version = format!("PG {}", link.server_version);
 
     view! {
-        <div class="link-tree">
+        <div class="link-tree" data-tour="link-tree">
             <p class="link-meta">
                 <span>{version}</span>
                 {if link.tls {
@@ -577,6 +588,7 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
                 {link.ssl_downgraded.then(|| view! { <span class="tag warn" title="沒有完整驗證伺服器憑證">"TLS 降級"</span> })}
                 <button
                     class="btn small"
+                    data-tour-node="link-sql"
                     title="在目前展開的資料庫開 SQL 分頁（Ctrl+Alt+T）"
                     on:click=move |_| ws.open_sql(stored.get_value(), current_db.get_untracked())
                 >
@@ -584,6 +596,7 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
                 </button>
                 <button
                     class="btn small ghost"
+                    data-tour-node="link-hba"
                     title="檢視伺服器的存取規則（pg_hba.conf）"
                     on:click=move |_| ws.open_hba(&stored.get_value())
                 >
@@ -591,6 +604,7 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
                 </button>
                 <button
                     class="btn small ghost"
+                    data-tour-node="link-wizard"
                     title="建立使用者、授權資料庫並產生存取規則"
                     on:click=move |_| ws.open_wizard(&stored.get_value())
                 >
@@ -598,6 +612,7 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
                 </button>
                 <button
                     class="btn small ghost"
+                    data-tour-node="link-create"
                     title="在目前展開的資料庫建立資料表、索引或 schema"
                     on:click=move |_| ws.open_create(&stored.get_value(), current_db.get_untracked())
                 >

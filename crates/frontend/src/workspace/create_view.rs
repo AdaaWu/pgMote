@@ -194,7 +194,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
 
     let kind_button = move |value: &'static str, label: &'static str| {
         view! {
-            <button class="nav-btn" class:active=move || kind.get() == value on:click=move |_| kind.set(value.into())>
+            <button class="nav-btn" data-tour-node=format!("create-kind-{value}") class:active=move || kind.get() == value on:click=move |_| kind.set(value.into())>
                 {label}
             </button>
         }
@@ -217,7 +217,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
     };
 
     view! {
-        <section class="create-view">
+        <section class="create-view" data-tour="create-view">
             <header class="object-head">
                 <span class="kind-icon big">"NEW"</span>
                 <div class="object-title">
@@ -225,7 +225,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                     <p class="muted">{link_name} " · " {database}</p>
                 </div>
             </header>
-            <nav class="subtabs">
+            <nav class="subtabs" data-tour="create-kinds">
                 {kind_button("table", "資料表")} {kind_button("index", "索引")} {kind_button("schema", "Schema")}
             </nav>
             <div class="create-form">
@@ -258,7 +258,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                     />
                 </label>
                 <Show when=move || kind.get() == "schema">
-                    <label class="field">
+                    <label class="field" data-tour="create-schema-owner">
                         <span>"擁有者（可不填）"</span>
                         <input
                             class="mono"
@@ -277,7 +277,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                 <datalist id="create-types">
                     {TYPES.iter().map(|t| view! { <option value=*t></option> }).collect_view()}
                 </datalist>
-                <div class="table-wrap">
+                <div class="table-wrap" data-tour="create-columns">
                     <table class="data create-columns">
                         <thead>
                             <tr>
@@ -350,7 +350,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
 
             <Show when=move || kind.get() == "index">
                 <p class="muted small">"依點選順序組成索引欄位"</p>
-                <div class="index-columns">
+                <div class="index-columns" data-tour="create-index-cols">
                     {move || {
                         table_columns
                             .get()
@@ -403,7 +403,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
 
             <ErrorBox error=error />
             <div class="actions">
-                <button class="btn" disabled=move || busy.get() on:click=do_preview>
+                <button class="btn" data-tour="create-preview" disabled=move || busy.get() on:click=do_preview>
                     "預覽語句"
                 </button>
             </div>

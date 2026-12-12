@@ -482,6 +482,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
             <div class="sql-toolbar" role="toolbar" aria-label="SQL 工具列">
                 <button
                     class="btn primary small"
+                    data-tour="sql-run"
                     title="執行游標所在語句或選取範圍（Ctrl+Enter）"
                     disabled=move || running.get()
                     on:click=move |_| run("statement".into())
@@ -507,7 +508,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                     "■ 取消"
                 </button>
                 <span class="toolbar-sep"></span>
-                <label class="inline small-label" title="關閉後每次執行自動開始交易，需手動提交或復原">
+                <label class="inline small-label" data-tour="sql-tx" title="關閉後每次執行自動開始交易，需手動提交或復原">
                     <input
                         type="checkbox"
                         prop:checked=move || autocommit.get()
@@ -526,6 +527,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                 <span class="toolbar-sep"></span>
                 <button
                     class="btn small ghost"
+                    data-tour="sql-plan"
                     title="看游標所在語句的執行計畫，不實際執行"
                     disabled=move || running.get()
                     on:click=move |_| explain(false)
@@ -545,6 +547,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                 </button>
                 <button
                     class="btn small ghost"
+                    data-tour="sql-history"
                     class:active=move || side.get() == Some("history")
                     title="查詢歷史"
                     on:click=move |_| side.update(|s| *s = if *s == Some("history") { None } else { Some("history") })
@@ -570,12 +573,12 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                 <input class="hidden" type="file" accept=".sql,.txt,text/plain" node_ref=file_input on:change=on_file />
             </div>
             <div class="sql-editor-row">
-                <div class="sql-editor" node_ref=host></div>
+                <div class="sql-editor" data-tour="sql-editor" node_ref=host></div>
                 <Show when=move || side.get().is_some()>
                     <Library panel=side snippets on_pick=insert current=current_text />
                 </Show>
             </div>
-            <div class="sql-results">
+            <div class="sql-results" data-tour="sql-results">
                 <div class="result-tabs">
                     <For
                         each={move || results.with(|list| (0..list.len()).collect::<Vec<usize>>())}

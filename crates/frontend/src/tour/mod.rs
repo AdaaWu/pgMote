@@ -16,8 +16,6 @@ use crate::{
 };
 
 /// 顯示這一步之前先做的事；只做開頁、點開這類不改資料的動作
-// 各章內容補上前暫不使用
-#[allow(dead_code)]
 pub enum Act {
     None,
     /// 切到這個頁面
@@ -35,8 +33,6 @@ pub struct Step {
 }
 
 /// 什麼時候自動開始
-// 各章內容補上前暫不使用
-#[allow(dead_code)]
 pub enum Trigger {
     /// 進到這個頁面
     Route(&'static str),

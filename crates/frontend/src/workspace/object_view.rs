@@ -177,7 +177,7 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
     let info = object.get_value();
     view! {
         <section class="object-view">
-            <header class="object-head">
+            <header class="object-head" data-tour=format!("object-{}", info.kind)>
                 <span class="kind-icon big">{kind_icon(&info.kind)}</span>
                 <div class="object-title">
                     <h1 class="mono">{move || definition.get().map(|d| d.qualified_name).unwrap_or_else(|| info.name.clone())}</h1>
@@ -187,11 +187,11 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                     "重新整理"
                 </button>
             </header>
-            <nav class="subtabs">
+            <nav class="subtabs" data-tour="object-subtabs">
                 {has_data
                     .then(|| {
                         view! {
-                            <button class="nav-btn" class:active=move || sub.get() == 0 on:click=move |_| sub.set(0)>
+                            <button class="nav-btn" data-tour="object-sub-data" class:active=move || sub.get() == 0 on:click=move |_| sub.set(0)>
                                 "資料"
                             </button>
                         }
@@ -205,7 +205,7 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                 {with_ops
                     .then(|| {
                         view! {
-                            <button class="nav-btn" class:active=move || sub.get() == 3 on:click=move |_| sub.set(3)>
+                            <button class="nav-btn" data-tour="object-sub-ops" class:active=move || sub.get() == 3 on:click=move |_| sub.set(3)>
                                 "操作"
                             </button>
                         }
@@ -213,7 +213,7 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                 {with_transfer
                     .then(|| {
                         view! {
-                            <button class="nav-btn" class:active=move || sub.get() == 4 on:click=move |_| sub.set(4)>
+                            <button class="nav-btn" data-tour="object-sub-transfer" class:active=move || sub.get() == 4 on:click=move |_| sub.set(4)>
                                 "匯入匯出"
                             </button>
                         }

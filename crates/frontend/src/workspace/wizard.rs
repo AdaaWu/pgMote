@@ -271,7 +271,7 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
                 </div>
             </header>
             <div class="object-body wizard-body">
-                <form class="wizard-form" on:submit=run_preview>
+                <form class="wizard-form" data-tour="wizard-form" on:submit=run_preview>
                     <div class="row">
                         <label>
                             "使用者名稱"
@@ -364,7 +364,7 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
                         }}
                     </fieldset>
                     <div class="row">
-                        <label>
+                        <label data-tour="wizard-cidr">
                             "來源網段"
                             <input
                                 type="text"
@@ -388,7 +388,7 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
                         "只允許加密連線（hostssl）"
                     </label>
                     <div class="actions">
-                        <button class="btn primary" type="submit" disabled=move || busy.get()>
+                        <button class="btn primary" type="submit" data-tour="wizard-preview" disabled=move || busy.get()>
                             "預覽語句"
                         </button>
                     </div>

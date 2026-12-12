@@ -1002,7 +1002,7 @@ fn OpForm(op: &'static Op, object: ObjectRef, on_done: Callback<DdlApplied>) -> 
             {op.fields.is_empty().then(|| view! { <p class="muted small">"這個操作不需要填寫欄位。"</p> })}
             <ErrorBox error=error />
             <div class="actions">
-                <button class="btn" disabled=move || busy.get() on:click=do_preview>
+                <button class="btn" data-tour="ops-preview" disabled=move || busy.get() on:click=do_preview>
                     "預覽語句"
                 </button>
             </div>
@@ -1074,26 +1074,26 @@ pub fn OpsPanel(object: ObjectRef, on_done: Callback<DdlApplied>) -> impl IntoVi
     };
 
     view! {
-        <div class="ops-panel">
+        <div class="ops-panel" data-tour="ops-panel">
             {(!create.is_empty())
                 .then(|| {
                     view! {
                         <h3>"建立"</h3>
-                        <div class="op-list">{buttons(create.clone())}</div>
+                        <div class="op-list" data-tour="ops-create">{buttons(create.clone())}</div>
                     }
                 })}
             {(!alter.is_empty())
                 .then(|| {
                     view! {
                         <h3>"修改"</h3>
-                        <div class="op-list">{buttons(alter.clone())}</div>
+                        <div class="op-list" data-tour="ops-alter">{buttons(alter.clone())}</div>
                     }
                 })}
             {(!maintain.is_empty())
                 .then(|| {
                     view! {
                         <h3>"維護"</h3>
-                        <div class="op-list">{buttons(maintain.clone())}</div>
+                        <div class="op-list" data-tour="ops-maintain">{buttons(maintain.clone())}</div>
                     }
                 })}
             {move || {

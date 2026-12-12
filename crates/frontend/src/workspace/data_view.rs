@@ -311,7 +311,7 @@ pub fn DataEditor(
         <div class="data-editor">
             {readonly_reason.map(|reason| view! { <p class="notice warn">"🔒 " {reason}</p> })}
             <Show when=move || !readonly>
-                <div class="data-toolbar">
+                <div class="data-toolbar" data-tour="data-toolbar">
                     <button class="btn small" on:click=add_row>
                         "新增列"
                     </button>
@@ -320,14 +320,14 @@ pub fn DataEditor(
                     <button class="btn small ghost" disabled=move || count.get() == 0 || busy.get() on:click=discard>
                         "放棄變更"
                     </button>
-                    <button class="btn small primary" disabled=move || count.get() == 0 || busy.get() on:click=save>
+                    <button class="btn small primary" data-tour="data-save" disabled=move || count.get() == 0 || busy.get() on:click=save>
                         {move || if busy.get() { "儲存中…" } else { "儲存變更" }}
                     </button>
                 </div>
             </Show>
             {move || problem.get().map(|text| view! { <p class="notice error">"✕ " {text}</p> })}
             <ErrorBox error=error />
-            <div class="table-wrap data-wrap">
+            <div class="table-wrap data-wrap" data-tour="data-grid">
                 <table class="data data-edit">
                     <thead>
                         <tr>
@@ -476,7 +476,7 @@ pub fn DataView(link_id: String, db: String, oid: u32) -> impl IntoView {
 
     view! {
         <div class="data-view">
-            <div class="data-filters">
+            <div class="data-filters" data-tour="data-filters">
                 <select
                     aria-label="過濾欄位"
                     on:change=move |e| filter_column.set(event_target_value(&e))

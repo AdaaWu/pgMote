@@ -151,7 +151,7 @@ pub fn HbaView(link_id: String, link_name: String) -> impl IntoView {
         move || preview.with(|p| p.as_ref().and_then(|(content, out)| (*content == draft.get()).then(|| out.clone())));
 
     view! {
-        <section class="object-view">
+        <section class="object-view" data-tour="hba-view">
             <header class="object-head">
                 <span class="kind-icon big">"HBA"</span>
                 <div class="object-title">
@@ -159,7 +159,7 @@ pub fn HbaView(link_id: String, link_name: String) -> impl IntoView {
                     <p class="muted">{link_name} " · 依檔案順序列出，由上到下比對，第一條符合的規則生效"</p>
                 </div>
                 <Show when=move || same_host() && !editing.get()>
-                    <button class="btn small primary" on:click=start_edit>
+                    <button class="btn small primary" data-tour="hba-edit" on:click=start_edit>
                         "編輯規則檔"
                     </button>
                 </Show>
