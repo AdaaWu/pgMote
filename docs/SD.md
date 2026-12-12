@@ -637,6 +637,11 @@ flowchart TD
 | 87 | POST | `/api/links/{lid}/remote/{file}/preview` | 預覽遠端設定檔的差異（P3） | 31.6 |
 | 88 | POST | `/api/links/{lid}/remote/{file}/apply` | 套用遠端設定檔（P3） | 31.6–31.7 |
 | 89 | POST | `/api/compare` | 比對兩個 schema 並產生同步腳本（P4） | 32.1–32.9 |
+| 90 | GET | `/api/terminals` | 終端機是否啟用、psql 位置、開著的終端機（P4） | 33.1、33.9 |
+| 91 | POST | `/api/links/{lid}/terminals` | 開一個 psql 終端機（P4） | 33.2、33.10 |
+| 92 | GET | `/api/terminals/{id}/output?after={n}` | 讀取終端機輸出，沒有新輸出時等待（P4） | 33.2–33.8 |
+| 93 | POST | `/api/terminals/{id}/input` | 送一行輸入或中斷目前的查詢（P4） | 33.3–33.7 |
+| 94 | DELETE | `/api/terminals/{id}` | 關閉終端機（P4） | 33.8 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`。
 
@@ -2366,6 +2371,81 @@ POST /api/links/{lid}/db/{db}/ddl/job
 
 **在 SQL 分頁開啟**：同步腳本旁加「在 SQL 分頁開啟」，在工作區對目標連線與資料庫開一個 SQL 分頁並帶入腳本內容，切到工作區；物件分頁的「SQL 定義」也加同一個按鈕，開在該物件的連線與資料庫。只帶入文字，不自動執行。
 
+#### 90–94 網頁版 psql 終端機（P4）
+
+**用途**：在瀏覽器裡用真正的 psql 操作資料庫，`\d` 系列、`\x`、`\timing`、`\watch` 等指令照常可用。預設關閉，設定檔 `[terminal] enabled = true` 才開放（D56）。
+
+**執行方式**
+
+- 用偵測到的 psql（與備份還原同一套偵測與 `[tools] bin_dir`），在虛擬終端裡執行；Windows 版不支援，回 422。
+- 參數固定為 `-X -n -P pager=off --dbname dbname='…'`：不讀使用者的 psqlrc、不用 readline、不開分頁程式。
+- 環境變數先清空，只給連線用的 `PG*`（同備份還原，含憑證暫存檔）、`LANG`、`TERM=dumb`、`PAGER=`、`PSQL_PAGER=`、`PSQLRC=/dev/null`，`HOME` 指向資料目錄下這個終端機專用的暫存目錄，關閉時刪除。
+- 終端機關掉回顯與行編輯，保留中斷訊號；輸入由前端整行送出，伺服器檢查後寫入，並自己把這一行附進輸出（密碼提示時只附換行）。
+- 輸出去掉控制序列與歸位字元後存進緩衝，每個終端機保留最後 1 MiB。
+
+**輸入檢查**：每一行在寫進 psql 之前檢查，不過就回 422、不寫入，並記一筆稽核（只記指令名稱）。
+
+- 不能含換行與 Tab 以外的控制字元；不能含反引號（psql 用它執行主機指令）；一行最多 64 KiB。
+- 行內每個反斜線開頭的指令都要在允許清單內；`\\`（分隔符號）略過。不分辨是否在字串內，字串裡的反斜線也會被擋，訊息請使用者改用 SQL 分頁。
+- 允許：`\d` 開頭的整個系列、`\l`、`\z`、`\dconfig`、`\sf`、`\sv`、`\x`、`\timing`、`\a`、`\t`、`\f`、`\H`、`\C`、`\T`、`\pset`、`\echo`、`\qecho`、`\warn`、`\conninfo`、`\encoding`、`\errverbose`、`\password`、`\watch`、`\gexec`、`\gdesc`、`\crosstabview`、`\if`、`\elif`、`\else`、`\endif`、`\set`、`\unset`、`\prompt`、`\bind` 系列與管線指令、`\lo_list`、`\?`、`\h`、`\help`、`\q`，指令名稱可帶 `+`、`S`、`x` 修飾。
+- 有附加條件的：`\g`、`\gx` 後面不能接參數（參數會寫檔或接管線）；`\set`、`\unset`、`\prompt` 的變數名稱只能是英數與底線且不以 `PROMPT` 開頭；`\pset` 不能設定 `pager` 相關選項。
+- 其餘一律擋下，包括 `\!`、`\c`、`\connect`、`\copy`、`\i`、`\ir`、`\include`、`\o`、`\out`、`\w`、`\write`、`\s`、`\e`、`\edit`、`\ef`、`\ev`、`\cd`、`\setenv`、`\getenv`、`\gset`、`\lo_import`、`\lo_export`。
+
+**上限與結束**
+
+- 每個登入狀態最多 3 個終端機；第 4 個回 422。
+- 30 分鐘沒有輸入自動關閉；psql 結束（例如 `\q`）後保留輸出到使用者關閉。
+- 登入狀態結束時一併關閉；終端機不跟著 link 關閉（開啟時已複製連線參數）。
+- 開啟與關閉都記稽核。
+
+**90 Response (200)**：
+
+```json
+{ "enabled": true, "supported": true, "psql": "/usr/bin/psql",
+  "items": [ { "id": "t_x1", "link_name": "本機", "database": "shop",
+               "started_at": "2026-12-12T08:00:00Z", "running": true } ] }
+```
+
+| 欄位 | 說明 |
+| --- | --- |
+| enabled | 設定檔是否開啟；false 時其他終端機端點一律回 403 |
+| supported | 這個平台能不能用；Windows 為 false |
+| psql | 偵測到的 psql 路徑，找不到為 null |
+| items | 這個登入狀態開著的終端機，依開啟時間排序 |
+
+**91 Request Body**：`{ "database": "shop" }`，database 可省略，預設用 link 的資料庫。**Response (201)**：單一終端機，格式同 items 的一筆。
+
+**92 Response (200)**：
+
+```json
+{ "next": 2048, "data": "shop=# ", "running": true, "secret": false }
+```
+
+| 欄位 | 說明 |
+| --- | --- |
+| after（查詢參數） | 上次拿到的 next，第一次給 0 |
+| next | 下次要帶的位置（累計位元組數） |
+| data | after 之後的新輸出；after 早於緩衝保留的範圍時從保留的開頭給 |
+| running | psql 是否還在執行 |
+| secret | 最後的輸出是密碼提示，前端輸入框要遮蔽 |
+
+沒有新輸出且 psql 還在執行時，最多等 25 秒再回傳空的 data。
+
+**93 Request Body**：`{ "line": "\\dt" }` 或 `{ "interrupt": true }`（送出中斷訊號，取消執行中的查詢）。**Response (200)**：`{}`。
+
+**94 Response (200)**：`{}`；結束 psql 並移除輸出。
+
+**錯誤**
+
+| 狀態 | 情況 |
+| --- | --- |
+| 403 | 設定檔沒有開啟終端機（`terminal_disabled`） |
+| 404 | 終端機或 link 不屬於這個登入狀態 |
+| 409 | 對已結束的終端機送輸入 |
+| 422 | 平台不支援、找不到 psql、超過 3 個、資料庫名稱不合法、輸入被擋（訊息寫出被擋的指令） |
+
+**畫面**：頂列新增「終端機」頁。沒開啟時顯示設定方法；開啟時上方選連線與資料庫按「開啟」，下方每個終端機一個子分頁。分頁內是輸出區與一行輸入框：Enter 送出、上下鍵翻這個分頁的輸入紀錄、Ctrl+C 在輸入框沒有選取文字時送中斷；有「關閉」按鈕。被擋的輸入在輸出區顯示一行原因。
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -2551,6 +2631,7 @@ Redis：無。以下狀態只存在程序記憶體，重啟後全部消失。
 | 節流表 | 各位址的連續失敗次數、鎖定到期時間、全域失敗時間窗 | 鎖定期滿且 1 小時內無新失敗 |
 | link 表 | 連線參數、密碼、各資料庫的連線池 | 到關閉或所屬登入狀態結束 |
 | tab 表 | 專屬連線、取消憑證、自動提交旗標、交易狀態、執行中旗標 | 到關閉或所屬 link 結束 |
+| 終端機表 | psql 子程序、虛擬終端、最後 1 MiB 輸出、最後輸入時間 | 到關閉、閒置 30 分鐘或所屬登入狀態結束 |
 
 ## 🧰 Config
 
@@ -2582,6 +2663,10 @@ key_file = ""
 [tools]
 # 備份還原工具所在目錄，留空時自動偵測
 bin_dir = ""
+
+[terminal]
+# 網頁版 psql 終端機，預設關閉
+enabled = false
 ```
 
 環境變數：
@@ -3043,6 +3128,21 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 32.12 | 同步腳本按「在 SQL 分頁開啟」 | 工作區出現目標連線的 SQL 分頁，內容等於腳本，沒有自動執行 |
 | 32.13 | 物件 SQL 定義按「在 SQL 分頁開啟」 | 開在該物件的連線與資料庫，內容等於定義 |
 
+### 33 網頁版 psql 終端機（P4）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 33.1 | 設定檔沒開；讀狀態、開終端機 | enabled 為 false；開啟回 403 |
+| 33.2 | 開啟後讀輸出 | 出現 psql 的提示字元，例如 `shop=# ` |
+| 33.3 | 輸入 `select 1;`、`\dt`、`\x`、`\timing` | 輸出與本機 psql 相同 |
+| 33.4 | 輸入 `\! ls`、`\copy t to '/tmp/x'`、`\o /tmp/x`、`\g /tmp/x`、`\c postgres`、`\i /etc/passwd`、含反引號的行、`\set PROMPT1 x`、`\gset` | 都回 422，psql 沒收到；稽核有 terminal.blocked |
+| 33.5 | `select pg_sleep(30);` 後送中斷 | 數秒內出現取消訊息，提示字元回來 |
+| 33.6 | `\password` | 輸出 secret 為 true，輸入框遮蔽，密碼不出現在輸出 |
+| 33.7 | `\q` | running 變 false；再送輸入回 409 |
+| 33.8 | 關閉終端機 | psql 子程序結束，暫存目錄刪除；再讀輸出回 404 |
+| 33.9 | 別的登入狀態讀同一個終端機代號 | 404 |
+| 33.10 | 開第 4 個終端機 | 422 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -3095,6 +3195,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-12 · Claude（35）（1 則）
+
+- P4 網頁版 psql 終端機：真的 psql 跑在虛擬終端，逐行檢查反斜線指令，預設關閉；新增端點 90 到 94、設定 `[terminal]` 與驗收條件 33。
+  📍 [網頁版 psql 終端機](#9094-網頁版-psql-終端機p4)
 
 ### 2026-12-11 · Claude（34）（1 則）
 
