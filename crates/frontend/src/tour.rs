@@ -42,9 +42,73 @@ pub const TERMINAL: TourDef = TourDef {
     ],
 };
 
+pub const AUDIT: TourDef = TourDef {
+    key: "audit",
+    route: "/audit",
+    steps: &[
+        Step { target: "audit-filter", title: "挑事件種類", body: "用這個下拉選單只看一種事件，例如「登入」或「建立備份」；選「全部事件」會列出全部。" },
+        Step { target: "audit-list", title: "稽核清單", body: "每一列是一次操作，記錄時間、事件、成功或失敗、來源位址與連線。最新的在最上面。" },
+        Step { target: "", title: "看更舊的紀錄", body: "清單超過一頁時，下方會出現「載入更舊的紀錄」。紀錄只能新增，不會記密碼、SQL 全文與查詢結果。" },
+    ],
+};
+
+pub const JOBS: TourDef = TourDef {
+    key: "jobs",
+    route: "/jobs",
+    steps: &[
+        Step { target: "jobs-intro", title: "背景程序是什麼", body: "維護、匯入匯出、備份還原都在背景跑，開始後會列在這裡。登出後清單會清空。" },
+        Step { target: "jobs-list", title: "程序清單", body: "每列顯示種類、內容、連線與狀態。點一列，下方會顯示伺服器輸出。" },
+        Step { target: "", title: "終止與清除", body: "執行中的程序有「終止」按鈕；結束的程序改成「清除」，按了就從清單移除。清單每 2 秒自動更新。" },
+    ],
+};
+
+pub const BACKUPS: TourDef = TourDef {
+    key: "backups",
+    route: "/backups",
+    steps: &[
+        Step { target: "backups-form", title: "選要備份什麼", body: "先選「連線」與「範圍」，再選資料庫、格式與內容。需要先在工作區開啟連線，下拉選單才有選項。" },
+        Step { target: "backups-start", title: "開始備份", body: "按「開始備份」會在背景產生備份檔，進度可到「背景程序」頁看。" },
+        Step { target: "backups-upload", title: "上傳現成備份", body: "手上已有備份檔時，選檔後按「上傳備份檔」，就能出現在下方清單。" },
+        Step { target: "backups-files", title: "備份檔清單", body: "每個備份檔可按「下載」、「還原…」或「刪除」。還原前會讓你選目標資料庫。" },
+        Step { target: "", title: "還原前先小心", body: "勾「先刪除同名物件（危險）」會覆蓋目標資料庫的同名物件，確認目標資料庫選對再按「開始還原」。" },
+    ],
+};
+
+pub const SERVER: TourDef = TourDef {
+    key: "server",
+    route: "/server",
+    steps: &[
+        Step { target: "server-link", title: "選連線", body: "先選要管理的連線，下面的內容都屬於這條連線的伺服器。沒有連線時先回工作區開啟一個。" },
+        Step { target: "server-tabs", title: "四個分頁", body: "「監控」看即時狀態，「參數」查與改伺服器設定，「操作」做伺服器層動作，「遠端設定檔」編輯主機上的設定檔。" },
+        Step { target: "", title: "改參數的流程", body: "在「參數」分頁點一列參數，按「加入變更」，再「預覽語句」確認內容，最後「確認並套用」。標示「需重啟」的參數要重啟伺服器才生效。" },
+    ],
+};
+
+pub const ERD: TourDef = TourDef {
+    key: "erd",
+    route: "/erd",
+    steps: &[
+        Step { target: "erd-pick", title: "選要畫哪個 schema", body: "依序選「連線」、「資料庫」、「Schema」，下面就會畫出這個 schema 的資料表與關聯。" },
+        Step { target: "erd-reload", title: "重新讀取", body: "資料庫結構改過之後按「重新讀取」，圖會更新。表頭可以拖曳；圖亂了就按「重新排列」。" },
+        Step { target: "erd-export", title: "匯出圖檔", body: "按「匯出 SVG」把目前的圖存成檔案，可放進文件或簡報。" },
+        Step { target: "erd-design", title: "設計新表", body: "在這裡用文字寫表與欄位，按「預覽語句」先看會執行什麼，確認後再按「建立」。" },
+    ],
+};
+
+pub const COMPARE: TourDef = TourDef {
+    key: "compare",
+    route: "/compare",
+    steps: &[
+        Step { target: "compare-sides", title: "選來源與目標", body: "左邊「來源」、右邊「目標」各選連線、資料庫與 schema。比對結果會告訴你目標要怎麼改才會跟來源一樣。" },
+        Step { target: "compare-drops", title: "要不要包含刪除", body: "勾「包含刪除語句」，產生的語句會連目標多出來的物件一起刪掉。不確定就先不勾。" },
+        Step { target: "compare-run", title: "開始比對", body: "按「比對」後，上方會顯示只有來源有、只有目標有、不同、相同的數量。" },
+        Step { target: "", title: "看結果與語句", body: "比對完成後，可用「清單」或「圖」兩種方式看差異，下方的「同步腳本」可「複製」、「下載」或「在 SQL 分頁開啟」。腳本不會自動執行，請檢查後再跑。" },
+    ],
+};
+
 /// 頁面對應的教學；沒有就是 None
 fn tour_for(route: &str) -> Option<&'static TourDef> {
-    [&MAIN, &TERMINAL].into_iter().find(|t| t.route == route)
+    [&MAIN, &TERMINAL, &AUDIT, &JOBS, &BACKUPS, &SERVER, &ERD, &COMPARE].into_iter().find(|t| t.route == route)
 }
 
 const DONE_PREFIX: &str = "pgmote.tour.";

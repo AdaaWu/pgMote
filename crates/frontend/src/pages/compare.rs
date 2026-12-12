@@ -346,12 +346,12 @@ pub fn CompareView() -> impl IntoView {
             <h2>"結構比對"</h2>
             <PageGuide guide=&COMPARE />
             {move || links.with(|l| l.is_empty()).then(|| view! { <p class="muted">"請先在工作區開啟連線。"</p> })}
-            <div class="compare-sides">
+            <div class="compare-sides" data-tour="compare-sides">
                 <SidePicker title="來源" links=links link=src_link db=src_db schema=src_schema />
                 <SidePicker title="目標" links=links link=dst_link db=dst_db schema=dst_schema />
             </div>
             <div class="actions left">
-                <label class="inline">
+                <label class="inline" data-tour="compare-drops">
                     <input
                         type="checkbox"
                         prop:checked=move || include_drops.get()
@@ -361,6 +361,7 @@ pub fn CompareView() -> impl IntoView {
                 </label>
                 <button
                     class="btn primary"
+                    data-tour="compare-run"
                     prop:disabled=move || running.get() || src_schema.with(String::is_empty) || dst_schema.with(String::is_empty)
                     on:click=run
                 >

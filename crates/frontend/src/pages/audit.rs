@@ -86,14 +86,14 @@ pub fn AuditView() -> impl IntoView {
         <section class="page">
             <header class="page-head">
                 <h1>"稽核紀錄"</h1>
-                <select aria-label="事件篩選" bind:value=event>
+                <select aria-label="事件篩選" data-tour="audit-filter" bind:value=event>
                     {EVENTS.iter().map(|(key, label)| view! { <option value=*key>{*label}</option> }).collect_view()}
                 </select>
             </header>
             <p class="muted">"紀錄只可新增，不含密碼、SQL 全文與查詢結果。"</p>
             <PageGuide guide=&AUDIT />
             <ErrorBox error=error />
-            <div class="table-wrap">
+            <div class="table-wrap" data-tour="audit-list">
                 <table class="data">
                     <thead>
                         <tr>

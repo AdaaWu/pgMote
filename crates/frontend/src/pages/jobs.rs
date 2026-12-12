@@ -94,10 +94,10 @@ pub fn JobsView() -> impl IntoView {
             <header class="page-head">
                 <h1>"背景程序"</h1>
             </header>
-            <p class="muted">"維護、匯入匯出、備份還原會在這裡列出；點一列可看伺服器輸出。登出後清單清空。"</p>
+            <p class="muted" data-tour="jobs-intro">"維護、匯入匯出、備份還原會在這裡列出；點一列可看伺服器輸出。登出後清單清空。"</p>
             <PageGuide guide=&JOBS />
             <ErrorBox error=error />
-            <div class="table-wrap">
+            <div class="table-wrap" data-tour="jobs-list">
                 <table class="data">
                     <thead>
                         <tr>

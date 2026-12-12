@@ -59,8 +59,8 @@ pub fn ServerView() -> impl IntoView {
             <Show when=move || links.with(Vec::is_empty)>
                 <p class="empty">"先在工作區開啟一個連線。"</p>
             </Show>
-            <div class="create-form">{link_picker(links, link)}</div>
-            <nav class="subtabs">
+            <div class="create-form" data-tour="server-link">{link_picker(links, link)}</div>
+            <nav class="subtabs" data-tour="server-tabs">
                 <button class="nav-btn" class:active=move || tab.get() == 0 on:click=move |_| tab.set(0)>"監控"</button>
                 <button class="nav-btn" class:active=move || tab.get() == 1 on:click=move |_| tab.set(1)>"參數"</button>
                 <button class="nav-btn" class:active=move || tab.get() == 2 on:click=move |_| tab.set(2)>"操作"</button>

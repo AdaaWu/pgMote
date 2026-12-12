@@ -226,7 +226,7 @@ pub fn BackupsView() -> impl IntoView {
             </Show>
 
             <h3>"建立備份"</h3>
-            <div class="create-form">
+            <div class="create-form" data-tour="backups-form">
                 <label class="field">
                     <span>"連線"</span>
                     <select prop:value=move || link.get() on:change=move |e| link.set(event_target_value(&e))>
@@ -277,17 +277,17 @@ pub fn BackupsView() -> impl IntoView {
                 {check("不輸出權限", no_privileges)}
             </div>
             <div class="actions">
-                <button class="btn primary" disabled=move || link.get().is_empty() on:click=do_backup>"開始備份"</button>
+                <button class="btn primary" data-tour="backups-start" disabled=move || link.get().is_empty() on:click=do_backup>"開始備份"</button>
             </div>
 
             <h3>"備份檔"</h3>
             <div class="actions">
-                <input type="file" node_ref=file_input />
+                <input type="file" data-tour="backups-upload" node_ref=file_input />
                 <button class="btn" disabled=move || uploading.get() on:click=do_upload>
                     {move || if uploading.get() { "上傳中…" } else { "上傳備份檔" }}
                 </button>
             </div>
-            <div class="table-wrap">
+            <div class="table-wrap" data-tour="backups-files">
                 <table class="data">
                     <thead>
                         <tr>

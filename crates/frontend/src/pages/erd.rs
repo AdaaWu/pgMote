@@ -281,7 +281,7 @@ pub fn ErdView() -> impl IntoView {
         <div class="page wide erd-page">
             <h2>"ERD 關聯圖"</h2>
             <PageGuide guide=&ERD />
-            <div class="actions left">
+            <div class="actions left" data-tour="erd-pick">
                 <label class="field">
                     <span>"連線"</span>
                     <select prop:value=move || link.get() on:change=move |e| link.set(event_target_value(&e))>
@@ -303,10 +303,11 @@ pub fn ErdView() -> impl IntoView {
                         {move || schemas.get().into_iter().map(|s| view! { <option value=s.oid.to_string()>{s.name.clone()}</option> }).collect_view()}
                     </select>
                 </label>
-                <button class="btn" on:click=move |_| load()>"重新讀取"</button>
+                <button class="btn" data-tour="erd-reload" on:click=move |_| load()>"重新讀取"</button>
                 <button class="btn" on:click=move |_| model.with_untracked(|m| if let Some(m) = m { positions.set(grid_layout(m)) })>"重新排列"</button>
                 <button
                     class="btn primary"
+                    data-tour="erd-export"
                     on:click=move |_| download(&format!("{}.svg", schema_name()), "image/svg+xml", &svg())
                 >
                     "匯出 SVG"
@@ -325,7 +326,7 @@ pub fn ErdView() -> impl IntoView {
             <p class="muted small">
                 "每張表以「table 名稱」開頭，下面每行一個欄位「名稱 型別 [null] [pk]」；關聯寫成「ref 表.欄 -> 表.欄」，可指向這個 schema 已有的表。"
             </p>
-            <textarea class="code erd-design" rows="10" prop:value=move || design.get() on:input=move |e| design.set(event_target_value(&e))></textarea>
+            <textarea class="code erd-design" data-tour="erd-design" rows="10" prop:value=move || design.get() on:input=move |e| design.set(event_target_value(&e))></textarea>
             <div class="actions left">
                 <button class="btn" on:click=move |_| send(false)>"預覽語句"</button>
                 <button class="btn primary" on:click=move |_| send(true)>"建立"</button>
