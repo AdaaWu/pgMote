@@ -59,7 +59,7 @@ fn versioned(parent: &str, prefix: &str, suffix: &str) -> Vec<PathBuf> {
 }
 
 /// 依序找工具：設定檔指定的目錄（指定了就只找這裡）、PATH、常見安裝位置
-pub fn locate(config: &Config, name: &str) -> Option<PathBuf> {
+pub(crate) fn locate(config: &Config, name: &str) -> Option<PathBuf> {
     let file = exe(name);
     if let Some(dir) = &config.tools_dir {
         return Some(dir.join(&file)).filter(|p| p.is_file());
@@ -114,10 +114,10 @@ fn safe_part(text: &str) -> String {
 }
 
 /// 環境變數清單與要在結束後刪除的暫存檔
-type ToolEnv = (Vec<(String, String)>, Vec<PathBuf>);
+pub(crate) type ToolEnv = (Vec<(String, String)>, Vec<PathBuf>);
 
 /// 交給工具的連線環境變數；憑證內容寫成暫存檔，回傳的暫存檔要在結束後刪除
-fn tool_env(params: &ConnParams, temp_dir: &FsPath) -> ApiResult<ToolEnv> {
+pub(crate) fn tool_env(params: &ConnParams, temp_dir: &FsPath) -> ApiResult<ToolEnv> {
     let mut env = vec![
         ("PGHOST".to_owned(), params.host.clone()),
         ("PGPORT".to_owned(), params.port.to_string()),
@@ -193,7 +193,7 @@ fn tool(config: &Config, name: &str) -> ApiResult<PathBuf> {
 }
 
 /// 資料庫名稱包成連線字串，避免名稱本身被當成連線字串解析
-fn dbname(database: &str) -> String {
+pub(crate) fn dbname(database: &str) -> String {
     format!("dbname='{}'", database.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
