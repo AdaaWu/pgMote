@@ -5,6 +5,7 @@ use pgmote_shared::{ApiError, Items, LinkInfo, SettingChange, SettingItem, Setti
 
 use crate::{
     api,
+    guide::{PageGuide, SERVER},
     pages::{monitor::MonitorPanel, remote_files::RemoteFilesPanel, server_ops::ServerOpsPanel},
     ui::ErrorBox,
 };
@@ -54,6 +55,7 @@ pub fn ServerView() -> impl IntoView {
             <header class="page-head">
                 <h1>"伺服器"</h1>
             </header>
+            <PageGuide guide=&SERVER />
             <Show when=move || links.with(Vec::is_empty)>
                 <p class="empty">"先在工作區開啟一個連線。"</p>
             </Show>

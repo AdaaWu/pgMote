@@ -5,6 +5,7 @@ use pgmote_shared::{ApiError, Empty, Items, JobDetail, JobInfo};
 
 use crate::{
     api,
+    guide::{PageGuide, JOBS},
     ui::{ErrorBox, local_time},
 };
 
@@ -94,6 +95,7 @@ pub fn JobsView() -> impl IntoView {
                 <h1>"背景程序"</h1>
             </header>
             <p class="muted">"維護、匯入匯出、備份還原會在這裡列出；點一列可看伺服器輸出。登出後清單清空。"</p>
+            <PageGuide guide=&JOBS />
             <ErrorBox error=error />
             <div class="table-wrap">
                 <table class="data">

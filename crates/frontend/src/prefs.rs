@@ -96,6 +96,7 @@ pub fn PrefsDialog() -> impl IntoView {
 
     view! {
         <crate::ui::Modal title="偏好設定" on_close=move |_| prefs.dialog.set(false)>
+            <crate::guide::PageGuide guide=&crate::guide::PREFS />
             <form on:submit=submit>
                 <fieldset class="theme-pick">
                     <legend>"主題"</legend>

@@ -160,6 +160,7 @@ pub fn PasswordDialog(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
 
     view! {
         <Modal title="變更管理員密碼" on_close=on_close>
+            <crate::guide::PageGuide guide=&crate::guide::PASSWORD />
             <form on:submit=submit>
                 <p class="notice warn">"變更後所有瀏覽器都會被登出，已開啟的資料庫連線會關閉。"</p>
                 <label>

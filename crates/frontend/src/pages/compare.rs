@@ -11,6 +11,7 @@ use wasm_bindgen::JsCast;
 
 use crate::{
     api,
+    guide::{PageGuide, COMPARE},
     ctx::navigate,
     ui::{ErrorBox, copy_text, download},
     workspace::Ws,
@@ -343,6 +344,7 @@ pub fn CompareView() -> impl IntoView {
     view! {
         <div class="page wide compare-page">
             <h2>"結構比對"</h2>
+            <PageGuide guide=&COMPARE />
             {move || links.with(|l| l.is_empty()).then(|| view! { <p class="muted">"請先在工作區開啟連線。"</p> })}
             <div class="compare-sides">
                 <SidePicker title="來源" links=links link=src_link db=src_db schema=src_schema />

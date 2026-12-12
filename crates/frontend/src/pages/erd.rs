@@ -11,6 +11,7 @@ use wasm_bindgen::JsCast;
 
 use crate::{
     api,
+    guide::{PageGuide, ERD},
     ui::{ErrorBox, download},
 };
 
@@ -279,6 +280,7 @@ pub fn ErdView() -> impl IntoView {
     view! {
         <div class="page wide erd-page">
             <h2>"ERD 關聯圖"</h2>
+            <PageGuide guide=&ERD />
             <div class="actions left">
                 <label class="field">
                     <span>"連線"</span>

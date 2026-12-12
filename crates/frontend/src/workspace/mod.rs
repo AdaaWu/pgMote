@@ -416,6 +416,7 @@ pub fn Workspace() -> impl IntoView {
                             <h1>"工作區"</h1>
                             <p class="muted">"從左側開啟連線，展開物件樹或用搜尋找到物件，點選後在這裡看它的定義；按連線下的「SQL」或 Ctrl+Alt+T 開 SQL 分頁。"</p>
                             <p class="muted">"按 Ctrl+K（macOS 用 ⌘K）開指令面板，用鍵盤找指令、分頁與資料庫物件。"</p>
+                            <crate::guide::PageGuide guide=&crate::guide::WORKSPACE />
                         </section>
                     </Show>
                     <For each=move || ws.tabs.get() key=|tab| tab.id let:tab>

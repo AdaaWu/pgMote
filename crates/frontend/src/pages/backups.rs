@@ -8,6 +8,7 @@ use pgmote_shared::{
 
 use crate::{
     api,
+    guide::{PageGuide, BACKUPS},
     ctx::navigate,
     ui::{ErrorBox, local_time},
 };
@@ -217,6 +218,7 @@ pub fn BackupsView() -> impl IntoView {
                         .join("　")
                 }}
             </p>
+            <PageGuide guide=&BACKUPS />
             <ErrorBox error=error />
             {move || notice.get().map(|text| view! { <p class="notice ok">{text}</p> })}
             <Show when=move || links.with(Vec::is_empty)>

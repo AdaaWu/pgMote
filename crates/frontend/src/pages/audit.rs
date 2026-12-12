@@ -5,6 +5,7 @@ use pgmote_shared::{ApiError, AuditEntry, AuditPage};
 
 use crate::{
     api,
+    guide::{PageGuide, AUDIT},
     ui::{ErrorBox, local_time},
 };
 
@@ -90,6 +91,7 @@ pub fn AuditView() -> impl IntoView {
                 </select>
             </header>
             <p class="muted">"紀錄只可新增，不含密碼、SQL 全文與查詢結果。"</p>
+            <PageGuide guide=&AUDIT />
             <ErrorBox error=error />
             <div class="table-wrap">
                 <table class="data">
