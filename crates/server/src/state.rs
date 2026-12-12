@@ -15,6 +15,8 @@ use crate::{
     storage::Store,
     tabs::Tabs,
 };
+#[cfg(unix)]
+use crate::terminal::Terminals;
 
 pub struct Inner {
     pub config: Config,
@@ -27,6 +29,8 @@ pub struct Inner {
     pub links: Links,
     pub tabs: Tabs,
     pub jobs: Jobs,
+    #[cfg(unix)]
+    pub terminals: Terminals,
 }
 
 #[derive(Clone)]
@@ -51,6 +55,8 @@ impl AppState {
             links: Links::default(),
             tabs: Tabs::default(),
             jobs: Jobs::default(),
+            #[cfg(unix)]
+            terminals: Terminals::default(),
         }))
     }
 
@@ -62,6 +68,8 @@ impl AppState {
     pub fn sessions_ended(&self, ended: &[SessionId]) {
         if !ended.is_empty() {
             self.jobs.remove_owners(ended);
+            #[cfg(unix)]
+            self.terminals.remove_owners(ended);
             self.close_links(|link| ended.contains(&link.owner));
         }
     }
