@@ -63,7 +63,7 @@ const DATA: TourDef = TourDef {
         Step { target: "data-filters", title: "篩選與分頁", body: "選欄位與比較方式、填值後按「加入條件」；右側「上一頁」「下一頁」翻頁，「重新整理」重讀資料。", act: Act::Click("[data-tour=\"object-sub-data\"]") },
         Step { target: "data-grid", title: "排序", body: "點欄位標題排序：第一次由小到大，再點由大到小，第三次取消。", act: Act::None },
         Step { target: "data-grid", title: "行內編輯", body: "在格子上點兩下改值，「新增列」加一列，每列最前面可「刪除」。JSON 欄位儲存前會檢查格式。", act: Act::None },
-        Step { target: "data-save", title: "儲存與衝突偵測", body: "改動先累積，按「儲存變更」才一次送出，「放棄變更」全部還原。儲存時會比對原值，資料被別人改過就整批復原；沒有主鍵的表只能瀏覽。", act: Act::None },
+        Step { target: "data-grid", title: "儲存與衝突偵測", body: "改動先累積，按「儲存變更」才一次送出，「放棄變更」全部還原。儲存時會比對原值，資料被別人改過就整批復原；沒有主鍵的表只能瀏覽。", act: Act::None },
     ],
 };
 
@@ -147,7 +147,7 @@ const ACCESS: TourDef = TourDef {
         Step { target: "wizard-cidr", title: "來源網段", body: "填允許連入的位址範圍，單一主機用 /32，再選認證方式；可勾「只允許加密連線」。", act: Act::None },
         Step { target: "wizard-preview", title: "預覽語句", body: "「預覽語句」列出要執行的建使用者與授權語句，確認後在同一個交易內執行，也會產生要加進存取規則檔的規則行。", act: Act::None },
         Step { target: "hba-view", title: "存取規則檢視", body: "點連線下的「規則」，依檔案順序唯讀列出規則，並標示被前面規則遮蔽或有錯誤的行。", act: Act::Click("[data-tour-node=\"link-hba\"]") },
-        Step { target: "hba-edit", title: "套用規則檔", body: "pgMote 與資料庫在同一台主機時才有「編輯規則檔」；預覽差異後套用，會先備份、驗證並重新載入，失敗自動還原。", act: Act::None },
+        Step { target: "hba-view", title: "套用規則檔", body: "pgMote 與資料庫在同一台主機時才有「編輯規則檔」；預覽差異後套用，會先備份、驗證並重新載入，失敗自動還原。", act: Act::None },
     ],
 };
 
