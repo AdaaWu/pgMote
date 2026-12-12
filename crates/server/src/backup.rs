@@ -69,6 +69,7 @@ pub(crate) fn locate(config: &Config, name: &str) -> Option<PathBuf> {
     dirs.extend(versioned("/usr", "pgsql-", "bin"));
     dirs.extend(versioned("/opt/homebrew/opt", "postgresql@", "bin"));
     dirs.extend(versioned("/usr/local/opt", "postgresql@", "bin"));
+    dirs.extend(["/opt/homebrew/opt/libpq/bin", "/usr/local/opt/libpq/bin"].map(PathBuf::from));
     dirs.extend(versioned("/Applications/Postgres.app/Contents/Versions", "", "bin"));
     dirs.extend(versioned("C:\\Program Files\\PostgreSQL", "", "bin"));
     dirs.into_iter().map(|dir| dir.join(&file)).find(|p| p.is_file())
