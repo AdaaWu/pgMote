@@ -11,3 +11,4 @@ pub mod remote_files;
 pub mod server;
 pub mod server_ops;
 pub mod shell;
+pub mod terminal;

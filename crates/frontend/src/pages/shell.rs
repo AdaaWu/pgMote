@@ -12,6 +12,7 @@ use crate::{
         erd::ErdView,
         jobs::JobsView,
         server::ServerView,
+        terminal::TerminalView,
     },
     prefs::{Prefs, PrefsDialog},
     ui::Brand,
@@ -31,10 +32,11 @@ pub fn Shell() -> impl IntoView {
     let on_server = move || route.get() == "/server";
     let on_erd = move || route.get() == "/erd";
     let on_compare = move || route.get() == "/compare";
+    let on_terminal = move || route.get() == "/terminal";
 
     Effect::new(move |_| {
         let path = route.get();
-        if path != "/" && path != "/audit" && path != "/jobs" && path != "/backups" && path != "/server" && path != "/erd" && path != "/compare" {
+        if path != "/" && path != "/audit" && path != "/jobs" && path != "/backups" && path != "/server" && path != "/erd" && path != "/compare" && path != "/terminal" {
             navigate("/");
         }
     });
@@ -44,7 +46,7 @@ pub fn Shell() -> impl IntoView {
             <header class="topbar">
                 <Brand />
                 <nav>
-                    <button class="nav-btn" class:active=move || !on_audit() && !on_jobs() && !on_backups() && !on_server() && !on_erd() && !on_compare() on:click=move |_| navigate("/")>
+                    <button class="nav-btn" class:active=move || !on_audit() && !on_jobs() && !on_backups() && !on_server() && !on_erd() && !on_compare() && !on_terminal() on:click=move |_| navigate("/")>
                         "工作區"
                     </button>
                     <button class="nav-btn" class:active=on_audit on:click=move |_| navigate("/audit")>
@@ -65,6 +67,9 @@ pub fn Shell() -> impl IntoView {
                     <button class="nav-btn" class:active=on_compare on:click=move |_| navigate("/compare")>
                         "結構比對"
                     </button>
+                    <button class="nav-btn" class:active=on_terminal on:click=move |_| navigate("/terminal")>
+                        "終端機"
+                    </button>
                 </nav>
                 <div class="topbar-end">
                     <button class="btn ghost" title="主題與查詢列數上限" on:click=move |_| prefs.dialog.set(true)>
@@ -79,7 +84,7 @@ pub fn Shell() -> impl IntoView {
                 </div>
             </header>
             <div class="shell-body">
-                <div class="shell-pane" class:hidden=move || on_audit() || on_jobs() || on_backups() || on_server() || on_erd() || on_compare()>
+                <div class="shell-pane" class:hidden=move || on_audit() || on_jobs() || on_backups() || on_server() || on_erd() || on_compare() || on_terminal()>
                     <Workspace />
                 </div>
                 <Show when=on_audit>
@@ -105,6 +110,11 @@ pub fn Shell() -> impl IntoView {
                 <Show when=on_compare>
                     <div class="shell-pane">
                         <CompareView />
+                    </div>
+                </Show>
+                <Show when=on_terminal>
+                    <div class="shell-pane">
+                        <TerminalView />
                     </div>
                 </Show>
                 <Show when=on_server>
