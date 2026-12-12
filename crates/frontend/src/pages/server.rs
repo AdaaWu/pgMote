@@ -61,10 +61,10 @@ pub fn ServerView() -> impl IntoView {
             </Show>
             <div class="create-form" data-tour="server-link">{link_picker(links, link)}</div>
             <nav class="subtabs" data-tour="server-tabs">
-                <button class="nav-btn" class:active=move || tab.get() == 0 on:click=move |_| tab.set(0)>"監控"</button>
-                <button class="nav-btn" class:active=move || tab.get() == 1 on:click=move |_| tab.set(1)>"參數"</button>
-                <button class="nav-btn" class:active=move || tab.get() == 2 on:click=move |_| tab.set(2)>"操作"</button>
-                <button class="nav-btn" class:active=move || tab.get() == 3 on:click=move |_| tab.set(3)>"遠端設定檔"</button>
+                <button class="nav-btn" data-tour-tab="monitor" class:active=move || tab.get() == 0 on:click=move |_| tab.set(0)>"監控"</button>
+                <button class="nav-btn" data-tour-tab="settings" class:active=move || tab.get() == 1 on:click=move |_| tab.set(1)>"參數"</button>
+                <button class="nav-btn" data-tour-tab="ops" class:active=move || tab.get() == 2 on:click=move |_| tab.set(2)>"操作"</button>
+                <button class="nav-btn" data-tour-tab="remote" class:active=move || tab.get() == 3 on:click=move |_| tab.set(3)>"遠端設定檔"</button>
             </nav>
             {move || {
                 let id = link.get();
@@ -171,8 +171,8 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
     };
 
     view! {
-        <div class="settings-panel">
-            <div class="actions left">
+        <div class="settings-panel" data-tour="srv-set-panel">
+            <div class="actions left" data-tour="srv-set-search">
                 <input
                     class="mono"
                     placeholder="搜尋名稱、分類或說明"
@@ -279,13 +279,13 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
                 })
             }}
 
-            <div class="table-wrap">
+            <div class="table-wrap" data-tour="srv-set-table">
                 <table class="data">
                     <thead>
                         <tr>
                             <th>"名稱"</th>
                             <th>"目前值"</th>
-                            <th>"生效方式"</th>
+                            <th data-tour="srv-set-apply">"生效方式"</th>
                             <th>"來源"</th>
                             <th>"自動設定檔"</th>
                             <th>"分類"</th>

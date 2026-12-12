@@ -137,7 +137,7 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
         <div class="monitor-panel">
             <ErrorBox error=error />
             {move || notice.get().map(|text| view! { <p class="notice ok">{text}</p> })}
-            <div class="stat-grid">
+            <div class="stat-grid" data-tour="srv-mon-charts">
                 {spark("連線數", connections, "")}
                 {spark("執行中", active, "")}
                 {spark("每秒交易", tps, "")}
@@ -165,7 +165,7 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
             }}
             <p class="muted small">"作業系統的 CPU 與記憶體需要 system_stats 擴充套件，目前不顯示。"</p>
 
-            <div class="actions left">
+            <div class="actions left" data-tour="srv-mon-sessions">
                 <h3>"Session"</h3>
                 <label class="check">
                     <input type="checkbox" prop:checked=move || show_idle.get() on:change=move |e| show_idle.set(event_target_checked(&e)) />
@@ -236,7 +236,7 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
                 </table>
             </div>
 
-            <h3>"鎖定"</h3>
+            <h3 data-tour="srv-mon-locks">"鎖定"</h3>
             <div class="table-wrap">
                 <table class="data">
                     <thead>
@@ -272,7 +272,7 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
                 </table>
             </div>
 
-            <h3>"預備交易"</h3>
+            <h3 data-tour="srv-mon-prepared">"預備交易"</h3>
             {move || {
                 let list = activity.get().map(|a| a.prepared).unwrap_or_default();
                 if list.is_empty() {
@@ -290,7 +290,7 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
                 }
             }}
 
-            <div class="actions left">
+            <div class="actions left" data-tour="srv-mon-log">
                 <h3>"伺服器日誌"</h3>
                 <button class="btn small" on:click=read_log>"讀取最後 64 KiB"</button>
             </div>

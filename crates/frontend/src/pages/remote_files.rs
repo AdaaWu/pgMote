@@ -112,7 +112,7 @@ pub fn RemoteFilesPanel(link_id: String, temporary: bool) -> impl IntoView {
 
     if temporary {
         return view! {
-            <div class="remote-files">
+            <div class="remote-files" data-tour="srv-rf-panel">
                 <p class="notice warn">
                     "臨時連線不會儲存，沒有 SSH 設定可用。請先把這條連線儲存起來，再到連線設定的 SSH 區塊填寫主機與帳號。"
                 </p>
@@ -122,11 +122,11 @@ pub fn RemoteFilesPanel(link_id: String, temporary: bool) -> impl IntoView {
     }
 
     view! {
-        <div class="remote-files">
+        <div class="remote-files" data-tour="srv-rf-panel">
             <p class="muted small">
                 "透過 SSH 讀寫遠端主機上的檔案；路徑由資料庫回報，無法自行指定。套用時先備份，由資料庫檢查後重載，失敗會還原。"
             </p>
-            <div class="actions left">
+            <div class="actions left" data-tour="srv-rf-pick">
                 <label class="field">
                     <span>"檔案"</span>
                     <select prop:value=move || kind.get() on:change=move |e| {
@@ -161,7 +161,7 @@ pub fn RemoteFilesPanel(link_id: String, temporary: bool) -> impl IntoView {
                                 <code class="mono">{f.path.clone()}</code>
                                 {format!(" · {} 位元組", f.size)}
                             </p>
-                            <div class="hba-editor">
+                            <div class="hba-editor" data-tour="srv-rf-editor">
                                 <textarea class="mono" spellcheck="false" rows="16" aria-label="遠端設定檔內容" bind:value=draft></textarea>
                                 <div class="actions">
                                     <button class="btn primary" disabled=move || busy.get() on:click=run_preview>"預覽差異"</button>

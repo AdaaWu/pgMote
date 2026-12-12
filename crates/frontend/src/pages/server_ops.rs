@@ -127,13 +127,13 @@ pub fn ServerOpsPanel(link_id: String, on_closed: Callback<()>) -> impl IntoView
     };
 
     view! {
-        <div class="server-ops">
+        <div class="server-ops" data-tour="srv-ops-panel">
             <ErrorBox error=error />
             {move || notice.get().map(|text| view! { <p class="notice ok">{text}</p> })}
             {move || {
                 status.get().map(|s| {
                     view! {
-                        <p class="muted small">{s.version.clone()}</p>
+                        <p class="muted small" data-tour="srv-ops-status">{s.version.clone()}</p>
                         <p class="muted small">
                             {format!(
                                 "角色 {}{} · wal_level {} · {}",
@@ -147,13 +147,13 @@ pub fn ServerOpsPanel(link_id: String, on_closed: Callback<()>) -> impl IntoView
                 })
             }}
 
-            <div class="op-form">
+            <div class="op-form" data-tour="srv-ops-reload">
                 <h3>"重載設定"</h3>
                 <p class="muted small">"讓伺服器重新讀取設定檔與存取規則；需要重啟的參數不會因此生效。"</p>
                 <div class="actions"><button class="btn primary" on:click=do_reload>"重載"</button></div>
             </div>
 
-            <div class="op-form">
+            <div class="op-form" data-tour="srv-ops-point">
                 <h3>"建立還原點"</h3>
                 <p class="muted small">"在 WAL 留下有名字的位置，時間點還原時可以指定還原到這裡。"</p>
                 <label class="field">
@@ -167,7 +167,7 @@ pub fn ServerOpsPanel(link_id: String, on_closed: Callback<()>) -> impl IntoView
                 status.get().filter(|s| s.in_recovery).map(|s| {
                     let paused = s.replay_paused.unwrap_or(false);
                     view! {
-                        <div class="op-form">
+                        <div class="op-form" data-tour="srv-ops-replay">
                             <h3>"WAL 重播"</h3>
                             <p class="muted small">{if paused { "目前已暫停" } else { "目前正在重播" }}</p>
                             <div class="actions">
@@ -179,7 +179,7 @@ pub fn ServerOpsPanel(link_id: String, on_closed: Callback<()>) -> impl IntoView
                 })
             }}
 
-            <div class="op-form">
+            <div class="op-form" data-tour="srv-ops-password">
                 <h3>"變更這條連線的登入密碼"</h3>
                 <p class="muted small">"變更目前登入角色在伺服器上的密碼；成功後這條連線會關閉。"</p>
                 <label class="field">
