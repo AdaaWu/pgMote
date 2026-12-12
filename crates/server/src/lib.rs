@@ -31,6 +31,7 @@ mod ssh_remote;
 mod state;
 mod storage;
 mod tabs;
+mod terminal;
 mod transfer;
 mod wizard;
 
