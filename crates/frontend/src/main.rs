@@ -8,6 +8,7 @@ mod grid;
 mod guide;
 mod pages;
 mod prefs;
+mod tour;
 mod proto;
 mod ui;
 mod workspace;

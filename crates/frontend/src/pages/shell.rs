@@ -15,6 +15,7 @@ use crate::{
         terminal::TerminalView,
     },
     prefs::{Prefs, PrefsDialog},
+    tour::{Tour, TourOverlay},
     ui::Brand,
     workspace::{Workspace, Ws},
 };
@@ -26,6 +27,7 @@ pub fn Shell() -> impl IntoView {
     let prefs = Prefs::new();
     provide_context(prefs);
     provide_context(Ws::new());
+    let tour = Tour::new();
     let on_audit = move || route.get() == "/audit";
     let on_jobs = move || route.get() == "/jobs";
     let on_backups = move || route.get() == "/backups";
@@ -45,7 +47,7 @@ pub fn Shell() -> impl IntoView {
         <div class="shell">
             <header class="topbar">
                 <Brand />
-                <nav>
+                <nav data-tour="topbar-nav">
                     <button class="nav-btn" class:active=move || !on_audit() && !on_jobs() && !on_backups() && !on_server() && !on_erd() && !on_compare() && !on_terminal() on:click=move |_| navigate("/")>
                         "工作區"
                     </button>
@@ -72,7 +74,10 @@ pub fn Shell() -> impl IntoView {
                     </button>
                 </nav>
                 <div class="topbar-end">
-                    <button class="btn ghost" title="主題與查詢列數上限" on:click=move |_| prefs.dialog.set(true)>
+                    <button class="btn ghost" title="重看這頁的新手教學" data-tour="topbar-tour" on:click=move |_| tour.replay()>
+                        "新手教學"
+                    </button>
+                    <button class="btn ghost" title="主題與查詢列數上限" data-tour="topbar-prefs" on:click=move |_| prefs.dialog.set(true)>
                         "偏好設定"
                     </button>
                     <button class="btn ghost" on:click=move |_| changing_password.set(true)>
@@ -83,6 +88,7 @@ pub fn Shell() -> impl IntoView {
                     </button>
                 </div>
             </header>
+            <TourOverlay tour=tour />
             <div class="shell-body">
                 <div class="shell-pane" class:hidden=move || on_audit() || on_jobs() || on_backups() || on_server() || on_erd() || on_compare() || on_terminal()>
                     <Workspace />

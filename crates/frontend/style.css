@@ -485,10 +485,14 @@ input[type="radio"] {
   display: flex;
   gap: 2px;
   height: 100%;
+  min-width: 0;
+  overflow-x: auto;
 }
 
 .nav-btn {
+  flex: none;
   padding: 0 10px;
+  white-space: nowrap;
   font: inherit;
   color: var(--muted);
   cursor: pointer;
@@ -508,7 +512,9 @@ input[type="radio"] {
 
 .topbar-end {
   display: flex;
+  flex: none;
   gap: 4px;
+  white-space: nowrap;
   align-items: center;
   margin-left: auto;
 }
@@ -2148,4 +2154,46 @@ input.terminal-input {
     border: 0;
     cursor: pointer;
     justify-self: start;
+}
+
+/* 新手教學 */
+.tour-spot {
+    position: fixed;
+    z-index: 1000;
+    border-radius: 8px;
+    outline: 2px solid var(--accent);
+    box-shadow: 0 0 0 9999px rgba(12, 10, 24, 0.55);
+    pointer-events: none;
+    transition: top 0.2s, left 0.2s, width 0.2s, height 0.2s;
+}
+.tour-spot.tour-dim {
+    outline: none;
+}
+.tour-bubble {
+    position: fixed;
+    z-index: 1001;
+    width: min(360px, calc(100vw - 16px));
+    padding: 14px 16px;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--accent);
+    border-radius: 10px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+}
+.tour-bubble h3 {
+    margin: 4px 0 6px;
+    font-size: 16px;
+}
+.tour-bubble p {
+    margin: 0 0 10px;
+    line-height: 1.6;
+}
+.tour-count {
+    color: var(--muted);
+    font-size: 12px;
+}
+.tour-actions {
+    display: flex;
+    gap: 8px;
+    align-items: center;
 }

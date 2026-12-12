@@ -138,7 +138,7 @@ pub fn Sidebar() -> impl IntoView {
                 <button class="btn small" title="不儲存的臨時連線" on:click=move |_| dialog.set(Dialog::Form(Mode::Temp))>
                     "臨時"
                 </button>
-                <button class="btn small primary" on:click=move |_| dialog.set(Dialog::Form(Mode::New))>
+                <button class="btn small primary" data-tour="sidebar-add" on:click=move |_| dialog.set(Dialog::Form(Mode::New))>
                     "新增"
                 </button>
             </header>
@@ -146,7 +146,7 @@ pub fn Sidebar() -> impl IntoView {
             <Show when=move || ws.connections.with(Vec::is_empty) && ws.links.with(Vec::is_empty)>
                 <p class="empty">"還沒有連線設定。" <br /> "按「新增」建立第一個。"</p>
             </Show>
-            <ul class="conn-list">
+            <ul class="conn-list" data-tour="sidebar-conns">
                 <For each=move || ws.connections.get() key=|c| (c.id, c.updated_at.clone()) let:connection>
                     {
                         let id = connection.id;

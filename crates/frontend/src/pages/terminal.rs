@@ -139,6 +139,7 @@ pub fn TerminalView() -> impl IntoView {
                 info.with(Option::is_some)
                     .then(|| {
                         view! {
+                            <div data-tour="terminal-guide">
                             <PageGuide guide=&TERMINAL open=tabs.with_untracked(Vec::is_empty)>
                                 <h3>"常用指令（點一下填進輸入框）"</h3>
                                 <div class="guide-commands">
@@ -163,6 +164,7 @@ pub fn TerminalView() -> impl IntoView {
                                     <p class="muted">"先開啟一個終端機，指令才能填進輸入框。"</p>
                                 </Show>
                             </PageGuide>
+                            </div>
                         }
                     })
             }}
@@ -216,7 +218,12 @@ pub fn TerminalView() -> impl IntoView {
                         />
                     </label>
                     <div class="actions left">
-                        <button class="btn primary" disabled=move || opening.get() || link.with(String::is_empty) on:click=open>
+                        <button
+                            class="btn primary"
+                            data-tour="terminal-open"
+                            disabled=move || opening.get() || link.with(String::is_empty)
+                            on:click=open
+                        >
                             "開啟"
                         </button>
                     </div>
