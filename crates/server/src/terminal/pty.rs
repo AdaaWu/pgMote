@@ -149,7 +149,7 @@ fn open_pty() -> Result<(OwnedFd, OwnedFd), String> {
     let (mut master, mut slave) = (0, 0);
     let mut size = libc::winsize { ws_row: ROWS, ws_col: COLS, ws_xpixel: 0, ws_ypixel: 0 };
     // SAFETY: 傳入有效的指標，成功後 fd 由 OwnedFd 接手
-    let rc = unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), &mut size) };
+    let rc = unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::addr_of_mut!(size)) };
     if rc != 0 {
         return Err(format!("無法開啟虛擬終端：{}", std::io::Error::last_os_error()));
     }
