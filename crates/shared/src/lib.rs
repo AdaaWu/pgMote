@@ -1582,3 +1582,129 @@ pub struct TerminalInput {
     #[serde(default)]
     pub interrupt: bool,
 }
+
+/// 除錯器能不能用
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebuggerStatus {
+    /// 已建立 pldbgapi 擴充套件
+    pub installed: bool,
+    /// shared_preload_libraries 含 plugin_debugger
+    pub preloaded: bool,
+    /// 連線角色是超級使用者
+    pub superuser: bool,
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DebugMode {
+    /// pgMote 代為呼叫函式
+    Direct,
+    /// 等任一個連線呼叫到
+    Indirect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebugArg {
+    /// null 代表傳 NULL
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebugOpen {
+    pub oid: u32,
+    pub mode: DebugMode,
+    #[serde(default)]
+    pub args: Vec<DebugArg>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DebugPhase {
+    /// 間接模式等人呼叫
+    Waiting,
+    Paused,
+    Running,
+    Finished,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebugInfo {
+    pub id: String,
+    /// schema.名稱(參數型別)
+    pub function: String,
+    pub mode: DebugMode,
+    pub status: DebugPhase,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebugFrame {
+    /// 0 是最內層
+    pub level: i32,
+    pub function: String,
+    pub oid: u32,
+    pub line: i32,
+    pub args: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebugVariable {
+    pub name: String,
+    /// A 參數、L 區域變數、P 套件變數
+    pub class: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    pub value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebugBreakpoint {
+    pub oid: u32,
+    pub line: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebugResult {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Option<String>>>,
+    /// 超過 1000 列時捨棄多的
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebugState {
+    pub version: u64,
+    pub status: DebugPhase,
+    pub oid: Option<u32>,
+    pub source: Option<String>,
+    pub line: Option<i32>,
+    pub stack: Vec<DebugFrame>,
+    pub variables: Vec<DebugVariable>,
+    pub breakpoints: Vec<DebugBreakpoint>,
+    pub result: Option<DebugResult>,
+    pub notices: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DebugAction {
+    StepInto,
+    StepOver,
+    Continue,
+    Stop,
+    ToggleBreakpoint,
+    Deposit,
+    SelectFrame,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebugCommand {
+    pub action: DebugAction,
+    pub oid: Option<u32>,
+    pub line: Option<i32>,
+    pub name: Option<String>,
+    pub value: Option<String>,
+    pub frame: Option<i32>,
+}

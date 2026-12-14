@@ -642,6 +642,11 @@ flowchart TD
 | 92 | GET | `/api/terminals/{id}/output?after={n}` | 讀取終端機輸出，沒有新輸出時等待（P4） | 33.2–33.8 |
 | 93 | POST | `/api/terminals/{id}/input` | 送一行輸入或中斷目前的查詢（P4） | 33.3–33.7 |
 | 94 | DELETE | `/api/terminals/{id}` | 關閉終端機（P4） | 33.8 |
+| 95 | GET | `/api/links/{lid}/db/{db}/debugger/status` | 除錯器能不能用：擴充套件、預載、權限（P4） | 34.1 |
+| 96 | POST | `/api/links/{lid}/db/{db}/debug` | 開始除錯一個 PL/pgSQL 函式或程序（P4） | 34.1、34.2、34.7、34.8、34.10 |
+| 97 | GET | `/api/debug/{id}?after={version}` | 讀取除錯狀態，沒有變化時等待（P4） | 34.2–34.8 |
+| 98 | POST | `/api/debug/{id}/command` | 逐步、繼續、中斷點、改變數值、切換堆疊層（P4） | 34.3–34.6 |
+| 99 | DELETE | `/api/debug/{id}` | 結束除錯（P4） | 34.9 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`。
 
@@ -2446,6 +2451,109 @@ POST /api/links/{lid}/db/{db}/ddl/job
 
 **畫面**：頂列新增「終端機」頁。沒開啟時顯示設定方法；開啟時上方選連線與資料庫按「開啟」，下方每個終端機一個子分頁。分頁內是輸出區與一行輸入框：Enter 送出、上下鍵翻這個分頁的輸入紀錄、Ctrl+C 在輸入框沒有選取文字時送中斷；有「關閉」按鈕。被擋的輸入在輸出區顯示一行原因。
 
+#### 95–99 預存程序除錯器（P4）
+
+**用途**：用 pldebugger 擴充套件（與 pgAdmin 同一套）除錯 PL/pgSQL 函式與程序：中斷點、逐步、看與改變數、看呼叫堆疊（D57）。
+
+**前提**：資料庫已建立 `pldbgapi` 擴充套件、`shared_preload_libraries` 含 `plugin_debugger`、連線角色是超級使用者。端點 95 回報這三項，前端據此顯示原因；不符時 96 回 422 或 403。
+
+**兩種模式**
+
+- 直接模式：pgMote 另開兩條專屬連線（不用連線池）。目標連線先執行 `SELECT pldbg_oid_debug(oid)`，再在背景執行函式；伺服器送出通知 `PLDBGBREAK:<n>` 後，代理連線執行 `pldbg_attach_to_port(n)` 取得除錯代號，再 `pldbg_wait_for_breakpoint` 停在第一行。
+- 間接模式：只開代理連線。`pldbg_create_listener()` 取得代號，`pldbg_set_global_breakpoint(代號, oid, -1, NULL)` 設在函式開頭，背景執行 `pldbg_wait_for_target` 等任一個連線呼叫到，再 `pldbg_wait_for_breakpoint`。一次階段只接一次呼叫，跑完就結束。
+- 兩種模式之後的指令都在代理連線上執行；逐步、繼續會等到下一個停點才回傳，所以在背景工作執行，狀態先改 running。
+
+**行號**：行號以 `pldbg_get_stack` 第 0 層為準；第 1 行是函式本體 `$$` 後的第一行（通常是空行）。逐步指令回傳的行號多 1，不採用。中斷點的行號同堆疊。
+
+**直接模式的呼叫**
+
+- 函式：`SELECT ARRAY(SELECT value FROM json_each_text(row_to_json(r))) FROM (SELECT * FROM "schema"."名稱"(($1::text)::型別, …)) r LIMIT 1001`；欄名用同一列的 key。參數一律以文字綁定再轉成宣告的型別，不拼進語句。
+- 程序：`CALL "schema"."名稱"(…)`，OUT 參數位置填 NULL；result 為 null，只回通知。
+- 參數數量：介於「沒有預設值的 IN 與 INOUT 參數數量」與「全部 IN 與 INOUT 參數數量」之間；少給的用預設值。
+- 結果最多 1000 列，多的捨棄並標 truncated；函式裡的 RAISE 通知收進 notices，最多 200 則。
+
+**結束判定**：代理連線回「debugger connection terminated」代表目標已跑完；直接模式等目標查詢回傳，成功為 finished、出錯為 failed 並帶錯誤訊息。
+
+**上限與結束**
+
+- 每個登入狀態最多 2 個除錯階段；第 3 個回 422。
+- 30 分鐘沒有指令自動結束；登入狀態結束時一併結束。
+- 結束（99、逾時、登入狀態結束）時：paused 先 `pldbg_abort_target`；直接模式送取消給目標查詢；關閉兩條連線。
+- 開始與結束記稽核 `debug.started`、`debug.stopped`，記函式名稱與模式，不記參數值與變數值。
+
+**95 Response (200)**：
+
+```json
+{ "installed": true, "preloaded": true, "superuser": true, "version": "1.2" }
+```
+
+| 欄位 | 說明 |
+| --- | --- |
+| installed | 這個資料庫已建立 `pldbgapi` |
+| preloaded | `shared_preload_libraries` 含 `plugin_debugger` |
+| superuser | 連線角色是超級使用者 |
+| version | 擴充套件版本，沒建立為 null |
+
+**96 Request Body**：
+
+```json
+{ "oid": 16426, "mode": "direct", "args": [ { "value": "1" }, { "value": null } ] }
+```
+
+mode 為 `direct` 或 `indirect`；args 只在直接模式使用，value 為 null 代表傳 NULL。**Response (201)**：
+
+```json
+{ "id": "d_x1", "function": "public.add(integer, integer)", "mode": "direct", "status": "running" }
+```
+
+**97 Response (200)**：
+
+```json
+{ "version": 3, "status": "paused", "oid": 16426,
+  "source": "\nDECLARE s int;\nBEGIN\n  s := a + b;\n  RETURN s;\nEND", "line": 4,
+  "stack": [ { "level": 0, "function": "add(integer,integer)", "oid": 16426, "line": 4, "args": "a=1, b=2" } ],
+  "variables": [ { "name": "a", "class": "A", "type": "integer", "value": "1" } ],
+  "breakpoints": [ { "oid": 16426, "line": 6 } ],
+  "result": null, "notices": [], "error": null }
+```
+
+| 欄位 | 說明 |
+| --- | --- |
+| after（查詢參數） | 上次拿到的 version，第一次給 0 |
+| status | `waiting`（間接模式等人呼叫）、`paused`、`running`、`finished`、`failed` |
+| oid、source、line | 目前所選堆疊層的函式、原始碼與行號；沒停住時沿用上一次 |
+| stack | 呼叫堆疊，level 0 是最內層 |
+| variables | 所選堆疊層的變數；class 為 A（參數）、L（區域變數）、P（套件變數） |
+| breakpoints | 使用者設的中斷點，不含模式自動設的開頭中斷點 |
+| result | 直接模式呼叫函式的結果，格式 `{ columns, rows, truncated }`；未結束或程序為 null |
+
+version 不大於 after 且狀態不是 finished、failed 時，最多等 25 秒再回傳目前狀態。
+
+**98 Request Body**：`{ "action": "step_into" }`，其他欄位依 action：
+
+| action | 需要的欄位 | 對應 |
+| --- | --- | --- |
+| step_into、step_over、continue | 無 | `pldbg_step_into`、`pldbg_step_over`、`pldbg_continue` |
+| toggle_breakpoint | oid、line | 已有就 `pldbg_drop_breakpoint`，沒有就 `pldbg_set_breakpoint` |
+| deposit | name、value | `pldbg_deposit_value(代號, name, -1, value)`；回 false 時 422 |
+| select_frame | frame | `pldbg_select_frame` 後重抓變數與原始碼 |
+| stop | 無 | 同 99，但保留階段讓前端看最後狀態 |
+
+status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
+
+**99 Response (200)**：`{}`；結束並移除階段。
+
+**錯誤**
+
+| 狀態 | 情況 |
+| --- | --- |
+| 403 | 連線角色不是超級使用者 |
+| 404 | 階段或 link 不屬於這個登入狀態；oid 不是函式或程序 |
+| 409 | 狀態不允許這個指令 |
+| 422 | 不是 PL/pgSQL、參數數量不對、超過 2 個階段、擴充套件沒建立或沒預載、改值失敗 |
+
+**畫面**：物件分頁的函式與程序加「除錯」按鈕，不能用時旁邊寫原因；按下後填參數（每個 IN 參數一格，可勾 NULL，有預設值的可留空）並選模式，開到頂列「除錯器」頁。除錯頁左邊原始碼（點行號切換中斷點、目前行反白），上方按鈕「逐步進入」F11、「逐步跳過」F10、「繼續」F5、「停止」，右邊變數（點兩下改值）與堆疊（點一層切換），下方結果與通知。
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -2632,6 +2740,7 @@ Redis：無。以下狀態只存在程序記憶體，重啟後全部消失。
 | link 表 | 連線參數、密碼、各資料庫的連線池 | 到關閉或所屬登入狀態結束 |
 | tab 表 | 專屬連線、取消憑證、自動提交旗標、交易狀態、執行中旗標 | 到關閉或所屬 link 結束 |
 | 終端機表 | psql 子程序、虛擬終端、最後 1 MiB 輸出、最後輸入時間 | 到關閉、閒置 30 分鐘或所屬登入狀態結束 |
+| 除錯階段表 | 目標與代理兩條專屬連線、除錯代號、目前狀態與版本、結果與通知、最後指令時間 | 到結束、閒置 30 分鐘或所屬登入狀態結束 |
 
 ## 🧰 Config
 
@@ -3143,6 +3252,21 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 33.9 | 別的登入狀態讀同一個終端機代號 | 404 |
 | 33.10 | 開第 4 個終端機 | 422 |
 
+### 34 預存程序除錯器（P4）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 34.1 | 沒建擴充套件時讀狀態、開除錯 | installed 為 false；開除錯回 422 並說明要先建立 |
+| 34.2 | 直接模式除錯 `add(a int, b int)` | 停在第一個語句，變數有 a、b |
+| 34.3 | 逐步執行到結束 | status 為 finished，result 是正確結果 |
+| 34.4 | 在後面一行設中斷點後 continue | 停在那一行 |
+| 34.5 | 改變數值後繼續 | 結果反映新值 |
+| 34.6 | 函式呼叫另一個 PL/pgSQL 函式，step_into | 堆疊兩層；select_frame 能看上一層的變數 |
+| 34.7 | 間接模式，另一個連線呼叫該函式 | status 從 waiting 變 paused |
+| 34.8 | 程序（CALL）與有預設參數的函式 | 都能除錯 |
+| 34.9 | 停止 | 目標的查詢被中止，兩條連線都關閉（`pg_stat_activity` 查不到） |
+| 34.10 | 別的登入狀態讀同一個代號；開第 3 個階段 | 404；422 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -3195,6 +3319,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-14 · Claude（36）（1 則）
+
+- P4 預存程序除錯器：用 pldebugger 的直接與間接模式，兩條專屬連線，參數以文字綁定再轉型；新增端點 95 到 99 與驗收條件 34。
+  📍 [預存程序除錯器](#9599-預存程序除錯器p4)
 
 ### 2026-12-12 · Claude（35）（1 則）
 
