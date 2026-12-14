@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{
     api,
+    pages::debugger::DebugStart,
     ui::{ErrorBox, copy_text},
 };
 
@@ -132,6 +133,8 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
     // 0 資料、1 SQL 定義、2 相依關係、3 操作、4 匯入匯出
     let sub = RwSignal::new(if has_data { 0_u8 } else { 1 });
     let copied = RwSignal::new(false);
+    let debugging = RwSignal::new(false);
+    let can_debug = object.kind == "function";
     let object = StoredValue::new(object);
 
     let base = move || {
@@ -183,10 +186,24 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                     <h1 class="mono">{move || definition.get().map(|d| d.qualified_name).unwrap_or_else(|| info.name.clone())}</h1>
                     <p class="muted">{kind_label(&info.kind)} " · " {info.link_name.clone()} " · " {info.db.clone()}</p>
                 </div>
+                {can_debug
+                    .then(|| {
+                        view! {
+                            <button class="btn small" title="逐步執行這個函式，看變數與堆疊" data-tour="object-debug" on:click=move |_| debugging.set(true)>
+                                "除錯"
+                            </button>
+                        }
+                    })}
                 <button class="btn small" title="重新讀取" on:click=move |_| load()>
                     "重新整理"
                 </button>
             </header>
+            <Show when=move || debugging.get()>
+                {move || {
+                    let o = object.get_value();
+                    view! { <DebugStart link_id=o.link_id db=o.db oid=o.oid on_close=move |_| debugging.set(false) /> }
+                }}
+            </Show>
             <nav class="subtabs" data-tour="object-subtabs">
                 {has_data
                     .then(|| {

@@ -56,7 +56,7 @@ fn chapters() -> Vec<&'static TourDef> {
     all.extend(workspace::CHAPTERS.iter().copied());
     all.extend([&pages::BACKUPS, &pages::JOBS, &pages::SERVER]);
     all.extend(server::CHAPTERS.iter().copied());
-    all.extend([&pages::ERD, &pages::COMPARE, &pages::TERMINAL, &pages::AUDIT]);
+    all.extend([&pages::ERD, &pages::COMPARE, &pages::TERMINAL, &pages::DEBUGGER, &pages::AUDIT]);
     all
 }
 

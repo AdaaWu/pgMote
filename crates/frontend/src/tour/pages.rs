@@ -29,6 +29,21 @@ pub const TERMINAL: TourDef = TourDef {
     ],
 };
 
+pub const DEBUGGER: TourDef = TourDef {
+    key: "debugger",
+    title: "預存程序除錯器",
+    page: "/debugger",
+    trigger: Trigger::Route("/debugger"),
+    steps: &[
+        Step { target: "", title: "逐行看函式怎麼跑", body: "除錯器讓 PL/pgSQL 函式一行一行執行，每一步都能看變數的值，找出算錯的地方。", act: Act::None },
+        Step { target: "debugger-empty", title: "從函式開始", body: "到工作區點一個函式或程序，物件分頁上方按「除錯」，填參數後按「開始除錯」就會來到這一頁。", act: Act::None },
+        Step { target: "debugger-toolbar", title: "逐步與繼續", body: "「逐步進入」會走進被呼叫的函式，「逐步跳過」只走到下一行，「繼續」跑到下一個中斷點。快捷鍵 F11、F10、F5。", act: Act::None },
+        Step { target: "debugger-source", title: "中斷點", body: "點原始碼左邊的行號就會標紅，按「繼續」會停在那一行；再點一次取消。", act: Act::None },
+        Step { target: "debugger-vars", title: "看與改變數", body: "右邊列出這一行當下的變數；在值上點兩下可以改，按 Enter 送出，之後的執行就用新值。", act: Act::None },
+        Step { target: "", title: "使用前提", body: "資料庫要建立 pldbgapi 擴充套件、預載 plugin_debugger，並用超級使用者連線；條件不符時「除錯」視窗會寫出原因。", act: Act::None },
+    ],
+};
+
 pub const AUDIT: TourDef = TourDef {
     key: "audit",
     title: "稽核紀錄",

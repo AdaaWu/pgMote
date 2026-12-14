@@ -9,6 +9,7 @@ use crate::{
         auth::{PasswordDialog, logout},
         backups::BackupsView,
         compare::CompareView,
+        debugger::{DebuggerView, Debugs},
         erd::ErdView,
         jobs::JobsView,
         server::ServerView,
@@ -27,6 +28,7 @@ pub fn Shell() -> impl IntoView {
     let prefs = Prefs::new();
     provide_context(prefs);
     provide_context(Ws::new());
+    provide_context(Debugs::new());
     let tour = Tour::new();
     let on_audit = move || route.get() == "/audit";
     let on_jobs = move || route.get() == "/jobs";
@@ -35,10 +37,11 @@ pub fn Shell() -> impl IntoView {
     let on_erd = move || route.get() == "/erd";
     let on_compare = move || route.get() == "/compare";
     let on_terminal = move || route.get() == "/terminal";
+    let on_debugger = move || route.get() == "/debugger";
 
     Effect::new(move |_| {
         let path = route.get();
-        if path != "/" && path != "/audit" && path != "/jobs" && path != "/backups" && path != "/server" && path != "/erd" && path != "/compare" && path != "/terminal" {
+        if path != "/" && path != "/audit" && path != "/jobs" && path != "/backups" && path != "/server" && path != "/erd" && path != "/compare" && path != "/terminal" && path != "/debugger" {
             navigate("/");
         }
     });
@@ -48,7 +51,7 @@ pub fn Shell() -> impl IntoView {
             <header class="topbar">
                 <Brand />
                 <nav data-tour="topbar-nav">
-                    <button class="nav-btn" class:active=move || !on_audit() && !on_jobs() && !on_backups() && !on_server() && !on_erd() && !on_compare() && !on_terminal() on:click=move |_| navigate("/")>
+                    <button class="nav-btn" class:active=move || !on_audit() && !on_jobs() && !on_backups() && !on_server() && !on_erd() && !on_compare() && !on_terminal() && !on_debugger() on:click=move |_| navigate("/")>
                         "工作區"
                     </button>
                     <button class="nav-btn" class:active=on_audit on:click=move |_| navigate("/audit")>
@@ -72,6 +75,9 @@ pub fn Shell() -> impl IntoView {
                     <button class="nav-btn" class:active=on_terminal on:click=move |_| navigate("/terminal")>
                         "終端機"
                     </button>
+                    <button class="nav-btn" class:active=on_debugger on:click=move |_| navigate("/debugger")>
+                        "除錯器"
+                    </button>
                 </nav>
                 <div class="topbar-end">
                     <button class="btn ghost" title="完整導覽與各章教學" data-tour="topbar-tour" on:click=move |_| tour.open_catalog()>
@@ -90,7 +96,7 @@ pub fn Shell() -> impl IntoView {
             </header>
             <TourOverlay tour=tour />
             <div class="shell-body">
-                <div class="shell-pane" class:hidden=move || on_audit() || on_jobs() || on_backups() || on_server() || on_erd() || on_compare() || on_terminal()>
+                <div class="shell-pane" class:hidden=move || on_audit() || on_jobs() || on_backups() || on_server() || on_erd() || on_compare() || on_terminal() || on_debugger()>
                     <Workspace />
                 </div>
                 <Show when=on_audit>
@@ -121,6 +127,11 @@ pub fn Shell() -> impl IntoView {
                 <Show when=on_terminal>
                     <div class="shell-pane">
                         <TerminalView />
+                    </div>
+                </Show>
+                <Show when=on_debugger>
+                    <div class="shell-pane">
+                        <DebuggerView />
                     </div>
                 </Show>
                 <Show when=on_server>

@@ -2216,3 +2216,90 @@ input.terminal-input {
     display: inline-block;
     min-width: 56px;
 }
+.debug-param {
+    display: flex;
+    align-items: flex-end;
+    gap: 12px;
+    margin-bottom: 8px;
+}
+.debug-param .field {
+    flex: 1;
+}
+.debug-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 0;
+}
+.debug-main {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    gap: 12px;
+}
+.debug-source {
+    max-height: 60vh;
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: var(--surface);
+    font-size: 13px;
+}
+.debug-line {
+    display: flex;
+    white-space: pre;
+}
+.debug-line code {
+    padding: 1px 8px;
+}
+.debug-line.current {
+    background: var(--accent-soft);
+}
+.debug-gutter {
+    flex: none;
+    width: 48px;
+    border: none;
+    border-right: 1px solid var(--line);
+    background: transparent;
+    color: var(--muted);
+    text-align: right;
+    padding: 1px 8px;
+    cursor: pointer;
+    font: inherit;
+}
+.debug-gutter:hover {
+    color: var(--text);
+}
+.debug-line.bp .debug-gutter {
+    background: rgba(220, 70, 70, 0.35);
+    color: var(--text);
+}
+.debug-side h3,
+.debug-bottom h3 {
+    margin: 4px 0 6px;
+    font-size: 14px;
+}
+.debug-stack {
+    padding-left: 20px;
+    margin: 0;
+}
+.debug-stack li {
+    padding: 2px 0;
+}
+.debug-stack .btn.active {
+    outline: 1px solid var(--accent);
+}
+.debug-bottom {
+    margin-top: 12px;
+}
+.debug-modes label.check,
+.debug-param label.check {
+    display: inline-flex;
+    flex-direction: row;
+    gap: 6px;
+    align-items: center;
+    font-weight: 400;
+}
+.debug-modes label.check input,
+.debug-param label.check input {
+    width: auto;
+}
