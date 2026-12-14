@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod compare;
 pub mod connect;
 pub mod create;
+pub mod debugger;
 pub mod ddl;
 pub mod erd;
 pub mod ident;
