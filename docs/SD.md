@@ -642,7 +642,7 @@ flowchart TD
 | 92 | GET | `/api/terminals/{id}/output?after={n}` | 讀取終端機輸出，沒有新輸出時等待（P4） | 33.2–33.8 |
 | 93 | POST | `/api/terminals/{id}/input` | 送一行輸入或中斷目前的查詢（P4） | 33.3–33.7 |
 | 94 | DELETE | `/api/terminals/{id}` | 關閉終端機（P4） | 33.8 |
-| 95 | GET | `/api/links/{lid}/db/{db}/debugger/status` | 除錯器能不能用：擴充套件、預載、權限（P4） | 34.1 |
+| 95 | GET | `/api/links/{lid}/db/{db}/debugger/status?oid={oid}` | 除錯器能不能用：擴充套件、預載、權限；帶 oid 時附函式的參數（P4） | 34.1 |
 | 96 | POST | `/api/links/{lid}/db/{db}/debug` | 開始除錯一個 PL/pgSQL 函式或程序（P4） | 34.1、34.2、34.7、34.8、34.10 |
 | 97 | GET | `/api/debug/{id}?after={version}` | 讀取除錯狀態，沒有變化時等待（P4） | 34.2–34.8 |
 | 98 | POST | `/api/debug/{id}/command` | 逐步、繼續、中斷點、改變數值、切換堆疊層（P4） | 34.3–34.6 |
@@ -2484,7 +2484,9 @@ POST /api/links/{lid}/db/{db}/ddl/job
 **95 Response (200)**：
 
 ```json
-{ "installed": true, "preloaded": true, "superuser": true, "version": "1.2" }
+{ "installed": true, "preloaded": true, "superuser": true, "version": "1.2",
+  "function": { "signature": "public.add(a integer, b integer)", "language": "plpgsql", "procedure": false,
+                "params": [ { "name": "a", "type": "integer", "optional": false } ] } }
 ```
 
 | 欄位 | 說明 |
@@ -2493,6 +2495,8 @@ POST /api/links/{lid}/db/{db}/ddl/job
 | preloaded | `shared_preload_libraries` 含 `plugin_debugger` |
 | superuser | 連線角色是超級使用者 |
 | version | 擴充套件版本，沒建立為 null |
+| oid（查詢參數） | 可省略；帶了才回傳 function，不是函式或程序回 404 |
+| function | 呼叫時要給值的參數（IN、INOUT、VARIADIC），依宣告順序；optional 表示有預設值 |
 
 **96 Request Body**：
 

@@ -6,7 +6,10 @@ use axum::{
     http::StatusCode,
 };
 use pgmote_core::debugger::{self as pldbg, Step};
-use pgmote_shared::{DebugAction, DebugCommand, DebugInfo, DebugMode, DebugOpen, DebugPhase, DebugState, DebuggerStatus, Empty};
+use pgmote_shared::{
+    DebugAction, DebugCommand, DebugInfo, DebugMode, DebugOpen, DebugParam, DebugPhase, DebugState, DebugTarget, DebuggerStatus,
+    Empty,
+};
 use serde::Deserialize;
 
 use super::{Rejected, Start, StartKind};
@@ -20,6 +23,11 @@ use crate::{
 #[derive(Deserialize)]
 pub struct StateQuery {
     after: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub struct StatusQuery {
+    oid: Option<u32>,
 }
 
 fn unprocessable(code: &str, message: impl Into<String>) -> ApiErr {
@@ -38,14 +46,28 @@ pub async fn status(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
     Path((lid, db)): Path<(String, String)>,
+    Query(query): Query<StatusQuery>,
 ) -> ApiResult<Json<DebuggerStatus>> {
     let client = state.links.get(&owner, &lid)?.client(&db).await?;
     let status = pldbg::status(&client).await.map_err(|e| ApiErr::pg(&e))?;
+    let function = match query.oid {
+        Some(oid) => {
+            let info = pldbg::function_info(&client, oid).await.map_err(|e| ApiErr::pg(&e))?.ok_or_else(ApiErr::not_found)?;
+            let params = info
+                .input_args()
+                .into_iter()
+                .map(|(arg, optional)| DebugParam { name: arg.name.clone(), type_name: arg.type_name.clone(), optional })
+                .collect();
+            Some(DebugTarget { signature: info.signature, language: info.language, procedure: info.is_procedure, params })
+        }
+        None => None,
+    };
     Ok(Json(DebuggerStatus {
         installed: status.version.is_some(),
         preloaded: status.preloaded,
         superuser: status.superuser,
         version: status.version,
+        function,
     }))
 }
 

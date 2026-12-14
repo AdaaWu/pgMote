@@ -1593,6 +1593,29 @@ pub struct DebuggerStatus {
     /// 連線角色是超級使用者
     pub superuser: bool,
     pub version: Option<String>,
+    /// 查詢時帶了 oid 才有
+    pub function: Option<DebugTarget>,
+}
+
+/// 要除錯的函式，給參數表單用
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebugTarget {
+    /// schema.名稱(參數型別)
+    pub signature: String,
+    pub language: String,
+    pub procedure: bool,
+    /// 呼叫時要給值的參數，依宣告順序
+    pub params: Vec<DebugParam>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebugParam {
+    /// 沒有名稱時為空字串
+    pub name: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    /// 有預設值，可以省略
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

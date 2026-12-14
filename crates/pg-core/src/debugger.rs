@@ -32,6 +32,8 @@ pub enum ArgMode {
 
 pub struct Arg {
     pub mode: ArgMode,
+    /// 沒有名稱時為空字串
+    pub name: String,
     pub type_name: String,
 }
 
@@ -52,6 +54,12 @@ impl FunctionInfo {
     /// 呼叫時要給值的參數數量
     pub fn inputs(&self) -> usize {
         self.args.iter().filter(|arg| arg.mode == ArgMode::Input).count()
+    }
+
+    /// 要給值的參數與是否有預設值；預設值在最後幾個
+    pub fn input_args(&self) -> Vec<(&Arg, bool)> {
+        let required = self.inputs().saturating_sub(self.defaults);
+        self.args.iter().filter(|arg| arg.mode == ArgMode::Input).enumerate().map(|(i, arg)| (arg, i >= required)).collect()
     }
 
     /// 直接模式的呼叫語句；參數以文字綁定再轉成宣告的型別
@@ -94,7 +102,7 @@ pub async fn function_info(client: &Client, oid: u32) -> Result<Option<FunctionI
                     ARRAY(SELECT format_type(t, NULL) FROM unnest(coalesce(p.proallargtypes, p.proargtypes::oid[])) \
                           WITH ORDINALITY u(t, i) ORDER BY i), \
                     coalesce(p.proargmodes::text[], array_fill('i'::text, ARRAY[p.pronargs::int])), \
-                    p.pronargdefaults::int \
+                    p.pronargdefaults::int, coalesce(p.proargnames, '{}'::text[]) \
              FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace JOIN pg_language l ON l.oid = p.prolang \
              WHERE p.oid = $1 AND p.prokind IN ('f', 'p')",
             &[&oid],
@@ -103,11 +111,14 @@ pub async fn function_info(client: &Client, oid: u32) -> Result<Option<FunctionI
     let Some(row) = row else { return Ok(None) };
     let types: Vec<String> = row.get(4);
     let modes: Vec<String> = row.get(5);
+    let names: Vec<String> = row.get(7);
     let args = types
         .into_iter()
         .zip(modes)
-        .map(|(type_name, mode)| Arg {
+        .enumerate()
+        .map(|(i, (type_name, mode))| Arg {
             mode: if matches!(mode.as_str(), "o" | "t") { ArgMode::Output } else { ArgMode::Input },
+            name: names.get(i).cloned().unwrap_or_default(),
             type_name,
         })
         .collect();
