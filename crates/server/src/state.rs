@@ -15,6 +15,7 @@ use crate::{
     storage::Store,
     tabs::Tabs,
 };
+use crate::debugger::Debuggers;
 #[cfg(unix)]
 use crate::terminal::Terminals;
 
@@ -31,6 +32,7 @@ pub struct Inner {
     pub jobs: Jobs,
     #[cfg(unix)]
     pub terminals: Terminals,
+    pub debuggers: Debuggers,
 }
 
 #[derive(Clone)]
@@ -57,6 +59,7 @@ impl AppState {
             jobs: Jobs::default(),
             #[cfg(unix)]
             terminals: Terminals::default(),
+            debuggers: Debuggers::default(),
         }))
     }
 
@@ -70,6 +73,7 @@ impl AppState {
             self.jobs.remove_owners(ended);
             #[cfg(unix)]
             self.terminals.remove_owners(ended);
+            self.debuggers.remove_owners(ended);
             self.close_links(|link| ended.contains(&link.owner));
         }
     }

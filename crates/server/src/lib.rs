@@ -31,6 +31,7 @@ mod ssh_remote;
 mod state;
 mod storage;
 mod tabs;
+mod debugger;
 mod terminal;
 mod transfer;
 mod wizard;
@@ -110,6 +111,10 @@ fn app(state: AppState) -> Router {
         .route("/terminals/{id}/output", get(terminal::api::output))
         .route("/terminals/{id}/input", post(terminal::api::input))
         .route("/terminals/{id}", delete(terminal::api::close))
+        .route("/links/{lid}/db/{db}/debugger/status", get(debugger::api::status))
+        .route("/links/{lid}/db/{db}/debug", post(debugger::api::open))
+        .route("/debug/{id}", get(debugger::api::state).delete(debugger::api::close))
+        .route("/debug/{id}/command", post(debugger::api::command))
         .route("/tools", get(backup::tools))
         .route("/backups", get(backup::list).post(backup::upload))
         .route("/backups/{name}", get(backup::download).delete(backup::remove))
