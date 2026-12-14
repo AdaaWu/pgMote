@@ -8,7 +8,7 @@ use axum::{
 use pgmote_core::debugger::{self as pldbg, Step};
 use pgmote_shared::{
     DebugAction, DebugCommand, DebugInfo, DebugMode, DebugOpen, DebugParam, DebugPhase, DebugState, DebugTarget, DebuggerStatus,
-    Empty,
+    Empty, Items,
 };
 use serde::Deserialize;
 
@@ -39,6 +39,11 @@ fn rejected(rejected: Rejected) -> ApiErr {
         Rejected::Conflict(message) => ApiErr::conflict(message),
         Rejected::Invalid(message) => unprocessable("debug_command_failed", message),
     }
+}
+
+/// 174
+pub async fn list(State(state): State<AppState>, Extension(Owner(owner)): Extension<Owner>) -> Json<Items<DebugInfo>> {
+    Json(Items { items: state.debuggers.list(&owner) })
 }
 
 /// 95

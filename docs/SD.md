@@ -647,6 +647,7 @@ flowchart TD
 | 97 | GET | `/api/debug/{id}?after={version}` | 讀取除錯狀態，沒有變化時等待（P4） | 34.2–34.8 |
 | 98 | POST | `/api/debug/{id}/command` | 逐步、繼續、中斷點、改變數值、切換堆疊層（P4） | 34.3–34.6 |
 | 99 | DELETE | `/api/debug/{id}` | 結束除錯（P4） | 34.9 |
+| 174 | GET | `/api/debug` | 這個登入狀態的除錯階段，重新整理後接回分頁（P4） | 34.11 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`。
 
@@ -2547,6 +2548,8 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 
 **99 Response (200)**：`{}`；結束並移除階段。
 
+**174 Response (200)**：`{ "items": [ DebugInfo… ] }`，格式同 96 的回應，依開始時間排序；含已結束但還沒移除的階段。
+
 **錯誤**
 
 | 狀態 | 情況 |
@@ -3270,6 +3273,7 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 34.8 | 程序（CALL）與有預設參數的函式 | 都能除錯 |
 | 34.9 | 停止 | 目標的查詢被中止，兩條連線都關閉（`pg_stat_activity` 查不到） |
 | 34.10 | 別的登入狀態讀同一個代號；開第 3 個階段 | 404；422 |
+| 34.11 | 除錯中重新整理除錯器頁 | 分頁接回原來的階段，狀態不變 |
 
 ## ⚡ 效能與風險評估
 
@@ -3326,7 +3330,7 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 
 ### 2026-12-14 · Claude（36）（1 則）
 
-- P4 預存程序除錯器：用 pldebugger 的直接與間接模式，兩條專屬連線，參數以文字綁定再轉型；新增端點 95 到 99 與驗收條件 34。
+- P4 預存程序除錯器：用 pldebugger 的直接與間接模式，兩條專屬連線，參數以文字綁定再轉型；新增端點 95 到 99、174 與驗收條件 34。
   📍 [預存程序除錯器](#9599-預存程序除錯器p4)
 
 ### 2026-12-12 · Claude（35）（1 則）

@@ -77,6 +77,7 @@ pub struct Session {
     link_name: String,
     function: String,
     mode: DebugMode,
+    started: Instant,
     inner: Mutex<Inner>,
     changed: Notify,
     last: Mutex<Instant>,
@@ -458,6 +459,7 @@ impl Debuggers {
             link_name: start.link_name,
             function: start.function,
             mode,
+            started: Instant::now(),
             inner: Mutex::new(Inner {
                 phase,
                 version: 1,
@@ -495,6 +497,14 @@ impl Debuggers {
         tokio::spawn(watch(session.clone()));
         map.insert(id, session.clone());
         Some(session)
+    }
+
+    /// 這個登入狀態的除錯階段，依開始順序
+    pub fn list(&self, owner: &SessionId) -> Vec<DebugInfo> {
+        let mut found: Vec<(Instant, DebugInfo)> =
+            self.lock().values().filter(|s| &s.owner == owner).map(|s| (s.started, s.info())).collect();
+        found.sort_by_key(|(started, _)| *started);
+        found.into_iter().map(|(_, info)| info).collect()
     }
 
     /// 依 id 取得；不屬於這個登入狀態就是 None

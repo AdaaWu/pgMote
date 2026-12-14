@@ -113,6 +113,7 @@ fn app(state: AppState) -> Router {
         .route("/terminals/{id}", delete(terminal::api::close))
         .route("/links/{lid}/db/{db}/debugger/status", get(debugger::api::status))
         .route("/links/{lid}/db/{db}/debug", post(debugger::api::open))
+        .route("/debug", get(debugger::api::list))
         .route("/debug/{id}", get(debugger::api::state).delete(debugger::api::close))
         .route("/debug/{id}/command", post(debugger::api::command))
         .route("/tools", get(backup::tools))
