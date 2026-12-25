@@ -18,7 +18,7 @@ let nextId = 1;
 
 // 顏色全部取樣式表變數，深淺色主題自動跟著換
 const theme = EditorView.theme({
-  "&": { height: "100%", color: "var(--text)", backgroundColor: "var(--field)", fontSize: "13px" },
+  "&": { height: "100%", color: "var(--text)", backgroundColor: "var(--field)", fontSize: "16px" },
   ".cm-scroller": { fontFamily: "var(--mono)", lineHeight: "1.55" },
   ".cm-content": { caretColor: "var(--accent)" },
   ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--accent)", borderLeftWidth: "2px" },
@@ -57,7 +57,7 @@ function find(id) {
 }
 
 /** 建立編輯器，回傳識別碼 */
-export function create(parent, doc, nonce, onRun, onCancel, onShortcut) {
+export function create(parent, doc, nonce, hint, onRun, onCancel, onShortcut) {
   const dark = new Compartment();
   const language = new Compartment();
   const view = new EditorView({
@@ -68,11 +68,14 @@ export function create(parent, doc, nonce, onRun, onCancel, onShortcut) {
         EditorView.cspNonce.of(nonce),
         lineNumbers(), highlightActiveLineGutter(), highlightSpecialChars(), history(), drawSelection(),
         indentOnInput(), bracketMatching(), closeBrackets(), autocompletion(), rectangularSelection(),
-        highlightActiveLine(), highlightSelectionMatches(), placeholder("輸入 SQL，Ctrl+Enter 執行游標所在語句"),
+        highlightActiveLine(), highlightSelectionMatches(), placeholder(hint),
         language.of(sql({ dialect: PostgreSQL })), syntaxHighlighting(highlight), theme, dark.of([]),
         keymap.of([
-          { key: "Mod-Enter", run: () => { onRun("statement"); return true; } },
-          { key: "Shift-Mod-Enter", run: () => { onRun("all"); return true; } },
+          // macOS 的 Mod 是 ⌘，Ctrl 也要能用
+          ...["Mod", "Ctrl"].flatMap((key) => [
+            { key: `${key}-Enter`, run: () => { onRun("statement"); return true; } },
+            { key: `Shift-${key}-Enter`, run: () => { onRun("all"); return true; } },
+          ]),
           { key: "Escape", run: () => onCancel() === true },
           ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => ({ key: `Alt-${n}`, run: () => onShortcut(n) === true })),
           ...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...completionKeymap, indentWithTab,

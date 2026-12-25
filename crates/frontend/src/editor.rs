@@ -1,5 +1,6 @@
 //! SQL 編輯器橋接：呼叫首頁載入的 CodeMirror 打包檔
 
+use crate::i18n::t;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(js_namespace = pgmoteEditor)]
@@ -9,6 +10,7 @@ extern "C" {
         parent: &web_sys::HtmlElement,
         doc: &str,
         nonce: &str,
+        hint: &str,
         on_run: &JsValue,
         on_cancel: &JsValue,
         on_shortcut: &JsValue,
@@ -90,7 +92,7 @@ impl Editor {
         let on_run = RunCallback::new(on_run);
         let on_cancel = CancelCallback::new(on_cancel);
         let on_shortcut = ShortcutCallback::new(on_shortcut);
-        let id = js_create(parent, doc, &style_nonce(), on_run.as_ref(), on_cancel.as_ref(), on_shortcut.as_ref());
+        let id = js_create(parent, doc, &style_nonce(), t("輸入 SQL，Ctrl+Enter 執行游標所在語句"), on_run.as_ref(), on_cancel.as_ref(), on_shortcut.as_ref());
         js_set_theme(id, prefers_dark());
         LIVE.with(|live| live.borrow_mut().push(id));
         Self { id, _callbacks: (on_run, on_cancel, on_shortcut) }

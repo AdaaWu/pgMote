@@ -1,6 +1,6 @@
 {
   "file": "editor.js",
-  "sha256": "ab30b4b8a729cc234941747a8012299c91b5e117c17cb673183a42e347147ac7",
+  "sha256": "722c9fe8a69cbfab789e9715c86d747bbea3a5bc6100c7549e1b9d47347ebdbd",
   "packages": {
     "@codemirror/autocomplete": "6.20.4",
     "@codemirror/commands": "6.11.2",
