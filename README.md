@@ -1,3 +1,5 @@
+<img src="crates/frontend/assets/logo.svg" alt="pgMote 標誌" width="88">
+
 # pgMote
 
 單一執行檔的 PostgreSQL 網頁管理工具，目標是取代 pgAdmin 4。
