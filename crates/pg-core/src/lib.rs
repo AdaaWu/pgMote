@@ -10,6 +10,7 @@ pub mod erd;
 pub mod ident;
 pub mod monitor;
 pub mod ops;
+pub mod overview;
 pub mod passfile;
 pub mod pool;
 pub mod query;

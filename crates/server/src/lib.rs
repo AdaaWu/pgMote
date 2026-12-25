@@ -23,6 +23,7 @@ mod jobs;
 mod links;
 mod monitor;
 mod net;
+mod overview;
 mod preferences;
 mod server_ops;
 mod settings;
@@ -101,6 +102,9 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/db/{db}/erd", get(erd::model))
         .route("/links/{lid}/db/{db}/erd/sql", post(erd::sql))
         .route("/links/{lid}/db/{db}/erd/apply", post(erd::apply))
+        .route("/links/{lid}/db/{db}/overview", get(overview::database))
+        .route("/links/{lid}/db/{db}/counts", get(overview::counts))
+        .route("/links/{lid}/db/{db}/tables/{oid}/profile", get(overview::profile))
         .route("/links/{lid}/db/{db}/list", get(ddl_ops::list))
         .route("/links/{lid}/db/{db}/ddl/preview", post(ddl_ops::preview))
         .route("/links/{lid}/db/{db}/ddl/apply", post(ddl_ops::apply))

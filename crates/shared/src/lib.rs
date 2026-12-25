@@ -1250,6 +1250,118 @@ pub struct CompareRelation {
     pub status: String,
 }
 
+/// 某種物件的數量；kind 與物件樹的分組代號相同
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KindCount {
+    pub kind: String,
+    pub count: i64,
+}
+
+/// 資料表的大小與使用統計；統計值自上次重設後累計
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableStat {
+    pub oid: u32,
+    pub schema: String,
+    pub name: String,
+    /// table 或 matview
+    pub kind: String,
+    /// 含索引與大型欄位；分割表為全部分割區加總
+    pub total_bytes: i64,
+    pub index_bytes: i64,
+    /// 還沒分析過的表為 None
+    pub rows: Option<i64>,
+    pub seq_scans: i64,
+    pub index_scans: i64,
+    pub live_rows: i64,
+    pub dead_rows: i64,
+    pub last_vacuum: Option<String>,
+    pub last_analyze: Option<String>,
+}
+
+/// 需要留意的一項；code 決定說明文字與建議動作
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Finding {
+    /// no_primary_key、needs_vacuum、invalid_index、unused_index、fk_without_index
+    pub code: String,
+    /// 點開時要開的物件
+    pub kind: String,
+    pub oid: u32,
+    pub name: String,
+    /// 補充數字：無效列數、索引大小、外鍵名稱
+    pub detail: String,
+}
+
+/// 資料庫總覽
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DbOverview {
+    /// 沒有權限時為 None
+    pub size_bytes: Option<i64>,
+    pub connections: i64,
+    /// 0 到 100；還沒有讀取紀錄為 None
+    pub cache_hit: Option<f64>,
+    /// 使用者 schema 內各種物件的數量
+    pub counts: Vec<KindCount>,
+    /// 由大到小，最多 400 張
+    pub tables: Vec<TableStat>,
+    pub truncated: bool,
+    /// 有表被鎖住時改用估計大小
+    pub estimated: bool,
+    pub findings: Vec<Finding>,
+}
+
+/// 指向另一張表的外鍵
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileRef {
+    pub constraint: String,
+    pub oid: u32,
+    /// 含 schema 的名稱
+    pub table: String,
+    pub from_columns: Vec<String>,
+    pub to_columns: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileColumn {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    pub nullable: bool,
+    pub default: Option<String>,
+    /// 自動編號
+    pub identity: bool,
+    /// 計算欄位的運算式
+    pub generated: Option<String>,
+    pub pk: bool,
+    pub unique: bool,
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileIndex {
+    pub oid: u32,
+    pub name: String,
+    pub method: String,
+    pub columns: String,
+    pub primary: bool,
+    pub unique: bool,
+    pub valid: bool,
+    pub bytes: i64,
+    pub scans: i64,
+}
+
+/// 資料表結構頁
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableProfile {
+    pub stat: TableStat,
+    pub heap_bytes: i64,
+    pub toast_bytes: i64,
+    pub comment: Option<String>,
+    pub columns: Vec<ProfileColumn>,
+    pub indexes: Vec<ProfileIndex>,
+    pub references: Vec<ProfileRef>,
+    pub referenced_by: Vec<ProfileRef>,
+}
+
 /// ERD：資料表欄位
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErdColumn {
