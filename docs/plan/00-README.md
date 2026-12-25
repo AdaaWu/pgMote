@@ -83,6 +83,7 @@ scripts/api.sh POST /api/links '{"connection_id":1}'
 - 14 EDB 排程器（P6）
 - 15 PGD 複寫節點（P6）
 - 16 各階段的資安驗收、操作步數驗收、發行
+- 17 介面改版（P4，優先做）
 
 ## 端點編號分配
 
@@ -100,6 +101,7 @@ scripts/api.sh POST /api/links '{"connection_id":1}'
 - 159–160 EDB 物件（其餘沿用既有物件端點）
 - 164–169 EDB 排程器
 - 170–173 PGD
+- 175–177 介面改版的總覽、數量、資料表結構
 
 ## 決策編號分配
 
@@ -108,4 +110,4 @@ scripts/api.sh POST /api/links '{"connection_id":1}'
 
 ## 驗收條件編號
 
-- 計劃 01 用 33，之後每份計劃依序 34 到 47。
+- 計劃 01 用 33，之後每份計劃依序 34 到 47；計劃 17 用 48。

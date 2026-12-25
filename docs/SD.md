@@ -648,6 +648,9 @@ flowchart TD
 | 98 | POST | `/api/debug/{id}/command` | 逐步、繼續、中斷點、改變數值、切換堆疊層（P4） | 34.3–34.6 |
 | 99 | DELETE | `/api/debug/{id}` | 結束除錯（P4） | 34.9 |
 | 174 | GET | `/api/debug` | 這個登入狀態的除錯階段，重新整理後接回分頁（P4） | 34.11 |
+| 175 | GET | `/api/links/{lid}/db/{db}/overview` | 資料庫總覽：大小、物件數量、各表大小、需要留意（P4） | 48.4–48.7 |
+| 176 | GET | `/api/links/{lid}/db/{db}/counts?schema={oid}` | 各種物件的數量，不帶 schema 時算整個資料庫（P4） | 48.3 |
+| 177 | GET | `/api/links/{lid}/db/{db}/tables/{oid}/profile` | 資料表結構頁：欄位、索引、外鍵、大小（P4） | 48.8 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`。
 
@@ -2561,6 +2564,41 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 
 **畫面**：物件分頁的函式與程序加「除錯」按鈕，不能用時旁邊寫原因；按下後填參數（每個 IN 參數一格，可勾 NULL，有預設值的可留空）並選模式，開到頂列「除錯器」頁。除錯頁左邊原始碼（點行號切換中斷點、目前行反白），上方按鈕「逐步進入」F11、「逐步跳過」F10、「繼續」F5、「停止」，右邊變數（點兩下改值）與堆疊（點一層切換），下方結果與通知。
 
+#### 175–177 總覽、數量、資料表結構（P4）
+
+**用途**：介面改版的資料來源（D76）。三個都是唯讀，包在唯讀交易裡，等鎖最多 1.5 秒、執行最多 15 秒。
+
+**175 Response (200)**：
+
+```json
+{ "size_bytes": 8123456, "connections": 3, "cache_hit": 99.2,
+  "counts": [ { "kind": "table", "count": 12 } ],
+  "tables": [ { "oid": 16400, "schema": "public", "name": "orders", "kind": "table", "total_bytes": 2400000, "index_bytes": 900000,
+                "rows": 18000, "seq_scans": 4, "index_scans": 120, "live_rows": 18000, "dead_rows": 0,
+                "last_vacuum": null, "last_analyze": "2026-12-26T01:00:00Z" } ],
+  "truncated": false, "estimated": false,
+  "findings": [ { "code": "fk_without_index", "kind": "table", "oid": 16410, "name": "public.order_items", "detail": "order_items_product_id_fkey" } ] }
+```
+
+| 欄位 | 說明 |
+| --- | --- |
+| tables | 使用者 schema 的資料表與具體化檢視，由大到小，最多 400 張；分割表把分割區加總成一筆 |
+| estimated | 有表被鎖住量不到大小時，改用估計頁數換算，索引大小為 0 |
+| findings.code | `invalid_index` 索引無效；`needs_vacuum` 無效列達 1000 且超過有效列的兩成；`no_primary_key` 沒有主鍵；`fk_without_index` 外鍵欄位沒有索引（1000 列以上才列）；`unused_index` 統計重設後沒用過的非唯一索引（128 KiB 以上才列） |
+| findings | 每種最多 20 筆 |
+| columns.identity、columns.generated | 端點 177：是否自動編號、計算欄位的運算式 |
+
+**176 Response (200)**：`{ "items": [ { "kind": "table", "count": 4 } ] }`；條件與端點 18、49 的清單一致。不帶 schema 時算全部使用者 schema，另附 schema、extension、cast、event_trigger、language、publication、subscription、fdw、foreign_server。
+
+**177 Response (200)**：`stat` 同 175 的單筆，另有 `heap_bytes`、`toast_bytes`、`comment`、`columns`、`indexes`、`references`（指向別張表的外鍵）、`referenced_by`（別張表指向它的外鍵）；資料表與具體化檢視都能用。
+
+**錯誤**
+
+| 狀態 | 情況 |
+| --- | --- |
+| 404 | link 不屬於這個登入狀態；oid 不是資料表或具體化檢視 |
+| 422 | schema 不是 oid |
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -3275,6 +3313,25 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 34.10 | 別的登入狀態讀同一個代號；開第 3 個階段 | 404；422 |
 | 34.11 | 除錯中重新整理除錯器頁 | 分頁接回原來的階段，狀態不變 |
 
+### 48 介面改版（P4）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 48.1 | 登入後看功能列 | 九個功能頁分成四組，每個都有圖示與文字；目前頁面有標示 |
+| 48.2 | 點頂列搜尋或按 Ctrl+K | 開啟指令面板；主題、教學、帳號在頂列右側 |
+| 48.3 | 展開一個 schema | 只列有物件的種類並標數量，其餘收進「其他種類」；數量與展開後的筆數相同 |
+| 48.4 | 開啟連線 | 總覽顯示大小、數量、連線、快取命中率與資料庫地圖 |
+| 48.5 | 點地圖上的一塊 | 開啟那張表；從點連線算起共 2 步 |
+| 48.6 | 有無效索引、沒主鍵、外鍵沒索引的表 | 列在「需要留意」，點了開該物件 |
+| 48.7 | 另一條連線把表鎖住時看總覽 | 2 秒內顯示估計大小並標示 |
+| 48.8 | 資料表的「結構」分頁 | 欄位標出主鍵、外鍵、唯一；大小分成資料、索引、大型欄位；外鍵可點過去 |
+| 48.9 | 相依關係 | 左邊是它依賴的、右邊是依賴它的，點節點開該物件；下方清單內容相同 |
+| 48.10 | 監控圖 | 有刻度與目前值，滑過顯示該點的時間與數值 |
+| 48.11 | 淺色與深色主題 | 文字對比 4.5:1 以上，圖示與圖形 3:1 以上 |
+| 48.12 | 視窗寬 1024 | 沒有元素重疊或被裁掉 |
+| 48.13 | 跑完整導覽 | 亮框都對到元素 |
+| 48.14 | 滑過標題旁的 ⓘ；點一下再移開；按 Esc | 顯示說明手冊；固定不消失；關閉並把焦點還給圖示 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -3327,6 +3384,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-26 · Claude（37）（1 則）
+
+- P4 介面改版：功能分類、圖示、資料庫地圖、結構頁與流向圖；新增端點 175 到 177 與驗收條件 48。
+  📍 [總覽、數量、資料表結構](#175177-總覽數量資料表結構p4)
 
 ### 2026-12-14 · Claude（36）（1 則）
 
