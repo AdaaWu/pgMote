@@ -46,7 +46,7 @@ pub fn JobsView() -> impl IntoView {
                 }
                 Err(e) => error.set(Some(e)),
             }
-            if let Some(id) = selected.get_untracked() {
+            if let Some(id) = selected.try_get_untracked().flatten() {
                 match api::get::<JobDetail>(&format!("/api/jobs/{}", api::enc(&id))).await {
                     Ok(found) => detail.set(Some(found)),
                     Err(_) => {
@@ -78,7 +78,7 @@ pub fn JobsView() -> impl IntoView {
         spawn_local(async move {
             match api::delete::<Empty>(&format!("/api/jobs/{}", api::enc(&id))).await {
                 Ok(_) => {
-                    if selected.get_untracked().as_deref() == Some(id.as_str()) {
+                    if selected.try_get_untracked().flatten().as_deref() == Some(id.as_str()) {
                         selected.set(None);
                         detail.set(None);
                     }

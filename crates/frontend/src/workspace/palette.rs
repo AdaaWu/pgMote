@@ -117,7 +117,7 @@ pub fn Palette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
             format!("/api/links/{}/db/{}/search?q={}&limit=20", api::enc(&link.id), api::enc(&db), api::enc(&query));
         spawn_local(async move {
             let found = api::get::<SearchResult>(&url).await.map(|r| r.items).unwrap_or_default();
-            if ticket.get_value() != serial {
+            if ticket.try_get_value() != Some(serial) {
                 return;
             }
             let items = found

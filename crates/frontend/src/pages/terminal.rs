@@ -119,8 +119,8 @@ pub fn TerminalView() -> impl IntoView {
                 map.remove(&id);
             });
             tabs.update(|all| all.retain(|t| t.id != id));
-            if active.get_untracked().as_deref() == Some(id.as_str()) {
-                active.set(tabs.with_untracked(|all| all.first().map(|t| t.id.clone())));
+            if active.try_get_untracked().flatten().as_deref() == Some(id.as_str()) {
+                active.set(tabs.try_with_untracked(|all| all.first().map(|t| t.id.clone())).flatten());
             }
         });
     };
@@ -291,7 +291,7 @@ fn TerminalPane(
 
     let scroll = move || {
         request_animation_frame(move || {
-            if let Some(el) = out_ref.get_untracked() {
+            if let Some(el) = out_ref.try_get_untracked().flatten() {
                 el.set_scroll_top(el.scroll_height());
             }
         });

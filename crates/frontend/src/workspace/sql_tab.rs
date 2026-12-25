@@ -206,7 +206,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                                     rows: Arc::new(std::mem::take(&mut rows)),
                                     discarded,
                                 };
-                                let index = results.with_untracked(Vec::len);
+                                let Some(index) = results.try_with_untracked(Vec::len) else { return };
                                 results.update(|list| list.push(set));
                                 if index == 0 {
                                     shown.set(Some(0));
@@ -222,7 +222,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                         },
                         ExecEvent::Error { sqlstate, message, detail, hint, position, .. } => {
                             if let Some(position) = position {
-                                editor.with_value(|e| {
+                                let _ = editor.try_with_value(|e| {
                                     if let Some(e) = e {
                                         e.mark_position(from, position);
                                     }
@@ -302,7 +302,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
             if let Ok(text) = JsFuture::from(file.text()).await
                 && let Some(text) = text.as_string()
             {
-                editor.with_value(|e| {
+                let _ = editor.try_with_value(|e| {
                     if let Some(e) = e {
                         e.set_text(&text);
                         e.focus();
@@ -348,7 +348,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                 schema[table.name] = serde_json::json!(table.columns);
             }
             let Ok(value) = js_sys::JSON::parse(&serde_json::Value::Object(namespace).to_string()) else { return };
-            editor.with_value(|e| {
+            let _ = editor.try_with_value(|e| {
                 if let Some(e) = e {
                     e.set_schema(&value);
                 }

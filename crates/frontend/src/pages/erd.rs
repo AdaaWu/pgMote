@@ -203,7 +203,7 @@ pub fn ErdView() -> impl IntoView {
         });
     });
     let load = move || {
-        let (id, name, oid) = (link.get_untracked(), db.get_untracked(), schema.get_untracked());
+        let (Some(id), Some(name), Some(oid)) = (link.try_get_untracked(), db.try_get_untracked(), schema.try_get_untracked()) else { return };
         model.set(None);
         if oid == 0 {
             return;

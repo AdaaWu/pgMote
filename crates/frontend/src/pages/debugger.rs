@@ -126,7 +126,7 @@ pub fn DebugStart(link_id: String, db: String, oid: u32, #[prop(into)] on_close:
             match api::post::<_, DebugInfo>(&url, &DebugOpen { oid, mode: picked, args }).await {
                 Ok(info) => {
                     debugs.add(info);
-                    on_close.run(());
+                    let _ = on_close.try_run(());
                     navigate("/debugger");
                 }
                 Err(e) => error.set(Some(reason(&e))),
@@ -250,10 +250,10 @@ pub fn DebuggerView() -> impl IntoView {
     spawn_local(async move {
         match api::get::<Items<DebugInfo>>("/api/debug").await {
             Ok(list) => {
-                let known: Vec<String> = debugs.sessions.with_untracked(|all| all.iter().map(|s| s.id.clone()).collect());
+                let Some(known) = debugs.sessions.try_with_untracked(|all| all.iter().map(|s| s.id.clone()).collect::<Vec<_>>()) else { return };
                 let missing: Vec<DebugInfo> = list.items.into_iter().filter(|s| !known.contains(&s.id)).collect();
                 if !missing.is_empty() {
-                    if debugs.active.get_untracked().is_none() {
+                    if debugs.active.try_get_untracked().flatten().is_none() {
                         debugs.active.set(missing.first().map(|s| s.id.clone()));
                     }
                     debugs.sessions.update(|all| all.extend(missing));
@@ -275,8 +275,8 @@ pub fn DebuggerView() -> impl IntoView {
                 }
             }
             debugs.sessions.update(|all| all.retain(|s| s.id != id));
-            if debugs.active.get_untracked().as_deref() == Some(id.as_str()) {
-                debugs.active.set(debugs.sessions.with_untracked(|all| all.first().map(|s| s.id.clone())));
+            if debugs.active.try_get_untracked().flatten().as_deref() == Some(id.as_str()) {
+                debugs.active.set(debugs.sessions.try_with_untracked(|all| all.first().map(|s| s.id.clone())).flatten());
             }
         });
     };
@@ -372,7 +372,7 @@ fn DebugPane(id: String) -> impl IntoView {
     Effect::new(move |_| {
         state.track();
         request_animation_frame(move || {
-            if let Some(el) = source_ref.get_untracked().and_then(|root| root.query_selector(".debug-line.current").ok().flatten()) {
+            if let Some(el) = source_ref.try_get_untracked().flatten().and_then(|root| root.query_selector(".debug-line.current").ok().flatten()) {
                 el.scroll_into_view_with_bool(false);
             }
         });

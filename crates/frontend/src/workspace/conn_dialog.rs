@@ -121,7 +121,9 @@ pub fn ConnectionDialog(
             };
             busy.set(false);
             match result {
-                Ok(link) => on_done.run(link),
+                Ok(link) => {
+                    let _ = on_done.try_run(link);
+                }
                 Err(e) => error.set(Some(e)),
             }
         });

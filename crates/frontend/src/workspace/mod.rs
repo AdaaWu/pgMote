@@ -151,7 +151,7 @@ impl Ws {
 
     /// 開新分頁，回傳它的編號
     pub fn open_tab(self, title: String, kind: TabKind) -> u32 {
-        let id = self.next_tab.get_value();
+        let Some(id) = self.next_tab.try_get_value() else { return 0 };
         self.next_tab.set_value(id + 1);
         self.tabs.update(|tabs| tabs.push(Tab { id, title, kind }));
         self.active.set(Some(id));

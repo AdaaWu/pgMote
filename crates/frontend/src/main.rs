@@ -47,6 +47,9 @@ fn App() -> impl IntoView {
 }
 
 fn main() {
+    // 程式中止時把原因與位置印到瀏覽器主控台
+    std::panic::set_hook(Box::new(|info| leptos::logging::error!("{info}")));
+
     // 網址帶 #proto-grid 時顯示資料表渲染原型
     let hash = window().location().hash().unwrap_or_default();
     if hash == "#proto-grid" {

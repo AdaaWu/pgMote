@@ -83,7 +83,9 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
         spawn_local(async move {
             match api::get::<MonitorStats>(&format!("{}/stats", base.get_value())).await {
                 Ok(now) => {
-                    if let Some(prev) = last.get_untracked() {
+                    // 等回應期間可能已經離開這頁
+                    let Some(prev) = last.try_get_untracked() else { return };
+                    if let Some(prev) = prev {
                         let secs = 2.0;
                         let xacts = (now.xact_commit + now.xact_rollback - prev.xact_commit - prev.xact_rollback).max(0);
                         push(tps, xacts as f64 / secs);
@@ -98,7 +100,8 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
                 }
                 Err(e) => error.set(Some(e)),
             }
-            if let Ok(found) = api::get::<MonitorActivity>(&format!("{}/activity", base.get_value())).await {
+            let Some(base) = base.try_get_value() else { return };
+            if let Ok(found) = api::get::<MonitorActivity>(&format!("{base}/activity")).await {
                 activity.set(Some(found));
             }
         });

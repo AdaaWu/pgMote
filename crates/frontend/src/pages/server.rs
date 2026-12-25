@@ -38,7 +38,7 @@ pub fn ServerView() -> impl IntoView {
     let load_links = move || {
         spawn_local(async move {
             if let Ok(list) = api::get::<Items<LinkInfo>>("/api/links").await {
-                let current = link.get_untracked();
+                let Some(current) = link.try_get_untracked() else { return };
                 if !list.items.iter().any(|l| l.id == current) {
                     link.set(list.items.first().map(|l| l.id.clone()).unwrap_or_default());
                 }
@@ -101,7 +101,8 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
 
     let load = move || {
         spawn_local(async move {
-            match api::get::<Items<SettingItem>>(&base.get_value()).await {
+            let Some(url) = base.try_get_value() else { return };
+            match api::get::<Items<SettingItem>>(&url).await {
                 Ok(list) => items.set(list.items),
                 Err(e) => error.set(Some(e)),
             }

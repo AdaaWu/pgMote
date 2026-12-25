@@ -275,7 +275,9 @@ pub fn DataEditor(
         busy.set(true);
         spawn_local(async move {
             match api::post::<_, EditsDone>(&edits_url.get_value(), &EditsRequest { changes }).await {
-                Ok(done) => on_saved.run(done),
+                Ok(done) => {
+                    let _ = on_saved.try_run(done);
+                }
                 Err(e) => error.set(Some(e)),
             }
             busy.set(false);

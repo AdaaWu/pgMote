@@ -982,7 +982,7 @@ fn OpForm(op: &'static Op, object: ObjectRef, on_done: Callback<DdlApplied>) -> 
                 Ok(applied) => {
                     preview.set(None);
                     done.set(Some(applied.clone()));
-                    on_done.run(applied);
+                    let _ = on_done.try_run(applied);
                 }
                 Err(e) => error.set(Some(e)),
             }

@@ -493,7 +493,7 @@ fn ObjectSearch(link: LinkInfo, current_db: RwSignal<String>) -> impl IntoView {
         );
         spawn_local(async move {
             let found = api::get::<SearchResult>(&url).await;
-            if ticket.get_value() == serial {
+            if ticket.try_get_value() == Some(serial) {
                 result.set(Some(found));
             }
         });

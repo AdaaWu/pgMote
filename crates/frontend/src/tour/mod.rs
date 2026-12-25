@@ -287,7 +287,7 @@ pub fn TourOverlay(tour: Tour) -> impl IntoView {
         locate: impl Fn(&'static str, bool) + Copy + 'static,
     ) {
         request_animation_frame(move || {
-            if generation.get_value() != my_gen {
+            if generation.try_get_value() != Some(my_gen) {
                 return;
             }
             let mut acted = acted;

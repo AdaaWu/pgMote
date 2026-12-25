@@ -60,7 +60,8 @@ pub fn ServerOpsPanel(link_id: String, on_closed: Callback<()>) -> impl IntoView
 
     let load = move || {
         spawn_local(async move {
-            match api::get::<ServerStatus>(&format!("{}/status", base.get_value())).await {
+            let Some(base) = base.try_get_value() else { return };
+            match api::get::<ServerStatus>(&format!("{base}/status")).await {
                 Ok(found) => status.set(Some(found)),
                 Err(e) => error.set(Some(e)),
             }
@@ -119,7 +120,7 @@ pub fn ServerOpsPanel(link_id: String, on_closed: Callback<()>) -> impl IntoView
                     } else {
                         "✓ 已變更密碼；這條連線已關閉，下次開啟請輸入新密碼".into()
                     }));
-                    on_closed.run(());
+                    let _ = on_closed.try_run(());
                 }
                 Err(e) => error.set(Some(e)),
             }

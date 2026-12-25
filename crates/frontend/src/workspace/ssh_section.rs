@@ -100,7 +100,8 @@ pub fn SshSection(id: i64) -> impl IntoView {
 
     let load = move || {
         spawn_local(async move {
-            match api::get::<SshInfo>(&base.get_value()).await {
+            let Some(url) = base.try_get_value() else { return };
+            match api::get::<SshInfo>(&url).await {
                 Ok(found) => {
                     host.set(found.host.clone());
                     port.set(found.port.unwrap_or(22).to_string());
@@ -178,12 +179,13 @@ pub fn SshSection(id: i64) -> impl IntoView {
         busy.set(true);
         let body = build();
         spawn_local(async move {
-            let saved = api::put::<_, Done>(&base.get_value(), &body).await;
+            let Some(url) = base.try_get_value() else { return };
+            let saved = api::put::<_, Done>(&url, &body).await;
             let result = match saved {
                 Ok(_) => {
                     clear_secrets();
                     load();
-                    api::post::<_, Probe>(&format!("{}/probe", base.get_value()), &Empty {}).await
+                    api::post::<_, Probe>(&format!("{url}/probe"), &Empty {}).await
                 }
                 Err(e) => Err(e),
             };
