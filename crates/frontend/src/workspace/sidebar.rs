@@ -1,17 +1,26 @@
 //! 左側欄：連線設定清單與已開啟的連線
 
+use crate::i18n::{t, tf};
 use leptos::{ev, prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, ConnectionInfo, Diagnosis, IdResponse, LinkInfo, OpenLinkRequest};
 
 use super::{
-    Ws,
+    SideRequest, Ws,
     conn_dialog::{ConnectionDialog, Mode},
     tree::LinkTree,
 };
 use crate::{
     api,
+    icons::Icon,
+    prefs::{load_flag, load_number, save_flag, save_number},
     ui::{DiagnosisView, ErrorBox, Modal},
 };
+
+const WIDTH_KEY: &str = "pgmote.sidebar-width";
+const OPEN_KEY: &str = "pgmote.sidebar";
+const DEFAULT_WIDTH: f64 = 330.0;
+const MIN_WIDTH: f64 = 240.0;
+const MAX_WIDTH: f64 = 640.0;
 
 #[derive(Clone)]
 enum Dialog {
@@ -27,8 +36,9 @@ fn open_link(ws: Ws, dialog: RwSignal<Dialog>, connection: ConnectionInfo, passw
     let request = OpenLinkRequest { connection_id: Some(connection.id), password, temporary: None };
     spawn_local(async move {
         match api::post::<_, LinkInfo>("/api/links", &request).await {
-            Ok(_) => {
+            Ok(link) => {
                 dialog.set(Dialog::None);
+                ws.show_overview(&link);
                 ws.reload_links();
             }
             Err(e) => match e.diagnosis {
@@ -40,6 +50,16 @@ fn open_link(ws: Ws, dialog: RwSignal<Dialog>, connection: ConnectionInfo, passw
             },
         }
     });
+}
+
+/// 點連線：還沒開就開啟，已經開啟就看它的總覽
+fn activate(ws: Ws, dialog: RwSignal<Dialog>, connection: ConnectionInfo) {
+    let opened = ws.links.with_untracked(|links| links.iter().find(|link| link.connection_id == Some(connection.id)).cloned());
+    match opened {
+        Some(link) => ws.show_overview(&link),
+        None if connection.password_mode == "prompt" => dialog.set(Dialog::Password(connection)),
+        None => open_link(ws, dialog, connection, None),
+    }
 }
 
 fn close_link(ws: Ws, id: String) {
@@ -55,7 +75,7 @@ fn close_link(ws: Ws, id: String) {
 fn PasswordPrompt(connection: ConnectionInfo, dialog: RwSignal<Dialog>) -> impl IntoView {
     let ws = expect_context::<Ws>();
     let password = RwSignal::new(String::new());
-    let title = format!("輸入「{}」的密碼", connection.name);
+    let title = tf("輸入「{0}」的密碼", &[&connection.name]);
     let who = format!("{}@{}:{}", connection.username, connection.host, connection.port);
     let submit = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
@@ -66,16 +86,16 @@ fn PasswordPrompt(connection: ConnectionInfo, dialog: RwSignal<Dialog>) -> impl 
             <form on:submit=submit>
                 <p class="muted mono">{who}</p>
                 <label>
-                    "密碼"
+                    {t("密碼")}
                     <input type="password" autocomplete="off" autofocus required bind:value=password />
-                    <small>"只留在記憶體，關閉連線後消失。"</small>
+                    <small>{t("只留在記憶體，關閉連線後消失。")}</small>
                 </label>
                 <div class="actions">
                     <button class="btn" type="button" on:click=move |_| dialog.set(Dialog::None)>
-                        "取消"
+                        {t("取消")}
                     </button>
                     <button class="btn primary" type="submit">
-                        "連線"
+                        {t("開始連線")}
                     </button>
                 </div>
             </form>
@@ -101,20 +121,20 @@ fn DeleteConfirm(connection: ConnectionInfo, dialog: RwSignal<Dialog>) -> impl I
         });
     };
     view! {
-        <Modal title="刪除連線設定" on_close=move |_| dialog.set(Dialog::None)>
-            <p>"將刪除連線設定「" <strong>{connection.name.clone()}</strong> "」。"</p>
+        <Modal title=t("刪除連線設定") on_close=move |_| dialog.set(Dialog::None)>
+            <p>{tf("將刪除連線設定「{0}」。", &[&connection.name])}</p>
             <ul class="plain">
-                <li>"已儲存的密碼與私鑰一併刪除，無法復原。"</li>
-                <li>"由它開啟的連線與查詢分頁會立刻關閉。"</li>
-                <li>"資料庫本身不受影響。"</li>
+                <li>{t("已儲存的密碼與私鑰一併刪除，無法復原。")}</li>
+                <li>{t("由它開啟的連線與查詢分頁會立刻關閉。")}</li>
+                <li>{t("資料庫本身不受影響。")}</li>
             </ul>
             <ErrorBox error=error />
             <div class="actions">
                 <button class="btn" on:click=move |_| dialog.set(Dialog::None)>
-                    "取消"
+                    {t("取消")}
                 </button>
                 <button class="btn danger" on:click=confirm>
-                    "刪除"
+                    {t("刪除")}
                 </button>
             </div>
         </Modal>
@@ -131,38 +151,91 @@ pub fn Sidebar() -> impl IntoView {
     let temporary_links =
         move || ws.links.get().into_iter().filter(|link| link.connection_id.is_none()).collect::<Vec<_>>();
 
+    // 總覽頁的按鈕也用這裡的對話框
+    Effect::new(move |_| {
+        let Some(request) = ws.request.get() else { return };
+        ws.request.set(None);
+        match request {
+            SideRequest::New => dialog.set(Dialog::Form(Mode::New)),
+            SideRequest::Temp => dialog.set(Dialog::Form(Mode::Temp)),
+            SideRequest::Open(id) => {
+                let found = ws.connections.with_untracked(|list| list.iter().find(|c| c.id == id).cloned());
+                if let Some(connection) = found {
+                    activate(ws, dialog, connection);
+                }
+            }
+        }
+    });
+
+    let width = RwSignal::new(load_number(WIDTH_KEY).unwrap_or(DEFAULT_WIDTH));
+    let dragging = RwSignal::new(false);
+    let resize = move |next: f64| width.set(next.clamp(MIN_WIDTH, MAX_WIDTH));
+    let aside = NodeRef::<leptos::html::Aside>::new();
+    let moving = window_event_listener(ev::mousemove, move |event| {
+        if dragging.get_untracked()
+            && let Some(aside) = aside.get_untracked()
+        {
+            event.prevent_default();
+            resize(event.client_x() as f64 - aside.get_bounding_client_rect().left());
+        }
+    });
+    let released = window_event_listener(ev::mouseup, move |_| {
+        if dragging.get_untracked() {
+            dragging.set(false);
+            save_number(WIDTH_KEY, width.get_untracked());
+        }
+    });
+    on_cleanup(move || {
+        moving.remove();
+        released.remove();
+    });
+    if let Some(open) = load_flag(OPEN_KEY) {
+        ws.sidebar.set(open);
+    }
+    let toggle = move |_| {
+        ws.sidebar.update(|open| *open = !*open);
+        save_flag(OPEN_KEY, ws.sidebar.get_untracked());
+    };
+
     view! {
-        <aside class="sidebar">
+        <div class="side-strip" class:hidden=move || ws.sidebar.get()>
+            <button class="icon-btn" title=t("展開連線側欄") aria-label=t("展開連線側欄") on:click=toggle>
+                <Icon name="expand" />
+            </button>
+        </div>
+        <aside
+            node_ref=aside
+            class="sidebar"
+            class:hidden=move || !ws.sidebar.get()
+            class:resizing=move || dragging.get()
+            style:width=move || format!("{}px", width.get())
+        >
+          <div class="side-scroll">
             <header class="side-head">
-                <h2>"連線"</h2>
-                <button class="btn small" data-tour="sidebar-temp" title="不儲存的臨時連線" on:click=move |_| dialog.set(Dialog::Form(Mode::Temp))>
-                    "臨時"
+                <h2>{t("連線清單")}</h2>
+                <button class="btn small ghost" data-tour="sidebar-temp" title=t("不儲存的臨時連線") on:click=move |_| dialog.set(Dialog::Form(Mode::Temp))>
+                    <Icon name="clock" />
+                    <span class="temp-label">{t("臨時")}</span>
                 </button>
                 <button class="btn small primary" data-tour="sidebar-add" on:click=move |_| dialog.set(Dialog::Form(Mode::New))>
-                    "新增"
+                    <Icon name="add" />
+                    {t("新增")}
+                </button>
+                <button class="icon-btn" title=t("收起連線側欄") aria-label=t("收起連線側欄") on:click=toggle>
+                    <Icon name="collapse" />
                 </button>
             </header>
             <ErrorBox error=ws.error />
             <Show when=move || ws.connections.with(Vec::is_empty) && ws.links.with(Vec::is_empty)>
-                <p class="empty">"還沒有連線設定。" <br /> "按「新增」建立第一個。"</p>
+                <p class="empty">{t("還沒有連線設定，按「新增」建立第一個。")}</p>
             </Show>
             <ul class="conn-list" data-tour="sidebar-conns">
                 <For each=move || ws.connections.get() key=|c| (c.id, c.updated_at.clone()) let:connection>
                     {
                         let id = connection.id;
                         let (for_open, for_edit, for_delete) = (connection.clone(), connection.clone(), connection.clone());
+                        let for_key = connection.clone();
                         let opened = move || link_of(id).is_some();
-                        let activate = move || {
-                            if opened() {
-                                return;
-                            }
-                            if for_open.password_mode == "prompt" {
-                                dialog.set(Dialog::Password(for_open.clone()));
-                            } else {
-                                open_link(ws, dialog, for_open.clone(), None);
-                            }
-                        };
-                        let activate_key = activate.clone();
                         view! {
                             <li class="conn-item">
                               <div class="conn" class:open=opened>
@@ -171,16 +244,16 @@ pub fn Sidebar() -> impl IntoView {
                                     data-tour-node="conn"
                                     role="button"
                                     tabindex="0"
-                                    title="開啟連線"
-                                    on:click=move |_| activate()
+                                    title=move || if opened() { t("看這條連線的總覽") } else { t("開啟連線") }
+                                    on:click=move |_| activate(ws, dialog, for_open.clone())
                                     on:keydown=move |ev| {
                                         if ev.key() == "Enter" {
-                                            activate_key();
+                                            activate(ws, dialog, for_key.clone());
                                         }
                                     }
                                 >
-                                    <span class="dot" title=move || if opened() { "已開啟" } else { "未開啟" }></span>
-                                    <span class="sr-only">{move || if opened() { "已開啟：" } else { "未開啟：" }}</span>
+                                    <span class="dot" title=move || if opened() { t("已開啟") } else { t("未開啟") }></span>
+                                    <span class="sr-only">{move || if opened() { t("已開啟：") } else { t("未開啟：") }}</span>
                                     <span class="conn-text">
                                         <span class="conn-name">{connection.name.clone()}</span>
                                         <span class="conn-sub mono">
@@ -198,29 +271,29 @@ pub fn Sidebar() -> impl IntoView {
                                     <Show when=opened>
                                         <button
                                             class="icon-btn"
-                                            title="關閉連線"
+                                            title=t("關閉連線")
                                             on:click=move |_| {
                                                 if let Some(link) = link_of(id) {
                                                     close_link(ws, link.id);
                                                 }
                                             }
                                         >
-                                            "⏏"
+                                            <Icon name="power" />
                                         </button>
                                     </Show>
                                     <button
                                         class="icon-btn"
-                                        title="編輯"
+                                        title=t("編輯")
                                         on:click=move |_| dialog.set(Dialog::Form(Mode::Edit(for_edit.clone())))
                                     >
-                                        "✎"
+                                        <Icon name="edit" />
                                     </button>
                                     <button
                                         class="icon-btn"
-                                        title="刪除"
+                                        title=t("刪除")
                                         on:click=move |_| dialog.set(Dialog::Delete(for_delete.clone()))
                                     >
-                                        "🗑"
+                                        <Icon name="trash" />
                                     </button>
                                 </div>
                               </div>
@@ -237,18 +310,18 @@ pub fn Sidebar() -> impl IntoView {
                             <li class="conn-item">
                               <div class="conn open">
                                 <div class="conn-main">
-                                    <span class="dot" title="已開啟"></span>
-                                    <span class="sr-only">"已開啟："</span>
+                                    <span class="dot" title=t("已開啟")></span>
+                                    <span class="sr-only">{t("已開啟：")}</span>
                                     <span class="conn-text">
-                                        <span class="conn-name">{link.name.clone()} <span class="tag plain">"臨時"</span></span>
+                                        <span class="conn-name">{link.name.clone()} <span class="tag plain">{t("臨時")}</span></span>
                                         <span class="conn-sub mono">
                                             {format!("{}@{}:{}/{}", link.username, link.host, link.port, link.database)}
                                         </span>
                                     </span>
                                 </div>
                                 <div class="conn-actions">
-                                    <button class="icon-btn" title="關閉連線" on:click=move |_| close_link(ws, id.clone())>
-                                        "⏏"
+                                    <button class="icon-btn" title=t("關閉連線") on:click=move |_| close_link(ws, id.clone())>
+                                        <Icon name="power" />
                                     </button>
                                 </div>
                               </div>
@@ -258,6 +331,36 @@ pub fn Sidebar() -> impl IntoView {
                     }
                 </For>
             </ul>
+          </div>
+          <div
+              class="side-grip"
+              role="separator"
+              tabindex="0"
+              aria-orientation="vertical"
+              aria-label=t("調整側欄寬度")
+              aria-valuenow=move || width.get().round().to_string()
+              aria-valuemin=MIN_WIDTH.to_string()
+              aria-valuemax=MAX_WIDTH.to_string()
+              title=t("拖曳調整寬度，點兩下還原")
+              on:mousedown=move |event| {
+                  event.prevent_default();
+                  dragging.set(true);
+              }
+              on:dblclick=move |_| {
+                  width.set(DEFAULT_WIDTH);
+                  save_number(WIDTH_KEY, DEFAULT_WIDTH);
+              }
+              on:keydown=move |event| {
+                  let step = match event.key().as_str() {
+                      "ArrowLeft" => -16.0,
+                      "ArrowRight" => 16.0,
+                      _ => return,
+                  };
+                  event.prevent_default();
+                  resize(width.get_untracked() + step);
+                  save_number(WIDTH_KEY, width.get_untracked());
+              }
+          ></div>
             {move || match dialog.get() {
                 Dialog::None => ().into_any(),
                 Dialog::Form(mode) => {
@@ -278,11 +381,11 @@ pub fn Sidebar() -> impl IntoView {
                 Dialog::Password(connection) => view! { <PasswordPrompt connection=connection dialog=dialog /> }.into_any(),
                 Dialog::Failure(name, diagnosis) => {
                     view! {
-                        <Modal title=format!("連不上「{name}」") on_close=move |_| dialog.set(Dialog::None)>
+                        <Modal title=tf("連不上「{0}」", &[&name]) on_close=move |_| dialog.set(Dialog::None)>
                             <DiagnosisView diagnosis=diagnosis />
                             <div class="actions">
                                 <button class="btn primary" on:click=move |_| dialog.set(Dialog::None)>
-                                    "知道了"
+                                    {t("知道了")}
                                 </button>
                             </div>
                         </Modal>

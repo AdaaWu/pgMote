@@ -1,33 +1,42 @@
 //! 背景程序頁：維護、匯入、匯出的狀態、輸出與終止
 
+use crate::i18n::{t, tf, server_text};
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, Empty, Items, JobDetail, JobInfo};
 
 use crate::{
     api,
     guide::{PageGuide, JOBS},
+    icons::Icon,
     ui::{ErrorBox, local_time},
 };
 
-fn kind_label(kind: &str) -> &'static str {
+fn kind_view(kind: &str) -> (&'static str, &'static str) {
     match kind {
-        "maintenance" => "維護",
-        "import" => "匯入",
-        "export" => "匯出",
-        "backup" => "備份",
-        "restore" => "還原",
-        _ => "其他",
+        "maintenance" => ("settings", t("維護")),
+        "import" => ("upload", t("匯入")),
+        "export" => ("download", t("匯出")),
+        "backup" => ("backup", t("備份")),
+        "restore" => ("refresh", t("還原")),
+        _ => ("jobs", t("其他")),
     }
 }
 
-fn status_view(status: &str) -> AnyView {
+fn status_view(status: &str) -> impl IntoView + use<> {
     let (class, text) = match status {
-        "running" => ("tag", "執行中"),
-        "succeeded" => ("tag ok", "完成"),
-        "cancelled" => ("tag fail", "已終止"),
-        _ => ("tag fail", "失敗"),
+        "running" => ("tag info", t("執行中")),
+        "succeeded" => ("tag ok", t("完成")),
+        "cancelled" => ("tag plain", t("已終止")),
+        _ => ("tag fail", t("失敗")),
     };
-    view! { <span class=class>{text}</span> }.into_any()
+    view! { <span class=class>{text}</span> }
+}
+
+/// 花了多久
+fn duration(job: &JobInfo) -> Option<String> {
+    let end = job.finished_at.as_deref()?;
+    let secs = ((js_sys::Date::parse(end) - js_sys::Date::parse(&job.started_at)) / 1000.0).max(0.0);
+    Some(if secs < 60.0 { tf("花了 {0} 秒", &[&format!("{secs:.1}")]) } else { tf("花了 {0} 分 {1} 秒", &[&((secs / 60.0) as i64), &((secs % 60.0) as i64)]) })
 }
 
 #[component]
@@ -92,95 +101,80 @@ pub fn JobsView() -> impl IntoView {
     view! {
         <section class="page">
             <header class="page-head">
-                <h1>"背景程序"</h1>
+                <div class="page-title"><h1>{t("背景程序")}</h1><PageGuide guide=&JOBS /></div>
             </header>
-            <p class="muted" data-tour="jobs-intro">"維護、匯入匯出、備份還原會在這裡列出；點一列可看伺服器輸出。登出後清單清空。"</p>
-            <PageGuide guide=&JOBS />
+            <p class="muted" data-tour="jobs-intro">{t("維護、匯入匯出、備份還原會在這裡列出；點一筆可看伺服器輸出。登出後清單清空。")}</p>
             <ErrorBox error=error />
-            <div class="table-wrap" data-tour="jobs-list">
-                <table class="data">
-                    <thead>
-                        <tr>
-                            <th>"開始時間"</th>
-                            <th>"種類"</th>
-                            <th>"內容"</th>
-                            <th>"連線 / 資料庫"</th>
-                            <th>"狀態"</th>
-                            <th></th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <For each=move || jobs.get() key=|job| (job.id.clone(), job.status.clone()) let:job>
-                            {
-                                let id = job.id.clone();
-                                let pick = id.clone();
-                                let action_id = id.clone();
-                                let running = job.status == "running";
-                                view! {
-                                    <tr
-                                        class="clickable"
-                                        class:selected=move || selected.get().as_deref() == Some(id.as_str())
-                                        on:click=move |_| {
-                                            selected.set(Some(pick.clone()));
-                                            refresh();
-                                        }
-                                    >
-                                        <td class="mono">{local_time(&job.started_at)}</td>
-                                        <td>{kind_label(&job.kind)}</td>
-                                        <td>{job.title.clone()}</td>
-                                        <td>{format!("{} / {}", job.link_name, job.database)}</td>
-                                        <td>{status_view(&job.status)}</td>
-                                        <td>
-                                            {if running {
-                                                view! {
-                                                    <button
-                                                        class="btn danger small"
-                                                        on:click=move |e| {
-                                                            e.stop_propagation();
-                                                            cancel(action_id.clone());
-                                                        }
-                                                    >
-                                                        "終止"
-                                                    </button>
+            <div class="job-list" data-tour="jobs-list">
+                <For each=move || jobs.get() key=|job| (job.id.clone(), job.status.clone()) let:job>
+                    {
+                        let (id, open_id, action_id) = (job.id.clone(), job.id.clone(), job.id.clone());
+                        let running = job.status == "running";
+                        let (icon, kind) = kind_view(&job.kind);
+                        let opened = move || selected.get().as_deref() == Some(open_id.as_str());
+                        let (is_open, class_open) = (opened.clone(), opened.clone());
+                        view! {
+                            <article class=format!("job {}", job.status) class:open=class_open>
+                                <button
+                                    class="job-main"
+                                    aria-expanded=move || is_open().to_string()
+                                    on:click=move |_| {
+                                        let same = selected.get_untracked().as_deref() == Some(id.as_str());
+                                        detail.set(None);
+                                        selected.set((!same).then(|| id.clone()));
+                                        refresh();
+                                    }
+                                >
+                                    <span class="object-icon"><Icon name=icon /></span>
+                                    <span class="job-text">
+                                        <strong>{server_text(&job.title)}</strong>
+                                        <span class="muted">
+                                            {format!("{kind}　{} / {}　{}　{}", job.link_name, job.database, local_time(&job.started_at), duration(&job).unwrap_or_default())}
+                                        </span>
+                                    </span>
+                                    {status_view(&job.status)}
+                                </button>
+                                {if running {
+                                    view! {
+                                        <button class="btn danger small" on:click=move |_| cancel(action_id.clone())>{t("終止")}</button>
+                                    }
+                                        .into_any()
+                                } else {
+                                    view! {
+                                        <button class="icon-btn" title=t("從清單清除") aria-label=t("從清單清除") on:click=move |_| remove(action_id.clone())>
+                                            <Icon name="trash" />
+                                        </button>
+                                    }
+                                        .into_any()
+                                }}
+                                {running.then(|| view! { <span class="job-progress"></span> })}
+                                <Show when=opened>
+                                    {move || {
+                                        detail
+                                            .get()
+                                            .map(|found| {
+                                                let mut output = found.output;
+                                                // 最後一行是 pgMote 寫的結果，其餘是資料庫輸出
+                                                if let Some(last) = output.last_mut() {
+                                                    *last = server_text(last);
                                                 }
-                                                    .into_any()
-                                            } else {
                                                 view! {
-                                                    <button
-                                                        class="btn small"
-                                                        on:click=move |e| {
-                                                            e.stop_propagation();
-                                                            remove(action_id.clone());
-                                                        }
-                                                    >
-                                                        "清除"
-                                                    </button>
+                                                    <div class="job-detail">
+                                                        {found.job.error.as_deref().map(|e| view! { <p class="notice fail">{server_text(e)}</p> })}
+                                                        <pre class="code job-output">{output.join("\n")}</pre>
+                                                    </div>
                                                 }
-                                                    .into_any()
-                                            }}
-                                        </td>
-                                    </tr>
-                                }
-                            }
-                        </For>
-                    </tbody>
-                </table>
+                                            })
+                                    }}
+                                </Show>
+                            </article>
+                        }
+                    }
+                </For>
                 <Show when=move || jobs.with(Vec::is_empty)>
-                    <p class="empty">"目前沒有背景程序。"</p>
+                    <p class="panel empty">{t("目前沒有背景程序。備份、還原、匯入匯出與維護開始後會出現在這裡。")}</p>
                 </Show>
             </div>
-            {move || {
-                detail
-                    .get()
-                    .map(|found| {
-                        let text = found.output.join("\n");
-                        view! {
-                            <h3>{format!("輸出：{}", found.job.title)}</h3>
-                            {found.job.error.clone().map(|e| view! { <p class="notice fail">{e}</p> })}
-                            <pre class="code job-output">{text}</pre>
-                        }
-                    })
-            }}
         </section>
     }
 }

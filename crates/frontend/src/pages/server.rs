@@ -1,5 +1,6 @@
 //! 伺服器頁：即時監控、參數管理、伺服器層操作
 
+use crate::i18n::{t, tf};
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, Items, LinkInfo, SettingChange, SettingItem, SettingsApplied, SettingsPlan, SettingsRequest};
 
@@ -7,14 +8,15 @@ use crate::{
     api,
     guide::{PageGuide, SERVER},
     pages::{monitor::MonitorPanel, remote_files::RemoteFilesPanel, server_ops::ServerOpsPanel},
-    ui::ErrorBox,
+    ui::{ErrorBox, NeedLink},
+    workspace::Ws,
 };
 
 fn apply_label(apply: &str) -> (&'static str, &'static str) {
     match apply {
-        "restart" => ("tag fail", "需重啟"),
-        "readonly" => ("tag", "唯讀"),
-        _ => ("tag ok", "重載生效"),
+        "restart" => ("tag fail", t("需重啟")),
+        "readonly" => ("tag", t("唯讀")),
+        _ => ("tag ok", t("重載生效")),
     }
 }
 
@@ -22,7 +24,7 @@ fn apply_label(apply: &str) -> (&'static str, &'static str) {
 fn link_picker(links: RwSignal<Vec<LinkInfo>>, link: RwSignal<String>) -> impl IntoView {
     view! {
         <label class="field">
-            <span>"連線"</span>
+            <span>{t("連線")}</span>
             <select prop:value=move || link.get() on:change=move |e| link.set(event_target_value(&e))>
                 {move || links.get().into_iter().map(|l| view! { <option value=l.id.clone()>{l.name.clone()}</option> }).collect_view()}
             </select>
@@ -34,16 +36,19 @@ fn link_picker(links: RwSignal<Vec<LinkInfo>>, link: RwSignal<String>) -> impl I
 pub fn ServerView() -> impl IntoView {
     let links = RwSignal::new(Vec::<LinkInfo>::new());
     let link = RwSignal::new(String::new());
+    let loaded = RwSignal::new(false);
+    let ws = expect_context::<Ws>();
     let tab = RwSignal::new(0u8);
     let load_links = move || {
         spawn_local(async move {
             if let Ok(list) = api::get::<Items<LinkInfo>>("/api/links").await {
                 let Some(current) = link.try_get_untracked() else { return };
                 if !list.items.iter().any(|l| l.id == current) {
-                    link.set(list.items.first().map(|l| l.id.clone()).unwrap_or_default());
+                    link.set(ws.preferred_link(&list.items));
                 }
                 links.set(list.items);
             }
+            loaded.set(true);
         });
     };
     load_links();
@@ -53,18 +58,17 @@ pub fn ServerView() -> impl IntoView {
     view! {
         <section class="page">
             <header class="page-head">
-                <h1>"伺服器"</h1>
+                <div class="page-title"><h1>{t("伺服器")}</h1><PageGuide guide=&SERVER /></div>
+                <div class="head-pick" data-tour="server-link">{link_picker(links, link)}</div>
             </header>
-            <PageGuide guide=&SERVER />
-            <Show when=move || links.with(Vec::is_empty)>
-                <p class="empty">"先在工作區開啟一個連線。"</p>
+            <Show when=move || loaded.get() && links.with(Vec::is_empty)>
+                <NeedLink />
             </Show>
-            <div class="create-form" data-tour="server-link">{link_picker(links, link)}</div>
             <nav class="subtabs" data-tour="server-tabs">
-                <button class="nav-btn" data-tour-tab="monitor" class:active=move || tab.get() == 0 on:click=move |_| tab.set(0)>"監控"</button>
-                <button class="nav-btn" data-tour-tab="settings" class:active=move || tab.get() == 1 on:click=move |_| tab.set(1)>"參數"</button>
-                <button class="nav-btn" data-tour-tab="ops" class:active=move || tab.get() == 2 on:click=move |_| tab.set(2)>"操作"</button>
-                <button class="nav-btn" data-tour-tab="remote" class:active=move || tab.get() == 3 on:click=move |_| tab.set(3)>"遠端設定檔"</button>
+                <button class="nav-btn" data-tour-tab="monitor" class:active=move || tab.get() == 0 on:click=move |_| tab.set(0)>{t("監控")}</button>
+                <button class="nav-btn" data-tour-tab="settings" class:active=move || tab.get() == 1 on:click=move |_| tab.set(1)>{t("參數")}</button>
+                <button class="nav-btn" data-tour-tab="ops" class:active=move || tab.get() == 2 on:click=move |_| tab.set(2)>{t("操作")}</button>
+                <button class="nav-btn" data-tour-tab="remote" class:active=move || tab.get() == 3 on:click=move |_| tab.set(3)>{t("遠端設定檔")}</button>
             </nav>
             {move || {
                 let id = link.get();
@@ -156,9 +160,9 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
             match api::post::<_, SettingsApplied>(&format!("{}/apply", base.get_value()), &request).await {
                 Ok(applied) => {
                     let text = if applied.restart_required.is_empty() {
-                        "✓ 已套用並重載設定".to_owned()
+                        t("✓ 已套用並重載設定").to_owned()
                     } else {
-                        format!("✓ 已寫入；{} 要重啟伺服器才會生效", applied.restart_required.join("、"))
+                        tf("✓ 已寫入；{0} 要重啟伺服器才會生效", &[&applied.restart_required.join(t("、"))])
                     };
                     notice.set(Some(text));
                     pending.set(Vec::new());
@@ -175,23 +179,23 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
         <div class="settings-panel" data-tour="srv-set-panel">
             <div class="actions left" data-tour="srv-set-search">
                 <input
-                    class="mono"
-                    placeholder="搜尋名稱、分類或說明"
+                    class="search-wide"
+                    placeholder=t("搜尋名稱、分類或說明")
                     prop:value=move || search.get()
                     on:input=move |e| search.set(event_target_value(&e))
                 />
                 <label class="check">
                     <input type="checkbox" prop:checked=move || only_changed.get() on:change=move |e| only_changed.set(event_target_checked(&e)) />
-                    "只看改過的"
+                    {t("只看改過的")}
                 </label>
-                <span class="muted small">{move || format!("{} 個參數", filtered().len())}</span>
+                <span class="muted small">{move || tf("{0} 個參數", &[&filtered().len()])}</span>
             </div>
             <ErrorBox error=error />
             {move || notice.get().map(|text| view! { <p class="notice ok">{text}</p> })}
 
             <Show when=move || !pending.with(Vec::is_empty)>
                 <div class="op-form">
-                    <h3>"待套用的變更"</h3>
+                    <h3>{t("待套用的變更")}</h3>
                     <ul class="plain">
                         {move || {
                             pending
@@ -201,12 +205,12 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
                                     let name = c.name.clone();
                                     view! {
                                         <li class="mono">
-                                            {format!("{} → {}", c.name, c.value.clone().unwrap_or_else(|| "恢復預設".into()))}
+                                            {format!("{} → {}", c.name, c.value.clone().unwrap_or_else(|| t("恢復預設").into()))}
                                             " "
                                             <button class="btn small" on:click=move |_| {
                                                 pending.update(|list| list.retain(|x| x.name != name));
                                                 plan.set(None);
-                                            }>"移除"</button>
+                                            }>{t("移除")}</button>
                                         </li>
                                     }
                                 })
@@ -214,16 +218,16 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
                         }}
                     </ul>
                     <div class="actions">
-                        <button class="btn" disabled=move || busy.get() on:click=do_preview>"預覽語句"</button>
+                        <button class="btn" disabled=move || busy.get() on:click=do_preview>{t("預覽語句")}</button>
                     </div>
                     {move || {
                         plan.get().map(|found| {
                             view! {
                                 <pre class="code">{found.statements.join("\n")}</pre>
                                 {(!found.restart_required.is_empty())
-                                    .then(|| view! { <p class="notice fail">{format!("需要重啟伺服器才會生效：{}", found.restart_required.join("、"))}</p> })}
+                                    .then(|| view! { <p class="notice fail">{tf("需要重啟伺服器才會生效：{0}", &[&found.restart_required.join(t("、"))])}</p> })}
                                 <div class="actions">
-                                    <button class="btn primary" disabled=move || busy.get() on:click=do_apply>"確認並套用"</button>
+                                    <button class="btn primary" disabled=move || busy.get() on:click=do_apply>{t("確認並套用")}</button>
                                 </div>
                             }
                         })
@@ -258,22 +262,22 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
                         .into_any(),
                     };
                     let range = match (&item.min, &item.max) {
-                        (Some(min), Some(max)) => format!("範圍 {min} 到 {max}{}", item.unit.as_deref().map(|u| format!("（單位 {u}）")).unwrap_or_default()),
+                        (Some(min), Some(max)) => tf("範圍 {0} 到 {1}{2}", &[&min, &max, &item.unit.as_deref().map(|u| tf("（單位 {0}）", &[&u])).unwrap_or_default()]),
                         _ => String::new(),
                     };
                     view! {
                         <div class="op-form">
                             <h3 class="mono">{item.name.clone()}</h3>
                             <p class="muted small">{item.description.clone()}</p>
-                            <p class="muted small">{format!("目前 {} · 預設 {}{} · 來源 {} {range}", item.setting, item.boot_value.clone().unwrap_or_default(), item.unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default(), item.source)}</p>
+                            <p class="muted small">{tf("目前 {0} · 預設 {1}{2} · 來源 {3} {4}", &[&item.setting, &item.boot_value.clone().unwrap_or_default(), &item.unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default(), &item.source, &range])}</p>
                             <label class="field">
-                                <span>"新值"</span>
+                                <span>{t("新值")}</span>
                                 {input}
                             </label>
                             <div class="actions">
-                                <button class="btn" on:click=move |_| editing.set(None)>"取消"</button>
-                                <button class="btn" on:click=move |_| queue(SettingChange { name: reset_name.clone(), value: None })>"恢復預設"</button>
-                                <button class="btn primary" on:click=move |_| queue(SettingChange { name: name.clone(), value: Some(value.get_untracked()) })>"加入變更"</button>
+                                <button class="btn" on:click=move |_| editing.set(None)>{t("取消")}</button>
+                                <button class="btn" on:click=move |_| queue(SettingChange { name: reset_name.clone(), value: None })>{t("恢復預設")}</button>
+                                <button class="btn primary" on:click=move |_| queue(SettingChange { name: name.clone(), value: Some(value.get_untracked()) })>{t("加入變更")}</button>
                             </div>
                         </div>
                     }
@@ -284,12 +288,12 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
                 <table class="data">
                     <thead>
                         <tr>
-                            <th>"名稱"</th>
-                            <th>"目前值"</th>
-                            <th data-tour="srv-set-apply">"生效方式"</th>
-                            <th>"來源"</th>
-                            <th>"自動設定檔"</th>
-                            <th>"分類"</th>
+                            <th>{t("名稱")}</th>
+                            <th>{t("目前值")}</th>
+                            <th data-tour="srv-set-apply">{t("生效方式")}</th>
+                            <th>{t("來源")}</th>
+                            <th>{t("自動設定檔")}</th>
+                            <th>{t("分類")}</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -312,7 +316,7 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
                                         <td class="mono">{item.name.clone()}</td>
                                         <td class="mono">
                                             {item.setting.clone()}
-                                            {item.pending_restart.then(|| view! { " " <span class="tag fail">"待重啟"</span> })}
+                                            {item.pending_restart.then(|| view! { " " <span class="tag fail">{t("待重啟")}</span> })}
                                         </td>
                                         <td><span class=class>{label}</span></td>
                                         <td>{item.source.clone()}</td>

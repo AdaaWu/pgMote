@@ -1,5 +1,6 @@
 //! 終端機頁：在瀏覽器裡操作真正的 psql
 
+use crate::i18n::t;
 use std::collections::HashMap;
 
 use leptos::{ev, prelude::*, task::spawn_local};
@@ -130,60 +131,54 @@ pub fn TerminalView() -> impl IntoView {
     view! {
         <section class="page">
             <header class="page-head">
-                <h1>"終端機"</h1>
+                <div class="page-title">
+                    <h1>{t("終端機")}</h1>
+                    <div data-tour="terminal-guide">
+                        <PageGuide guide=&TERMINAL>
+                            <h3>{t("常用指令（點一下填進輸入框）")}</h3>
+                        <div class="guide-commands">
+                            {COMMANDS
+                                .iter()
+                                .map(|(command, label)| {
+                                    view! {
+                                        <button
+                                            class="chip pick mono"
+                                            title=t(label)
+                                            disabled=move || active.with(Option::is_none)
+                                            on:click=move |_| draft.set(Some((*command).to_owned()))
+                                        >
+                                            {command.trim_end()}
+                                        </button>
+                                        <span class="muted">{t(label)}</span>
+                                    }
+                                })
+                                .collect_view()}
+                        </div>
+                        <Show when=move || active.with(Option::is_none)>
+                            <p class="muted">{t("先開啟一個終端機，指令才能填進輸入框。")}</p>
+                        </Show>
+                        </PageGuide>
+                    </div>
+                </div>
             </header>
-            <p class="muted">"用真正的 psql 操作資料庫；為了安全，會寫檔、執行主機指令、切換連線的指令會被擋下。"</p>
+            <p class="muted">{t("用真正的 psql 操作資料庫；為了安全，會寫檔、執行主機指令、切換連線的指令會被擋下。")}</p>
             {move || error.get().map(|text| view! { <p class="notice fail">{text}</p> })}
-            {move || {
-                // 載入完成後才決定展開：還沒開過終端機時展開
-                info.with(Option::is_some)
-                    .then(|| {
-                        view! {
-                            <div data-tour="terminal-guide">
-                            <PageGuide guide=&TERMINAL open=tabs.with_untracked(Vec::is_empty)>
-                                <h3>"常用指令（點一下填進輸入框）"</h3>
-                                <div class="guide-commands">
-                                    {COMMANDS
-                                        .iter()
-                                        .map(|(command, label)| {
-                                            view! {
-                                                <button
-                                                    class="chip pick mono"
-                                                    title=*label
-                                                    disabled=move || active.with(Option::is_none)
-                                                    on:click=move |_| draft.set(Some((*command).to_owned()))
-                                                >
-                                                    {command.trim_end()}
-                                                </button>
-                                                <span class="muted">{*label}</span>
-                                            }
-                                        })
-                                        .collect_view()}
-                                </div>
-                                <Show when=move || active.with(Option::is_none)>
-                                    <p class="muted">"先開啟一個終端機，指令才能填進輸入框。"</p>
-                                </Show>
-                            </PageGuide>
-                            </div>
-                        }
-                    })
-            }}
             {move || {
                 info
                     .get()
                     .map(|i| {
                         if !i.enabled {
                             view! {
-                                <p class="empty">"終端機預設關閉。在設定檔加入下面兩行，存檔後重啟 pgMote："</p>
+                                <p class="empty">{t("終端機預設關閉。在設定檔加入下面兩行，存檔後重啟 pgMote：")}</p>
                                 <pre class="code">"[terminal]\nenabled = true"</pre>
                             }
                                 .into_any()
                         } else if !i.supported {
-                            view! { <p class="empty">"這個平台不支援終端機。"</p> }.into_any()
+                            view! { <p class="empty">{t("這個平台不支援終端機。")}</p> }.into_any()
                         } else if i.psql.is_none() {
                             view! {
                                 <p class="empty">
-                                    "找不到 psql：請安裝 PostgreSQL 用戶端工具，或在設定檔 [tools] 設定 bin_dir 指定目錄，改完重啟 pgMote。"
+                                    {t("找不到 psql：請安裝 PostgreSQL 用戶端工具，或在設定檔 [tools] 設定 bin_dir 指定目錄，改完重啟 pgMote。")}
                                 </p>
                             }
                                 .into_any()
@@ -194,11 +189,11 @@ pub fn TerminalView() -> impl IntoView {
             }}
             <Show when=usable>
                 <Show when=move || links.with(Vec::is_empty)>
-                    <p class="empty">"先在工作區開啟一個連線，才能開終端機。"</p>
+                    <p class="empty">{t("先在工作區開啟一個連線，才能開終端機。")}</p>
                 </Show>
                 <div class="create-form">
                     <label class="field">
-                        <span>"連線"</span>
+                        <span>{t("連線")}</span>
                         <select prop:value=move || link.get() on:change=move |e| pick_link(event_target_value(&e))>
                             {move || {
                                 links
@@ -210,7 +205,7 @@ pub fn TerminalView() -> impl IntoView {
                         </select>
                     </label>
                     <label class="field">
-                        <span>"資料庫"</span>
+                        <span>{t("資料庫")}</span>
                         <input
                             class="mono"
                             prop:value=move || database.get()
@@ -224,11 +219,11 @@ pub fn TerminalView() -> impl IntoView {
                             disabled=move || opening.get() || link.with(String::is_empty)
                             on:click=open
                         >
-                            "開啟"
+                            {t("開啟")}
                         </button>
                     </div>
                 </div>
-                <div class="result-tabs">
+                <div class="result-tabs" class:hidden=move || tabs.with(Vec::is_empty)>
                     <For each=move || tabs.get() key=|t| t.id.clone() let:tab>
                         {
                             let id = tab.id.clone();
@@ -424,7 +419,7 @@ fn TerminalPane(
             <div class="actions left">
                 <span class="muted mono">{name}</span>
                 <button class="btn small" on:click=move |_| on_close.run(close_id.clone())>
-                    "關閉"
+                    {t("關閉")}
                 </button>
             </div>
             {move || error.get().map(|text| view! { <p class="notice fail">{text}</p> })}
@@ -432,14 +427,14 @@ fn TerminalPane(
                 {move || output.get()}
             </pre>
             <Show when=move || !running.get()>
-                <p class="notice warn">"psql 已結束，輸出保留到你關閉這個終端機。"</p>
+                <p class="notice warn">{t("psql 已結束，輸出保留到你關閉這個終端機。")}</p>
             </Show>
             <input
                 node_ref=input_ref
                 class="mono terminal-input"
                 autocomplete="off"
                 spellcheck="false"
-                placeholder=move || if running.get() { "輸入後按 Enter；Ctrl+C 中斷查詢" } else { "psql 已結束" }
+                placeholder=move || if running.get() { t("輸入後按 Enter；Ctrl+C 中斷查詢") } else { t("psql 已結束") }
                 type=move || if secret.get() { "password" } else { "text" }
                 disabled=move || !running.get()
                 prop:value=move || text.get()

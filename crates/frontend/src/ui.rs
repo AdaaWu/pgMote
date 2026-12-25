@@ -1,5 +1,6 @@
 //! 共用的小元件
 
+use crate::i18n::{t, tf};
 use leptos::prelude::*;
 use pgmote_shared::{ApiError, Diagnosis};
 use wasm_bindgen::JsCast;
@@ -10,10 +11,7 @@ use wasm_bindgen::JsCast;
 pub fn Brand() -> impl IntoView {
     view! {
         <p class="brand">
-            <svg class="logo" viewBox="0 0 24 24" aria-hidden="true">
-                <rect class="logo-bg" width="24" height="24" rx="6" />
-                <path class="logo-mark" d="M7 17V7.5l5 5.5 5-5.5V17" />
-            </svg>
+            <img class="logo" src="/logo.svg" alt="" />
             <span class="wordmark">"pg"<span>"Mote"</span></span>
         </p>
     }
@@ -27,7 +25,7 @@ pub fn ErrorBox(#[prop(into)] error: Signal<Option<ApiError>>) -> impl IntoView 
                 error
                     .get()
                     .map(|e| {
-                        let wait = e.retry_after_secs.map(|secs| format!("請等 {} 後再試。", wait_text(secs)));
+                        let wait = e.retry_after_secs.map(|secs| tf("請等 {0} 後再試。", &[&wait_text(secs)]));
                         let sqlstate = e.sqlstate.clone().map(|code| format!("SQLSTATE {code}"));
                         view! {
                             <div class="error-box" role="alert">
@@ -37,14 +35,14 @@ pub fn ErrorBox(#[prop(into)] error: Signal<Option<ApiError>>) -> impl IntoView 
                                     {e
                                         .fields
                                         .iter()
-                                        .map(|f| view! { <li>{field_label(&f.field)} "：" {f.message.clone()}</li> })
+                                        .map(|f| view! { <li>{tf("{0}：{1}", &[&field_label(&f.field), &f.message])}</li> })
                                         .collect_view()}
                                 </ul>
                                 {(!e.details.is_empty()).then(|| view! { <pre class="error-raw">{e.details.join("\n")}</pre> })}
-                                {e.backup.clone().map(|path| view! { <p>"備份檔：" <code class="mono">{path}</code></p> })}
+                                {e.backup.clone().map(|path| view! { <p>{t("備份檔：")} <code class="mono">{path}</code></p> })}
                                 {e.server_message.clone().map(|text| view! { <pre class="error-raw">{text}</pre> })}
                                 {sqlstate.map(|text| view! { <p class="muted">{text}</p> })}
-                                {e.hint.clone().map(|text| view! { <p>"下一步：" {text}</p> })}
+                                {e.hint.clone().map(|text| view! { <p>{t("下一步：")} {text}</p> })}
                             </div>
                         }
                     })
@@ -54,36 +52,36 @@ pub fn ErrorBox(#[prop(into)] error: Signal<Option<ApiError>>) -> impl IntoView 
 }
 
 fn wait_text(secs: u64) -> String {
-    if secs >= 60 { format!("{} 分鐘", secs.div_ceil(60)) } else { format!("{secs} 秒") }
+    if secs >= 60 { tf("{0} 分鐘", &[&secs.div_ceil(60)]) } else { tf("{0} 秒", &[&secs]) }
 }
 
 /// 欄位代號的中文名稱
 pub fn field_label(field: &str) -> String {
     let label = match field {
-        "setup_code" => "設定碼",
-        "password" => "密碼",
-        "new_password" => "新密碼",
-        "name" => "名稱",
-        "host" => "主機",
-        "port" => "埠號",
-        "database" => "資料庫",
-        "username" => "使用者",
-        "password_mode" => "密碼儲存方式",
-        "passfile_path" => "密碼檔路徑",
-        "ssl_mode" => "TLS 模式",
-        "ssl_root_cert" => "根憑證",
-        "ssl_client_cert" => "用戶端憑證",
-        "ssl_client_key" => "用戶端私鑰",
+        "setup_code" => t("設定碼"),
+        "password" => t("密碼"),
+        "new_password" => t("新密碼"),
+        "name" => t("名稱"),
+        "host" => t("主機"),
+        "port" => t("埠號"),
+        "database" => t("資料庫"),
+        "username" => t("使用者"),
+        "password_mode" => t("密碼儲存方式"),
+        "passfile_path" => t("密碼檔路徑"),
+        "ssl_mode" => t("TLS 模式"),
+        "ssl_root_cert" => t("根憑證"),
+        "ssl_client_cert" => t("用戶端憑證"),
+        "ssl_client_key" => t("用戶端私鑰"),
         "schemas" => "Schema",
-        "source_cidr" => "來源網段",
-        "method" => "認證方式",
-        "privilege" => "權限",
-        "row_limit" => "列數上限",
-        "theme" => "主題",
+        "source_cidr" => t("來源網段"),
+        "method" => t("認證方式"),
+        "privilege" => t("權限"),
+        "row_limit" => t("列數上限"),
+        "theme" => t("主題"),
         "sql" => "SQL",
-        "q" => "搜尋文字",
-        "content" => "規則檔",
-        "base_sha256" => "讀取時的版本",
+        "q" => t("搜尋文字"),
+        "content" => t("規則檔"),
+        "base_sha256" => t("讀取時的版本"),
         other => other,
     };
     label.to_owned()
@@ -107,9 +105,38 @@ pub fn local_time(utc: &str) -> String {
     )
 }
 
+/// 位元組數換成好讀的單位
+pub fn bytes(value: i64) -> String {
+    let (mut size, mut unit) = (value as f64, 0);
+    while size >= 1024.0 && unit < 4 {
+        size /= 1024.0;
+        unit += 1;
+    }
+    let unit = ["B", "KB", "MB", "GB", "TB"][unit];
+    if size >= 100.0 || unit == "B" { format!("{size:.0} {unit}") } else { format!("{size:.1} {unit}") }
+}
+
+/// 整數加千分位
+pub fn number(value: i64) -> String {
+    let digits = value.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    if value < 0 { format!("-{out}") } else { out }
+}
+
 /// 覆蓋層對話框
 #[component]
-pub fn Modal(#[prop(into)] title: String, #[prop(into)] on_close: Callback<()>, children: Children) -> impl IntoView {
+pub fn Modal(
+    #[prop(into)] title: String,
+    #[prop(into)] on_close: Callback<()>,
+    #[prop(optional)] guide: Option<&'static crate::guide::Guide>,
+    children: Children,
+) -> impl IntoView {
     let modal = NodeRef::<leptos::html::Div>::new();
     // 開啟後把焦點移進對話框，鍵盤可以直接操作
     Effect::new(move |_| {
@@ -139,8 +166,10 @@ pub fn Modal(#[prop(into)] title: String, #[prop(into)] on_close: Callback<()>, 
             >
                 <header class="modal-head">
                     <h2>{title}</h2>
-                    <button class="icon-btn" aria-label="關閉" on:click=move |_| on_close.run(())>
-                        "×"
+                    {guide.map(|guide| view! { <crate::guide::PageGuide guide=guide /> })}
+                    <span class="spacer"></span>
+                    <button class="icon-btn" aria-label=t("關閉") on:click=move |_| on_close.run(())>
+                        <crate::icons::Icon name="close" />
                     </button>
                 </header>
                 <div class="modal-body">{children()}</div>
@@ -182,12 +211,12 @@ pub fn DiagnosisView(diagnosis: Diagnosis) -> impl IntoView {
                             std::cmp::Ordering::Equal => "stage failed",
                             std::cmp::Ordering::Greater => "stage skipped",
                         };
-                        view! { <li class=class>{*label}</li> }
+                        view! { <li class=class>{t(label)}</li> }
                     })
                     .collect_view()}
             </ol>
             <p class="error-title">{diagnosis.message.clone()}</p>
-            <p class="diagnosis-label">"下一步"</p>
+            <p class="diagnosis-label">{t("下一步")}</p>
             <ol class="steps">{diagnosis.steps.iter().map(|step| view! { <li>{step.clone()}</li> }).collect_view()}</ol>
             {rule
                 .map(|rule| {
@@ -196,7 +225,7 @@ pub fn DiagnosisView(diagnosis: Diagnosis) -> impl IntoView {
                         <div class="rule-line">
                             <code>{rule}</code>
                             <button class="btn small" type="button" on:click=move |_| copy_text(&copy)>
-                                "複製"
+                                {t("複製")}
                             </button>
                         </div>
                     }
@@ -206,7 +235,7 @@ pub fn DiagnosisView(diagnosis: Diagnosis) -> impl IntoView {
                 .clone()
                 .map(|text| {
                     view! {
-                        <p class="diagnosis-label">"原始訊息"</p>
+                        <p class="diagnosis-label">{t("原始訊息")}</p>
                         <pre class="error-raw">{text}</pre>
                     }
                 })}
@@ -231,4 +260,40 @@ pub fn download(name: &str, mime: &str, text: &str) {
         anchor.click();
     }
     let _ = web_sys::Url::revoke_object_url(&url);
+}
+
+/// 需要連線才能用的頁面：帶使用者回工作區開連線
+#[component]
+pub fn NeedLink() -> impl IntoView {
+    view! {
+        <section class="panel need-link">
+            <crate::icons::KindIcon kind="database" />
+            <p>{t("這一頁要先連上資料庫。")}</p>
+            <button class="btn primary" on:click=move |_| crate::ctx::navigate("/")>
+                {t("到工作區開啟連線")}
+            </button>
+        </section>
+    }
+}
+
+/// 元素目前的寬高；側欄拖寬、視窗縮放都會更新
+pub fn measured(target: NodeRef<leptos::html::Div>) -> RwSignal<(f64, f64)> {
+    use wasm_bindgen::prelude::Closure;
+    let size = RwSignal::new((0.0, 0.0));
+    Effect::new(move |_| {
+        let Some(element) = target.get() else { return };
+        let watched = element.clone();
+        let update = Closure::<dyn FnMut()>::new(move || {
+            let next = (watched.client_width() as f64, watched.client_height() as f64);
+            if next.0 > 0.0 && size.try_get_untracked().is_some_and(|old| old != next) {
+                size.set(next);
+            }
+        });
+        if let Ok(observer) = web_sys::ResizeObserver::new(update.as_ref().unchecked_ref()) {
+            observer.observe(&element);
+            let kept = StoredValue::new_local((observer, update));
+            on_cleanup(move || kept.with_value(|(observer, _)| observer.disconnect()));
+        }
+    });
+    size
 }

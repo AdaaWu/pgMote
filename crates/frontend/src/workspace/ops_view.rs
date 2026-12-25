@@ -1,11 +1,13 @@
 //! 物件操作面板：依物件種類列出操作，預覽語句後執行
 
+use crate::i18n::{t, tf, server_text};
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, DdlApplied, DdlPreview, FieldError, JobInfo};
 use serde_json::{Map, Value};
 
 use super::ObjectRef;
 use crate::{api, ui::ErrorBox};
+use crate::icons::Icon;
 
 /// 欄位的輸入方式與送出格式
 #[derive(Clone, Copy, PartialEq)]
@@ -780,7 +782,7 @@ pub fn has_ops(kind: &str) -> bool {
 fn field_error(field: &str, message: &str) -> ApiError {
     ApiError {
         code: "validation_failed".into(),
-        message: "欄位格式不正確".into(),
+        message: t("欄位格式不正確").into(),
         fields: vec![FieldError { field: field.into(), message: message.into() }],
         ..ApiError::default()
     }
@@ -806,7 +808,7 @@ fn action_json(op: &Op, values: &[RwSignal<String>]) -> Result<Value, ApiError> 
                 if trimmed.is_empty() {
                     Value::Null
                 } else {
-                    let number = trimmed.parse::<i64>().map_err(|_| field_error(field.key, "必須是整數"))?;
+                    let number = trimmed.parse::<i64>().map_err(|_| field_error(field.key, t("必須是整數")))?;
                     Value::from(number)
                 }
             }
@@ -851,33 +853,33 @@ fn input(field: &'static Field, value: RwSignal<String>) -> AnyView {
                     prop:checked=move || value.get() == "true"
                     on:change=move |e| value.set(if event_target_checked(&e) { "true".into() } else { String::new() })
                 />
-                {field.label}
+                {t(field.label)}
             </label>
         }
         .into_any(),
         Ty::Tri => view! {
             <label class="field">
-                <span>{field.label}</span>
+                <span>{t(field.label)}</span>
                 <select prop:value=move || value.get() on:change=move |e| value.set(event_target_value(&e))>
-                    <option value="">"不變"</option>
-                    <option value="true">"是"</option>
-                    <option value="false">"否"</option>
+                    <option value="">{t("不變")}</option>
+                    <option value="true">{t("是")}</option>
+                    <option value="false">{t("否")}</option>
                 </select>
             </label>
         }
         .into_any(),
         Ty::Pick(options) => view! {
             <label class="field">
-                <span>{field.label}</span>
+                <span>{t(field.label)}</span>
                 <select prop:value=move || value.get() on:change=move |e| value.set(event_target_value(&e))>
-                    {options.iter().map(|(v, label)| view! { <option value=*v>{*label}</option> }).collect_view()}
+                    {options.iter().map(|(v, label)| view! { <option value=*v>{t(label)}</option> }).collect_view()}
                 </select>
             </label>
         }
         .into_any(),
         Ty::Area | Ty::OptArea | Ty::Lines => view! {
             <label class="field wide">
-                <span>{field.label}</span>
+                <span>{t(field.label)}</span>
                 <textarea
                     class="mono"
                     rows="4"
@@ -889,7 +891,7 @@ fn input(field: &'static Field, value: RwSignal<String>) -> AnyView {
         .into_any(),
         Ty::Secret => view! {
             <label class="field">
-                <span>{field.label}</span>
+                <span>{t(field.label)}</span>
                 <input
                     type="password"
                     autocomplete="new-password"
@@ -901,7 +903,7 @@ fn input(field: &'static Field, value: RwSignal<String>) -> AnyView {
         .into_any(),
         Ty::Text | Ty::Opt | Ty::Num | Ty::Csv => view! {
             <label class="field">
-                <span>{field.label}</span>
+                <span>{t(field.label)}</span>
                 <input
                     class="mono"
                     inputmode=if field.ty == Ty::Num { "numeric" } else { "text" }
@@ -999,11 +1001,11 @@ fn OpForm(op: &'static Op, object: ObjectRef, on_done: Callback<DdlApplied>) -> 
                     .map(|(i, field)| input(field, values.with_value(|v| v[i])))
                     .collect_view()}
             </div>
-            {op.fields.is_empty().then(|| view! { <p class="muted small">"這個操作不需要填寫欄位。"</p> })}
+            {op.fields.is_empty().then(|| view! { <p class="muted small">{t("這個操作不需要填寫欄位。")}</p> })}
             <ErrorBox error=error />
             <div class="actions">
                 <button class="btn" data-tour="ops-preview" disabled=move || busy.get() on:click=do_preview>
-                    "預覽語句"
+                    {t("預覽語句")}
                 </button>
             </div>
             {move || {
@@ -1011,7 +1013,7 @@ fn OpForm(op: &'static Op, object: ObjectRef, on_done: Callback<DdlApplied>) -> 
                     .get()
                     .map(|found| {
                         view! {
-                            <p class="muted small">{found.summary.clone()}</p>
+                            <p class="muted small">{server_text(&found.summary)}</p>
                             <pre class="code">{found.sql.clone()}</pre>
                             <div class="actions">
                                 <button
@@ -1019,14 +1021,14 @@ fn OpForm(op: &'static Op, object: ObjectRef, on_done: Callback<DdlApplied>) -> 
                                     disabled=move || busy.get()
                                     on:click=do_apply
                                 >
-                                    {if background { "確認並在背景執行" } else { "確認並執行" }}
+                                    {if background { t("確認並在背景執行") } else { t("確認並執行") }}
                                 </button>
                             </div>
                         }
                     })
             }}
             {move || {
-                done.get().map(|applied| view! { <p class="notice ok">{format!("✓ 已完成：{}", applied.summary)}</p> })
+                done.get().map(|applied| view! { <p class="notice ok">{tf("✓ 已完成：{0}", &[&server_text(&applied.summary)])}</p> })
             }}
             {move || {
                 started
@@ -1034,11 +1036,11 @@ fn OpForm(op: &'static Op, object: ObjectRef, on_done: Callback<DdlApplied>) -> 
                     .map(|job| {
                         view! {
                             <p class="notice ok">
-                                {format!("已在背景執行：{}。", job.title)}
+                                {tf("已在背景執行：{0}。", &[&server_text(&job.title)])}
                                 <a href="#" on:click=move |e| {
                                     e.prevent_default();
                                     crate::ctx::navigate("/jobs");
-                                }>"到背景程序頁看輸出"</a>
+                                }>{t("到背景程序頁看輸出")}</a>
                             </p>
                         }
                     })
@@ -1053,53 +1055,61 @@ pub fn OpsPanel(object: ObjectRef, on_done: Callback<DdlApplied>) -> impl IntoVi
     let (create, alter) = ops_for(&object.kind);
     let maintain = maintenance_for(&object.kind);
     let all: Vec<&'static Op> = create.iter().chain(alter.iter()).chain(maintain.iter()).copied().collect();
-    let chosen = RwSignal::new(all.first().map(|op| op.action));
+    // 危險的操作另成一組放最後，避免順手點到
+    let split = |list: Vec<&'static Op>| list.into_iter().partition::<Vec<_>, _>(|op| !op.danger);
+    let (create, mut danger) = split(create);
+    let (alter, risky) = split(alter);
+    danger.extend(risky);
+    let (maintain, risky) = split(maintain);
+    danger.extend(risky);
+    let chosen = RwSignal::new(all.iter().find(|op| !op.danger).or(all.first()).map(|op| op.action));
     let object = StoredValue::new(object);
 
-    let buttons = move |list: Vec<&'static Op>| {
-        list.into_iter()
-            .map(|op| {
-                view! {
-                    <button
-                        class="chip pick"
-                        class:active=move || chosen.get() == Some(op.action)
-                        class:danger=op.danger
-                        on:click=move |_| chosen.set(Some(op.action))
-                    >
-                        {op.label}
-                    </button>
-                }
-            })
-            .collect_view()
+    let group = move |title: &'static str, icon: &'static str, tour: &'static str, list: Vec<&'static Op>| {
+        (!list.is_empty()).then(|| {
+            view! {
+                <div class="op-group" data-tour=tour>
+                    <h3 class="with-icon"><Icon name=icon />{title}</h3>
+                    {list
+                        .into_iter()
+                        .map(|op| {
+                            view! {
+                                <button
+                                    class="op-btn"
+                                    class:active=move || chosen.get() == Some(op.action)
+                                    class:danger=op.danger
+                                    on:click=move |_| chosen.set(Some(op.action))
+                                >
+                                    {t(op.label)}
+                                </button>
+                            }
+                        })
+                        .collect_view()}
+                </div>
+            }
+        })
     };
 
     view! {
         <div class="ops-panel" data-tour="ops-panel">
-            {(!create.is_empty())
-                .then(|| {
-                    view! {
-                        <h3>"建立"</h3>
-                        <div class="op-list" data-tour="ops-create">{buttons(create.clone())}</div>
-                    }
-                })}
-            {(!alter.is_empty())
-                .then(|| {
-                    view! {
-                        <h3>"修改"</h3>
-                        <div class="op-list" data-tour="ops-alter">{buttons(alter.clone())}</div>
-                    }
-                })}
-            {(!maintain.is_empty())
-                .then(|| {
-                    view! {
-                        <h3>"維護"</h3>
-                        <div class="op-list" data-tour="ops-maintain">{buttons(maintain.clone())}</div>
-                    }
-                })}
+            <nav class="op-nav" aria-label=t("可以做的操作")>
+                {group(t("建立"), "create", "ops-create", create)}
+                {group(t("修改"), "edit", "ops-alter", alter)}
+                {group(t("維護"), "settings", "ops-maintain", maintain)}
+                {group(t("危險操作"), "warn", "ops-danger", danger)}
+            </nav>
             {move || {
                 let action = chosen.get()?;
                 let op = all.iter().find(|op| op.action == action).copied()?;
-                Some(view! { <OpForm op=op object=object.get_value() on_done=on_done /> })
+                Some(view! {
+                    <section class="panel op-panel">
+                        <h2 class="with-icon">
+                            {op.danger.then(|| view! { <span class="danger-mark"><Icon name="warn" /></span> })}
+                            {t(op.label)}
+                        </h2>
+                        <OpForm op=op object=object.get_value() on_done=on_done />
+                    </section>
+                })
             }}
         </div>
     }

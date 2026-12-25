@@ -1,10 +1,11 @@
 //! 指令面板：用鍵盤找指令、分頁與資料庫物件
 
+use crate::i18n::{t, tf};
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{LinkInfo, SearchResult};
 
-use super::{ObjectRef, TabKind, Ws, object_view::kind_label, tree::kind_icon};
-use crate::{api, ctx::navigate, prefs::Prefs};
+use super::{ObjectRef, Ws, object_view::kind_label};
+use crate::{api, ctx::navigate, icons::{Icon, KindIcon}, pages::shell::PAGES, prefs::Prefs};
 
 /// 選到之後要做的事
 #[derive(Clone)]
@@ -17,19 +18,19 @@ enum Action {
     Object(ObjectRef),
     Theme(&'static str),
     Settings,
-    Audit,
+    Page(&'static str),
 }
 
 #[derive(Clone)]
 struct Item {
-    icon: &'static str,
+    icon: String,
     label: String,
     hint: String,
     action: Action,
 }
 
-fn command(icon: &'static str, label: impl Into<String>, hint: impl Into<String>, action: Action) -> Item {
-    Item { icon, label: label.into(), hint: hint.into(), action }
+fn command(icon: impl Into<String>, label: impl Into<String>, hint: impl Into<String>, action: Action) -> Item {
+    Item { icon: icon.into(), label: label.into(), hint: hint.into(), action }
 }
 
 /// 搜尋範圍：目前分頁所在的資料庫，其次是側欄最近展開的資料庫，最後是第一條連線的預設資料庫
@@ -58,30 +59,27 @@ fn commands(ws: Ws) -> Vec<Item> {
     let mut items = Vec::new();
     let links = ws.links.get_untracked();
     if !links.is_empty() {
-        items.push(command("SQL", "新增 SQL 分頁", "Ctrl+Alt+T", Action::NewSql));
+        items.push(command("sql", t("新增 SQL 分頁"), "Ctrl+Alt+T", Action::NewSql));
     }
     if ws.active.get_untracked().is_some() {
-        items.push(command("✕", "關閉目前分頁", "Ctrl+Alt+W", Action::CloseTab));
+        items.push(command("close", t("關閉目前分頁"), "Ctrl+Alt+W", Action::CloseTab));
     }
     for tab in ws.tabs.get_untracked() {
-        let icon = match &tab.kind {
-            TabKind::Object(object) => kind_icon(&object.kind),
-            TabKind::Sql(_) => "SQL",
-            TabKind::Hba { .. } => "HBA",
-            TabKind::Wizard { .. } => "USR",
-            TabKind::Create { .. } => "NEW",
-        };
-        items.push(command(icon, format!("切換到 {}", tab.title), "分頁", Action::Switch(tab.id)));
+        items.push(command(tab.kind.icon(), tf("切換到 {0}", &[&tab.title]), t("分頁"), Action::Switch(tab.id)));
     }
     for link in links {
-        items.push(command("HBA", format!("存取規則 @ {}", link.name), "唯讀檢視", Action::Hba(link.clone())));
-        items.push(command("USR", format!("新增使用者 @ {}", link.name), "使用者與網段精靈", Action::Wizard(link)));
+        items.push(command("rules", tf("存取規則 @ {0}", &[&link.name]), t("唯讀檢視"), Action::Hba(link.clone())));
+        items.push(command("user_add", tf("新增使用者 @ {0}", &[&link.name]), t("新增使用者與存取規則"), Action::Wizard(link)));
     }
-    items.push(command("◐", "主題：深色", "偏好設定", Action::Theme("dark")));
-    items.push(command("◑", "主題：淺色", "偏好設定", Action::Theme("light")));
-    items.push(command("◒", "主題：跟隨系統", "偏好設定", Action::Theme("system")));
-    items.push(command("⚙", "偏好設定", "主題、查詢列數上限", Action::Settings));
-    items.push(command("LOG", "稽核紀錄", "頁面", Action::Audit));
+    items.push(command("moon", t("主題：深色"), t("偏好設定"), Action::Theme("dark")));
+    items.push(command("sun", t("主題：淺色"), t("偏好設定"), Action::Theme("light")));
+    items.push(command("auto", t("主題：跟隨系統"), t("偏好設定"), Action::Theme("system")));
+    items.push(command("settings", t("偏好設定"), t("主題、查詢列數上限"), Action::Settings));
+    for (group, pages) in PAGES {
+        for (path, icon, label) in *pages {
+            items.push(command(*icon, t(label), t(group), Action::Page(path)));
+        }
+    }
     items
 }
 
@@ -137,7 +135,7 @@ pub fn Palette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                         name: name.clone(),
                     };
                     command(
-                        kind_icon(&item.kind),
+                        item.kind.clone(),
                         name,
                         format!("{} · {} @ {}", kind_label(&item.kind), db, link.name),
                         Action::Object(target),
@@ -164,6 +162,10 @@ pub fn Palette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
             return;
         };
         on_close.run(());
+        // 分頁與物件都在工作區
+        if !matches!(action, Action::Page(_) | Action::Theme(_) | Action::Settings) {
+            navigate("/");
+        }
         match action {
             Action::NewSql => ws.open_sql_here(),
             Action::CloseTab => {
@@ -177,7 +179,7 @@ pub fn Palette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
             Action::Object(object) => ws.open_object(object),
             Action::Theme(theme) => prefs.set_theme(theme),
             Action::Settings => prefs.dialog.set(true),
-            Action::Audit => navigate("/audit"),
+            Action::Page(path) => navigate(path),
         }
     };
 
@@ -205,32 +207,35 @@ pub fn Palette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
     };
 
     let placeholder = scope.with_value(|scope| match scope {
-        Some((link, db)) => format!("輸入指令，或搜尋 {db} @ {} 的物件", link.name),
-        None => "輸入指令；開啟連線後也能搜尋物件".to_owned(),
+        Some((link, db)) => tf("輸入指令，或搜尋 {0} @ {1} 的物件", &[&db, &link.name]),
+        None => t("輸入指令；開啟連線後也能搜尋物件").to_owned(),
     });
 
     view! {
         <div class="overlay palette-overlay" on:mousedown=move |_| on_close.run(())>
-            <div class="palette" role="dialog" aria-modal="true" aria-label="指令面板" on:mousedown=|ev| ev.stop_propagation()>
-                <input
-                    node_ref=input
-                    class="palette-input"
-                    type="text"
-                    spellcheck="false"
-                    maxlength="100"
-                    role="combobox"
-                    aria-expanded="true"
-                    aria-controls="palette-list"
-                    aria-activedescendant=move || format!("palette-item-{}", selected.get())
-                    placeholder=placeholder
-                    bind:value=text
-                    on:keydown=on_key
-                />
+            <div class="palette" role="dialog" aria-modal="true" aria-label=t("指令面板") on:mousedown=|ev| ev.stop_propagation()>
+                <div class="palette-field">
+                    <Icon name="search" />
+                    <input
+                        node_ref=input
+                        class="palette-input"
+                        type="text"
+                        spellcheck="false"
+                        maxlength="100"
+                        role="combobox"
+                        aria-expanded="true"
+                        aria-controls="palette-list"
+                        aria-activedescendant=move || format!("palette-item-{}", selected.get())
+                        placeholder=placeholder
+                        bind:value=text
+                        on:keydown=on_key
+                    />
+                </div>
                 <ul class="palette-list" id="palette-list" role="listbox">
                     {move || {
                         let list = items();
                         if list.is_empty() {
-                            return view! { <li class="palette-empty muted">"沒有符合的項目"</li> }.into_any();
+                            return view! { <li class="palette-empty muted">{t("沒有符合的項目")}</li> }.into_any();
                         }
                         list.into_iter()
                             .enumerate()
@@ -245,7 +250,7 @@ pub fn Palette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                                         on:mousemove=move |_| selected.set(index)
                                         on:click=move |_| run(index)
                                     >
-                                        <span class="kind-icon">{icon}</span>
+                                        <KindIcon kind=icon />
                                         <span class="palette-label">{label}</span>
                                         <span class="palette-hint muted">{hint}</span>
                                     </li>
@@ -255,7 +260,7 @@ pub fn Palette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
                             .into_any()
                     }}
                 </ul>
-                <p class="palette-foot muted">"↑↓ 選擇 · Enter 執行 · Esc 關閉"</p>
+                <p class="palette-foot muted">{t("↑↓ 選擇 · Enter 執行 · Esc 關閉")}</p>
             </div>
         </div>
     }

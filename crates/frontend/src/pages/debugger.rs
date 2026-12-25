@@ -1,5 +1,6 @@
 //! 除錯器頁：逐步執行 PL/pgSQL 函式，看變數、堆疊與結果
 
+use crate::i18n::{t, tf, server_text};
 use leptos::{ev, prelude::*, task::spawn_local};
 use pgmote_shared::{
     ApiError, DebugAction, DebugCommand, DebugInfo, DebugMode, DebugOpen, DebugArg, DebugPhase, DebugState, DebuggerStatus, Empty, Items,
@@ -24,20 +25,20 @@ fn command(action: DebugAction) -> DebugCommand {
 
 fn phase_label(phase: DebugPhase) -> &'static str {
     match phase {
-        DebugPhase::Waiting => "等待其他連線呼叫這個函式…",
-        DebugPhase::Paused => "已停住",
-        DebugPhase::Running => "執行中…",
-        DebugPhase::Finished => "已執行完畢",
-        DebugPhase::Failed => "已停止或出錯",
+        DebugPhase::Waiting => t("等待其他連線呼叫這個函式…"),
+        DebugPhase::Paused => t("已停住"),
+        DebugPhase::Running => t("執行中…"),
+        DebugPhase::Finished => t("已執行完畢"),
+        DebugPhase::Failed => t("已停止或出錯"),
     }
 }
 
 fn class_label(class: &str) -> &'static str {
     match class {
-        "A" => "參數",
-        "L" => "區域",
-        "P" => "套件",
-        _ => "其他",
+        "A" => t("參數"),
+        "L" => t("區域"),
+        "P" => t("套件"),
+        _ => t("其他"),
     }
 }
 
@@ -89,16 +90,16 @@ pub fn DebugStart(link_id: String, db: String, oid: u32, #[prop(into)] on_close:
             let Some(s) = s else { return Vec::new() };
             let mut list = Vec::new();
             if !s.installed {
-                list.push("這個資料庫還沒建立除錯擴充套件：請用超級使用者執行 CREATE EXTENSION pldbgapi;".to_owned());
+                list.push(t("這個資料庫還沒建立除錯擴充套件：請用超級使用者執行 CREATE EXTENSION pldbgapi;").to_owned());
             }
             if !s.preloaded {
-                list.push("伺服器沒有預載 plugin_debugger：要在 shared_preload_libraries 加上它並重啟資料庫".to_owned());
+                list.push(t("伺服器沒有預載 plugin_debugger：要在 shared_preload_libraries 加上它並重啟資料庫").to_owned());
             }
             if !s.superuser {
-                list.push("除錯需要超級使用者：請改用超級使用者的連線".to_owned());
+                list.push(t("除錯需要超級使用者：請改用超級使用者的連線").to_owned());
             }
             if s.function.as_ref().is_some_and(|f| f.language != "plpgsql") {
-                list.push("只能除錯 PL/pgSQL 寫的函式或程序".to_owned());
+                list.push(t("只能除錯 PL/pgSQL 寫的函式或程序").to_owned());
             }
             list
         })
@@ -136,7 +137,7 @@ pub fn DebugStart(link_id: String, db: String, oid: u32, #[prop(into)] on_close:
     };
 
     view! {
-        <Modal title="除錯函式" on_close=move |_| on_close.run(())>
+        <Modal title=t("除錯函式") on_close=move |_| on_close.run(())>
             {move || {
                 status
                     .get()
@@ -150,7 +151,7 @@ pub fn DebugStart(link_id: String, db: String, oid: u32, #[prop(into)] on_close:
                     .then(|| {
                         view! {
                             <div class="notice warn">
-                                <p>"目前還不能除錯："</p>
+                                <p>{t("目前還不能除錯：")}</p>
                                 <ul>{list.into_iter().map(|text| view! { <li>{text}</li> }).collect_view()}</ul>
                             </div>
                         }
@@ -164,7 +165,7 @@ pub fn DebugStart(link_id: String, db: String, oid: u32, #[prop(into)] on_close:
                         prop:checked=move || mode.get() == DebugMode::Direct
                         on:change=move |_| mode.set(DebugMode::Direct)
                     />
-                    "直接模式：由 pgMote 帶參數呼叫"
+                    {t("直接模式：由 pgMote 帶參數呼叫")}
                 </label>
                 <label class="check">
                     <input
@@ -173,14 +174,14 @@ pub fn DebugStart(link_id: String, db: String, oid: u32, #[prop(into)] on_close:
                         prop:checked=move || mode.get() == DebugMode::Indirect
                         on:change=move |_| mode.set(DebugMode::Indirect)
                     />
-                    "間接模式：等其他連線呼叫"
+                    {t("間接模式：等其他連線呼叫")}
                 </label>
             </div>
             <Show when=move || mode.get() == DebugMode::Direct>
                 {move || {
                     let params = status.with(|s| s.as_ref().and_then(|s| s.function.as_ref()).map(|f| f.params.clone())).unwrap_or_default();
                     if params.is_empty() {
-                        return view! { <p class="muted">"這個函式沒有參數。"</p> }.into_any();
+                        return view! { <p class="muted">{t("這個函式沒有參數。")}</p> }.into_any();
                     }
                     let cells = values.get();
                     params
@@ -188,7 +189,7 @@ pub fn DebugStart(link_id: String, db: String, oid: u32, #[prop(into)] on_close:
                         .zip(cells)
                         .enumerate()
                         .map(|(index, (param, (value, null, default)))| {
-                            let label = if param.name.is_empty() { format!("參數 {}", index + 1) } else { param.name.clone() };
+                            let label = if param.name.is_empty() { tf("參數 {0}", &[&(index + 1)]) } else { param.name.clone() };
                             view! {
                                 <div class="debug-param">
                                     <label class="field">
@@ -208,9 +209,9 @@ pub fn DebugStart(link_id: String, db: String, oid: u32, #[prop(into)] on_close:
                                         .optional
                                         .then(|| {
                                             view! {
-                                                <label class="check" title="這個參數與後面的參數都用預設值">
+                                                <label class="check" title=t("這個參數與後面的參數都用預設值")>
                                                     <input type="checkbox" prop:checked=move || default.get() on:change=move |e| default.set(event_target_checked(&e)) />
-                                                    "用預設值"
+                                                    {t("用預設值")}
                                                 </label>
                                             }
                                         })}
@@ -222,18 +223,18 @@ pub fn DebugStart(link_id: String, db: String, oid: u32, #[prop(into)] on_close:
                 }}
             </Show>
             <Show when=move || mode.get() == DebugMode::Indirect>
-                <p class="muted">"開始後，任何連線（例如應用程式或 SQL 分頁）呼叫這個函式時就會停住，一次只接一次呼叫。"</p>
+                <p class="muted">{t("開始後，任何連線（例如應用程式或 SQL 分頁）呼叫這個函式時就會停住，一次只接一次呼叫。")}</p>
             </Show>
             <div class="actions">
                 <button class="btn" on:click=move |_| on_close.run(())>
-                    "取消"
+                    {t("取消")}
                 </button>
                 <button
                     class="btn primary"
                     prop:disabled=move || busy.get() || status.with(Option::is_none) || !problems().is_empty()
                     on:click=start
                 >
-                    "開始除錯"
+                    {t("開始除錯")}
                 </button>
             </div>
         </Modal>
@@ -284,17 +285,16 @@ pub fn DebuggerView() -> impl IntoView {
     view! {
         <section class="page">
             <header class="page-head">
-                <h1>"除錯器"</h1>
+                <div class="page-title"><h1>{t("除錯器")}</h1><PageGuide guide=&DEBUGGER /></div>
             </header>
-            <p class="muted">"逐步執行 PL/pgSQL 函式與程序，看每一行的變數與呼叫堆疊。"</p>
-            <PageGuide guide=&DEBUGGER open=debugs.sessions.with_untracked(Vec::is_empty) />
+            <p class="muted">{t("逐步執行 PL/pgSQL 函式與程序，看每一行的變數與呼叫堆疊。")}</p>
             {move || error.get().map(|text| view! { <p class="notice fail">{text}</p> })}
             <Show
                 when=move || debugs.sessions.with(|all| !all.is_empty())
                 fallback=|| {
                     view! {
                         <p class="muted" data-tour="debugger-empty">
-                            "還沒有除錯階段：到工作區點一個函式或程序，在物件分頁上方按「除錯」。"
+                            {t("還沒有除錯階段：到工作區點一個函式或程序，在物件分頁上方按「除錯」。")}
                         </p>
                     }
                 }
@@ -316,8 +316,8 @@ pub fn DebuggerView() -> impl IntoView {
                                     >
                                         <span class="mono">{session.function.clone()}</span>
                                     </button>
-                                    <button class="btn ghost small" title="結束並關閉" on:click=move |_| close(close_id.clone())>
-                                        "關閉"
+                                    <button class="btn ghost small" title=t("結束並關閉") on:click=move |_| close(close_id.clone())>
+                                        {t("關閉")}
                                     </button>
                                 </span>
                             }
@@ -422,18 +422,18 @@ fn DebugPane(id: String) -> impl IntoView {
         <div class="debug-pane">
             <div class="debug-toolbar" data-tour="debugger-toolbar">
                 <button class="btn small" title="F11" prop:disabled=move || !paused() on:click=move |_| send(command(DebugAction::StepInto))>
-                    "逐步進入"
+                    {t("逐步進入")}
                 </button>
                 <button class="btn small" title="F10" prop:disabled=move || !paused() on:click=move |_| send(command(DebugAction::StepOver))>
-                    "逐步跳過"
+                    {t("逐步跳過")}
                 </button>
                 <button class="btn small primary" title="F5" prop:disabled=move || !paused() on:click=move |_| send(command(DebugAction::Continue))>
-                    "繼續"
+                    {t("繼續")}
                 </button>
                 <button class="btn small danger" prop:disabled=ended on:click=move |_| send(command(DebugAction::Stop))>
-                    "停止"
+                    {t("停止")}
                 </button>
-                <span class="muted">{move || state.with(|s| s.as_ref().map(|s| phase_label(s.status)).unwrap_or("載入中…"))}</span>
+                <span class="muted">{move || state.with(|s| s.as_ref().map(|s| phase_label(s.status)).unwrap_or(t("載入中…")))}</span>
             </div>
             {move || error.get().map(|text| view! { <p class="notice fail">{text}</p> })}
             <div class="debug-main">
@@ -454,7 +454,7 @@ fn DebugPane(id: String) -> impl IntoView {
                                             let line = index as i32 + 1;
                                             view! {
                                                 <div class="debug-line" class:current=current == Some(line) class:bp=marks.contains(&line)>
-                                                    <button class="debug-gutter" title="切換中斷點" on:click=move |_| toggle(line)>
+                                                    <button class="debug-gutter" title=t("切換中斷點") on:click=move |_| toggle(line)>
                                                         {line}
                                                     </button>
                                                     <code>{text.to_owned()}</code>
@@ -465,19 +465,19 @@ fn DebugPane(id: String) -> impl IntoView {
                                         .into_any(),
                                 )
                             })
-                            .unwrap_or_else(|| view! { <p class="muted">"停住後顯示原始碼"</p> }.into_any())
+                            .unwrap_or_else(|| view! { <p class="muted">{t("停住後顯示原始碼")}</p> }.into_any())
                     }}
                 </div>
                 <div class="debug-side">
-                    <h3>"變數"</h3>
+                    <h3>{t("變數")}</h3>
                     <div class="table-wrap" data-tour="debugger-vars">
                         <table class="data">
                             <thead>
                                 <tr>
-                                    <th>"名稱"</th>
-                                    <th>"種類"</th>
-                                    <th>"型別"</th>
-                                    <th>"值（點兩下修改）"</th>
+                                    <th>{t("名稱")}</th>
+                                    <th>{t("種類")}</th>
+                                    <th>{t("型別")}</th>
+                                    <th>{t("值（點兩下修改）")}</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -538,7 +538,7 @@ fn DebugPane(id: String) -> impl IntoView {
                             </tbody>
                         </table>
                     </div>
-                    <h3>"呼叫堆疊"</h3>
+                    <h3>{t("呼叫堆疊")}</h3>
                     <ol class="debug-stack" data-tour="debugger-stack">
                         {move || {
                             let Some(s) = state.get() else { return Vec::new() };
@@ -552,13 +552,11 @@ fn DebugPane(id: String) -> impl IntoView {
                                             <button
                                                 class="btn ghost small"
                                                 class:active=selected
-                                                title="切換到這一層，看它的變數與原始碼"
+                                                title=t("切換到這一層，看它的變數與原始碼")
                                                 on:click=move |_| send(DebugCommand { frame: Some(level), ..command(DebugAction::SelectFrame) })
                                             >
                                                 <span class="mono">{frame.function.clone()}</span>
-                                                " 第 "
-                                                {frame.line}
-                                                " 行"
+                                                {tf(" 第 {0} 行", &[&frame.line])}
                                             </button>
                                             <span class="muted small mono">{frame.args.clone()}</span>
                                         </li>
@@ -574,7 +572,7 @@ fn DebugPane(id: String) -> impl IntoView {
                     state
                         .get()
                         .and_then(|s| s.error)
-                        .map(|text| view! { <p class="notice warn">{text}</p> })
+                        .map(|text| view! { <p class="notice warn">{server_text(&text)}</p> })
                 }}
                 {move || {
                     state
@@ -582,7 +580,7 @@ fn DebugPane(id: String) -> impl IntoView {
                         .and_then(|s| s.result)
                         .map(|result| {
                             view! {
-                                <h3>"結果"</h3>
+                                <h3>{t("結果")}</h3>
                                 <div class="table-wrap">
                                     <table class="data">
                                         <thead>
@@ -606,7 +604,7 @@ fn DebugPane(id: String) -> impl IntoView {
                                         </tbody>
                                     </table>
                                 </div>
-                                {result.truncated.then(|| view! { <p class="muted">"只顯示前 1000 列"</p> })}
+                                {result.truncated.then(|| view! { <p class="muted">{t("只顯示前 1000 列")}</p> })}
                             }
                         })
                 }}
@@ -615,7 +613,7 @@ fn DebugPane(id: String) -> impl IntoView {
                     (!notices.is_empty())
                         .then(|| {
                             view! {
-                                <h3>"通知"</h3>
+                                <h3>{t("通知")}</h3>
                                 <pre class="code">{notices.join("\n")}</pre>
                             }
                         })

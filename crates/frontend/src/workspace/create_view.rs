@@ -1,5 +1,7 @@
 //! 建立精靈：資料表、索引、schema
 
+use crate::i18n::{t, tf};
+use crate::icons::Icon;
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{
     ApiError, CreateApplied, CreateColumn, CreatePreview, CreateRequest, Items, ObjectItem, RoleItem, RowsRequest,
@@ -219,20 +221,20 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
     view! {
         <section class="create-view" data-tour="create-view">
             <header class="object-head">
-                <span class="kind-icon big">"NEW"</span>
+                <span class="object-icon"><Icon name="create" /></span>
                 <div class="object-title">
-                    <h1>"建立物件"</h1>
+                    <h1>{t("建立物件")}</h1>
                     <p class="muted">{link_name} " · " {database}</p>
                 </div>
             </header>
             <nav class="subtabs" data-tour="create-kinds">
-                {kind_button("table", "資料表")} {kind_button("index", "索引")} {kind_button("schema", "Schema")}
+                {kind_button("table", t("資料表"))} {kind_button("index", t("索引"))} {kind_button("schema", "Schema")}
             </nav>
             <div class="create-form">
                 <Show when=move || kind.get() != "schema">{schema_select}</Show>
                 <Show when=move || kind.get() == "index">
                     <label class="field">
-                        <span>"資料表"</span>
+                        <span>{t("資料表")}</span>
                         <select prop:value=move || table.get() on:change=move |e| table.set(event_target_value(&e))>
                             {move || {
                                 tables
@@ -245,21 +247,21 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                     </label>
                 </Show>
                 <label class="field">
-                    <span>"名稱"</span>
+                    <span>{t("名稱")}</span>
                     <input
                         class="mono"
                         prop:value=move || name.get()
                         on:input=move |e| name.set(event_target_value(&e))
                         placeholder=move || match kind.get().as_str() {
-                            "index" => "例如 orders_customer_id_idx",
-                            "schema" => "例如 reporting",
-                            _ => "例如 invoices",
+                            "index" => t("例如 orders_customer_id_idx"),
+                            "schema" => t("例如 reporting"),
+                            _ => t("例如 invoices"),
                         }
                     />
                 </label>
                 <Show when=move || kind.get() == "schema">
                     <label class="field" data-tour="create-schema-owner">
-                        <span>"擁有者（可不填）"</span>
+                        <span>{t("擁有者（可不填）")}</span>
                         <input
                             class="mono"
                             list="create-roles"
@@ -281,12 +283,12 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                     <table class="data create-columns">
                         <thead>
                             <tr>
-                                <th>"欄位名稱"</th>
-                                <th>"型別"</th>
-                                <th>"可為 NULL"</th>
-                                <th>"預設值（SQL 運算式）"</th>
-                                <th>"主鍵"</th>
-                                <th>"自動編號"</th>
+                                <th>{t("欄位名稱")}</th>
+                                <th>{t("型別")}</th>
+                                <th>{t("可為 NULL")}</th>
+                                <th>{t("預設值（SQL 運算式）")}</th>
+                                <th>{t("主鍵")}</th>
+                                <th>{t("自動編號")}</th>
                                 <th></th>
                             </tr>
                         </thead>
@@ -296,7 +298,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                                     <td>
                                         <input
                                             class="mono"
-                                            aria-label="欄位名稱"
+                                            aria-label=t("欄位名稱")
                                             prop:value=move || column.name.get()
                                             on:input=move |e| column.name.set(event_target_value(&e))
                                         />
@@ -304,7 +306,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                                     <td>
                                         <input
                                             class="mono"
-                                            aria-label="型別"
+                                            aria-label=t("型別")
                                             list="create-types"
                                             prop:value=move || column.type_name.get()
                                             on:input=move |e| column.type_name.set(event_target_value(&e))
@@ -314,8 +316,8 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                                     <td>
                                         <input
                                             class="mono"
-                                            aria-label="預設值"
-                                            placeholder="例如 now()"
+                                            aria-label=t("預設值")
+                                            placeholder=t("例如 now()")
                                             prop:value=move || column.default.get()
                                             on:input=move |e| column.default.set(event_target_value(&e))
                                         />
@@ -325,10 +327,10 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                                     <td>
                                         <button
                                             class="btn tiny ghost"
-                                            title="移除這個欄位"
+                                            title=t("移除這個欄位")
                                             on:click=move |_| columns.update(|list| list.retain(|c| c.id != column.id))
                                         >
-                                            "移除"
+                                            {t("移除")}
                                         </button>
                                     </td>
                                 </tr>
@@ -344,12 +346,12 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                         columns.update(|list| list.push(ColumnForm::new(id, "", "text", false)));
                     }
                 >
-                    "新增欄位"
+                    {t("新增欄位")}
                 </button>
             </Show>
 
             <Show when=move || kind.get() == "index">
-                <p class="muted small">"依點選順序組成索引欄位"</p>
+                <p class="muted small">{t("依點選順序組成索引欄位")}</p>
                 <div class="index-columns" data-tour="create-index-cols">
                     {move || {
                         table_columns
@@ -387,10 +389,10 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                     }}
                 </div>
                 <div class="create-form">
-                    {checkbox("唯一（UNIQUE）", unique)}
-                    {checkbox("不鎖表建立（CONCURRENTLY）", concurrently)}
+                    {checkbox(t("唯一（UNIQUE）"), unique)}
+                    {checkbox(t("不鎖表建立（CONCURRENTLY）"), concurrently)}
                     <label class="field">
-                        <span>"索引方法"</span>
+                        <span>{t("索引方法")}</span>
                         <select prop:value=move || method.get() on:change=move |e| method.set(event_target_value(&e))>
                             {["btree", "hash", "gist", "gin", "brin", "spgist"]
                                 .iter()
@@ -404,7 +406,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
             <ErrorBox error=error />
             <div class="actions">
                 <button class="btn" data-tour="create-preview" disabled=move || busy.get() on:click=do_preview>
-                    "預覽語句"
+                    {t("預覽語句")}
                 </button>
             </div>
             {move || {
@@ -415,7 +417,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                             <pre class="code">{sql}</pre>
                             <div class="actions">
                                 <button class="btn primary" disabled=move || busy.get() on:click=do_apply>
-                                    "確認並建立"
+                                    {t("確認並建立")}
                                 </button>
                             </div>
                         }
@@ -427,7 +429,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                     .map(|done| {
                         view! {
                             <p class="notice ok">
-                                {format!("✓ 已建立 {}，重新整理左側清單即可看到", done.qualified_name)}
+                                {tf("✓ 已建立 {0}，重新整理左側清單即可看到", &[&done.qualified_name])}
                             </p>
                         }
                     })

@@ -3,9 +3,12 @@
 
 mod api;
 mod ctx;
+mod diagram;
 mod editor;
 mod grid;
 mod guide;
+mod i18n;
+mod icons;
 mod pages;
 mod prefs;
 mod tour;
@@ -13,6 +16,7 @@ mod proto;
 mod ui;
 mod workspace;
 
+use crate::i18n::t;
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{AuthStage, AuthState};
 
@@ -21,8 +25,23 @@ use crate::pages::{
     shell::Shell,
 };
 
+/// 語系檔下載完才開始畫，避免文字先閃一次原文
 #[component]
 fn App() -> impl IntoView {
+    let ready = RwSignal::new(false);
+    spawn_local(async move {
+        i18n::load(&i18n::saved()).await;
+        ready.set(true);
+    });
+    view! {
+        <Show when=move || ready.get()>
+            <Main />
+        </Show>
+    }
+}
+
+#[component]
+fn Main() -> impl IntoView {
     let ctx = ctx::init();
     let boot_error = RwSignal::new(None::<String>);
 
@@ -36,7 +55,7 @@ fn App() -> impl IntoView {
     move || match ctx.stage.get() {
         None => view! {
             <main class="auth-page">
-                <p class="muted">{move || boot_error.get().unwrap_or_else(|| "連線中…".into())}</p>
+                <p class="muted">{move || boot_error.get().unwrap_or_else(|| t("連線中…").into())}</p>
             </main>
         }
         .into_any(),

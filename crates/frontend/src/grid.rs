@@ -2,8 +2,8 @@
 
 use leptos::{ev, html, prelude::*, wasm_bindgen::JsCast, web_sys};
 
-const ROW_H: f64 = 28.0;
-const COL_W: f64 = 140.0;
+const ROW_H: f64 = 34.0;
+const COL_W: f64 = 170.0;
 /// 捲動區高度上限，低於各瀏覽器的元素高度上限
 const MAX_SCROLL_H: f64 = 8_000_000.0;
 

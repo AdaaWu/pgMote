@@ -1,0 +1,5 @@
+[
+  { "code": "zh-TW", "name": "繁體中文", "match": ["zh-tw", "zh-hant", "zh-hk", "zh-mo"] },
+  { "code": "en", "name": "English", "match": ["en"] },
+  { "code": "zh-CN", "name": "简体中文", "match": ["zh"] }
+]

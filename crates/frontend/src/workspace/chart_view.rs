@@ -1,14 +1,16 @@
 //! 查詢結果圖表：選類別欄與數值欄畫長條圖或折線圖
 
+use crate::i18n::{t, tf};
 use leptos::prelude::*;
+
+use crate::ui::measured;
 
 /// 最多畫的點數
 const MAX_POINTS: usize = 200;
-const WIDTH: f64 = 900.0;
-const HEIGHT: f64 = 320.0;
-const LEFT: f64 = 64.0;
-const BOTTOM: f64 = 64.0;
-const TOP: f64 = 12.0;
+const HEIGHT: f64 = 380.0;
+const LEFT: f64 = 76.0;
+const BOTTOM: f64 = 96.0;
+const TOP: f64 = 14.0;
 
 /// 刻度：取 1、2、5 乘十的次方
 fn ticks(low: f64, high: f64) -> Vec<f64> {
@@ -68,7 +70,7 @@ pub fn ChartView(columns: Vec<String>, rows: Vec<Vec<Option<String>>>) -> impl I
         })
         .collect();
     if numeric.is_empty() {
-        return view! { <p class="notice">"這個結果沒有數值欄，無法畫圖"</p> }.into_any();
+        return view! { <p class="notice">{t("這個結果沒有數值欄，無法畫圖")}</p> }.into_any();
     }
     let category = RwSignal::new((0..columns.len()).find(|c| !numeric.contains(c)).unwrap_or(0));
     let value = RwSignal::new(numeric.iter().copied().find(|c| *c != category.get_untracked()).unwrap_or(numeric[0]));
@@ -76,7 +78,12 @@ pub fn ChartView(columns: Vec<String>, rows: Vec<Vec<Option<String>>>) -> impl I
     let names = StoredValue::new(columns);
     let data = StoredValue::new(rows);
 
+    let canvas = NodeRef::<leptos::html::Div>::new();
+    let size = measured(canvas);
+    let picked = RwSignal::new(None::<(String, f64)>);
+
     let chart = move || {
+        let width = size.get().0.max(320.0);
         let (cat, val) = (category.get(), value.get());
         let points: Vec<(String, f64)> = data.with_value(|rows| {
             rows.iter()
@@ -89,7 +96,7 @@ pub fn ChartView(columns: Vec<String>, rows: Vec<Vec<Option<String>>>) -> impl I
                 .collect()
         });
         if points.is_empty() {
-            return view! { <p class="muted">"選的數值欄沒有資料"</p> }.into_any();
+            return view! { <p class="muted">{t("選的數值欄沒有資料")}</p> }.into_any();
         }
         let low = points.iter().map(|p| p.1).fold(0.0, f64::min);
         let high = points.iter().map(|p| p.1).fold(0.0, f64::max);
@@ -97,16 +104,17 @@ pub fn ChartView(columns: Vec<String>, rows: Vec<Vec<Option<String>>>) -> impl I
         let (bottom_value, top_value) = (marks[0], *marks.last().expect("至少一個刻度"));
         let plot_height = HEIGHT - TOP - BOTTOM;
         let y = move |v: f64| TOP + (top_value - v) / (top_value - bottom_value) * plot_height;
-        let slot = (WIDTH - LEFT - 8.0) / points.len() as f64;
+        let slot = (width - LEFT - 8.0) / points.len() as f64;
         let x = move |i: usize| LEFT + slot * (i as f64 + 0.5);
-        let every = (points.len() / 24).max(1);
+        // 斜放的字至少隔 26 像素才不會疊在一起
+        let every = ((points.len() as f64 * 26.0 / (width - LEFT)).ceil() as usize).max(1);
 
         let grid = marks
             .iter()
             .map(|m| {
                 view! {
-                    <line class="chart-grid" x1=LEFT x2=WIDTH - 8.0 y1=y(*m) y2=y(*m) />
-                    <text class="chart-axis" x=LEFT - 6.0 y=y(*m) + 4.0 text-anchor="end">
+                    <line class="chart-grid" x1=LEFT x2=width - 8.0 y1=y(*m) y2=y(*m) />
+                    <text class="chart-axis" x=LEFT - 6.0 y=y(*m) + 5.0 text-anchor="end">
                         {label(*m)}
                     </text>
                 }
@@ -117,7 +125,7 @@ pub fn ChartView(columns: Vec<String>, rows: Vec<Vec<Option<String>>>) -> impl I
             .enumerate()
             .filter(|(i, _)| i % every == 0)
             .map(|(i, (name, _))| {
-                let (lx, ly) = (x(i), HEIGHT - BOTTOM + 14.0);
+                let (lx, ly) = (x(i), HEIGHT - BOTTOM + 18.0);
                 view! {
                     <text class="chart-axis" x=lx y=ly text-anchor="end" transform=format!("rotate(-35 {lx} {ly})")>
                         {shorten(name)}
@@ -134,11 +142,9 @@ pub fn ChartView(columns: Vec<String>, rows: Vec<Vec<Option<String>>>) -> impl I
             let dots = points
                 .iter()
                 .enumerate()
-                .map(|(i, (name, v))| {
+                .map(|(i, (_, v))| {
                     view! {
-                        <circle class="chart-dot" cx=x(i) cy=y(*v) r="3">
-                            <title>{format!("{name}：{v}")}</title>
-                        </circle>
+                        <circle class="chart-dot" cx=x(i) cy=y(*v) r="4" />
                     }
                 })
                 .collect_view();
@@ -152,33 +158,53 @@ pub fn ChartView(columns: Vec<String>, rows: Vec<Vec<Option<String>>>) -> impl I
             points
                 .iter()
                 .enumerate()
-                .map(|(i, (name, v))| {
+                .map(|(i, (_, v))| {
                     let top = y(*v).min(zero);
                     let height = (y(*v) - zero).abs().max(1.0);
-                    let width = (slot * 0.7).max(1.0);
+                    let bar = (slot * 0.7).clamp(1.0, 64.0);
                     view! {
-                        <rect class="chart-bar" x=x(i) - width / 2.0 y=top width=width height=height rx="2">
-                            <title>{format!("{name}：{v}")}</title>
-                        </rect>
+                        <rect class="chart-bar" x=x(i) - bar / 2.0 y=top width=bar height=height rx="3" />
                     }
                 })
                 .collect_view()
                 .into_any()
         };
+        // 整個直條範圍都能滑過，不用對準細長條
+        let hits = points
+            .iter()
+            .enumerate()
+            .map(|(i, point)| {
+                let point = point.clone();
+                view! {
+                    <rect
+                        class="chart-hit"
+                        x=x(i) - slot / 2.0
+                        y=TOP
+                        width=slot
+                        height=plot_height
+                        on:mouseenter=move |_| picked.set(Some(point.clone()))
+                    />
+                }
+            })
+            .collect_view();
         let total = data.with_value(Vec::len);
         view! {
             <svg
                 class="chart"
-                viewBox=format!("0 0 {WIDTH} {HEIGHT}")
+                width=width
+                height=HEIGHT
+                viewBox=format!("0 0 {width} {HEIGHT}")
+                on:mouseleave=move |_| picked.set(None)
                 role="img"
-                aria-label=names.with_value(|n| format!("{} 依 {} 的圖表", n[val], n[cat]))
+                aria-label=names.with_value(|n| tf("{0} 依 {1} 的圖表", &[&(n[val]), &(n[cat])]))
             >
                 {grid}
-                <line class="chart-base" x1=LEFT x2=WIDTH - 8.0 y1=y(0.0f64.clamp(bottom_value, top_value)) y2=y(0.0f64.clamp(bottom_value, top_value)) />
+                <line class="chart-base" x1=LEFT x2=width - 8.0 y1=y(0.0f64.clamp(bottom_value, top_value)) y2=y(0.0f64.clamp(bottom_value, top_value)) />
                 {marks_view}
                 {labels}
+                {hits}
             </svg>
-            {(total > MAX_POINTS).then(|| view! { <p class="muted small">{format!("只畫前 {MAX_POINTS} 列，共 {total} 列")}</p> })}
+            {(total > MAX_POINTS).then(|| view! { <p class="muted small">{tf("只畫前 {0} 列，共 {1} 列", &[&MAX_POINTS, &total])}</p> })}
         }
             .into_any()
     };
@@ -199,7 +225,7 @@ pub fn ChartView(columns: Vec<String>, rows: Vec<Vec<Option<String>>>) -> impl I
         <div class="chart-view">
             <div class="chart-tools">
                 <label class="inline small-label">
-                    "類別"
+                    {t("類別")}
                     <select
                         prop:value=move || category.get().to_string()
                         on:change=move |e| category.set(event_target_value(&e).parse().unwrap_or(0))
@@ -208,7 +234,7 @@ pub fn ChartView(columns: Vec<String>, rows: Vec<Vec<Option<String>>>) -> impl I
                     </select>
                 </label>
                 <label class="inline small-label">
-                    "數值"
+                    {t("數值")}
                     <select
                         prop:value=move || value.get().to_string()
                         on:change=move |e| value.set(event_target_value(&e).parse().unwrap_or(0))
@@ -216,14 +242,13 @@ pub fn ChartView(columns: Vec<String>, rows: Vec<Vec<Option<String>>>) -> impl I
                         {numeric_options}
                     </select>
                 </label>
-                <button class="nav-btn" class:active=move || kind.get() == "bar" on:click=move |_| kind.set("bar")>
-                    "長條圖"
-                </button>
-                <button class="nav-btn" class:active=move || kind.get() == "line" on:click=move |_| kind.set("line")>
-                    "折線圖"
-                </button>
+                <div class="segmented">
+                    <button class:active=move || kind.get() == "bar" on:click=move |_| kind.set("bar")>{t("長條圖")}</button>
+                    <button class:active=move || kind.get() == "line" on:click=move |_| kind.set("line")>{t("折線圖")}</button>
+                </div>
+                <span class="chart-picked">{move || picked.get().map(|(name, v)| tf("{0}：{1}", &[&name, &v]))}</span>
             </div>
-            {chart}
+            <div class="chart-canvas" node_ref=canvas>{chart}</div>
         </div>
     }
     .into_any()

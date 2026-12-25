@@ -8,8 +8,8 @@ const MONITOR: TourDef = TourDef {
     page: "/server",
     trigger: Trigger::Seen("[data-tour=\"srv-mon-charts\"]"),
     steps: &[
-        Step { target: "srv-mon-charts", title: "即時圖表", body: "切到「監控」分頁，每 2 秒更新一次，圖上有連線數、執行中、每秒交易、快取命中率。命中率太低代表常要讀磁碟。", act: Act::Click("[data-tour-tab=\"monitor\"]") },
-        Step { target: "srv-mon-sessions", title: "Session 清單", body: "列出每個連線正在跑的語句；被鎖擋住的列會標色。勾「顯示閒置與背景程序」可看全部。", act: Act::None },
+        Step { target: "srv-mon-charts", title: "即時圖表", body: "切到「監控」分頁，每 2 秒更新一次，圖上有連線數、執行中、每秒交易、快取命中率，滑過看當時的數值。命中率太低代表常要讀磁碟。", act: Act::Click("[data-tour-tab=\"monitor\"]") },
+        Step { target: "srv-mon-sessions", title: "Session 清單", body: "列出每個連線正在跑的語句；有連線被鎖擋住時，上方會寫出誰擋住誰。勾「顯示閒置與背景程序」可看全部。", act: Act::None },
         Step { target: "srv-mon-sessions", title: "取消與終止", body: "每列有「取消語句」和「終止連線」，終止要再按「確定終止」。這是用來處理卡住的語句，導覽中請不要按。", act: Act::None },
         Step { target: "srv-mon-locks", title: "鎖定與預備交易", body: "「鎖定」表顯示誰拿著或等著哪個物件，「等待中」表示被擋住。下方「預備交易」列出尚未完成的兩階段交易。", act: Act::None },
         Step { target: "srv-mon-log", title: "伺服器日誌", body: "按「讀取最後 64 KiB」看伺服器日誌尾端。伺服器要開 logging_collector 才讀得到，否則會顯示原因。", act: Act::None },

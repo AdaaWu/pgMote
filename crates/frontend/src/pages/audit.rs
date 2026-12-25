@@ -1,5 +1,6 @@
 //! 稽核紀錄頁
 
+use crate::i18n::t;
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, AuditEntry, AuditPage};
 
@@ -44,7 +45,7 @@ const EVENTS: &[(&str, &str)] = &[
 ];
 
 fn event_label(code: &str) -> &str {
-    EVENTS.iter().find(|(key, _)| *key == code).map(|(_, label)| *label).unwrap_or(code)
+    EVENTS.iter().find(|(key, _)| *key == code).map(|(_, label)| t(label)).unwrap_or(code)
 }
 
 #[component]
@@ -85,24 +86,23 @@ pub fn AuditView() -> impl IntoView {
     view! {
         <section class="page">
             <header class="page-head">
-                <h1>"稽核紀錄"</h1>
-                <select aria-label="事件篩選" data-tour="audit-filter" bind:value=event>
-                    {EVENTS.iter().map(|(key, label)| view! { <option value=*key>{*label}</option> }).collect_view()}
+                <div class="page-title"><h1>{t("稽核紀錄")}</h1><PageGuide guide=&AUDIT /></div>
+                <select aria-label=t("事件篩選") data-tour="audit-filter" bind:value=event>
+                    {EVENTS.iter().map(|(key, label)| view! { <option value=*key>{t(label)}</option> }).collect_view()}
                 </select>
             </header>
-            <p class="muted">"紀錄只可新增，不含密碼、SQL 全文與查詢結果。"</p>
-            <PageGuide guide=&AUDIT />
+            <p class="muted">{t("紀錄只可新增，不含密碼、SQL 全文與查詢結果。")}</p>
             <ErrorBox error=error />
             <div class="table-wrap" data-tour="audit-list">
                 <table class="data">
                     <thead>
                         <tr>
-                            <th>"時間"</th>
-                            <th>"事件"</th>
-                            <th>"結果"</th>
-                            <th>"來源位址"</th>
-                            <th>"連線"</th>
-                            <th>"對象"</th>
+                            <th>{t("時間")}</th>
+                            <th>{t("事件")}</th>
+                            <th>{t("結果")}</th>
+                            <th>{t("來源位址")}</th>
+                            <th>{t("連線")}</th>
+                            <th>{t("對象")}</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -112,7 +112,7 @@ pub fn AuditView() -> impl IntoView {
                                 <td>{event_label(&entry.event).to_owned()}</td>
                                 <td>
                                     <span class=if entry.outcome == "ok" { "tag ok" } else { "tag fail" }>
-                                        {if entry.outcome == "ok" { "成功" } else { "失敗" }}
+                                        {if entry.outcome == "ok" { t("成功") } else { t("失敗") }}
                                     </span>
                                 </td>
                                 <td class="mono">{entry.client_ip.clone()}</td>
@@ -123,12 +123,12 @@ pub fn AuditView() -> impl IntoView {
                     </tbody>
                 </table>
                 <Show when=move || entries.with(Vec::is_empty) && !busy.get()>
-                    <p class="empty">"沒有符合的紀錄。"</p>
+                    <p class="empty">{t("沒有符合的紀錄。")}</p>
                 </Show>
             </div>
             <Show when=move || next.get().is_some()>
                 <button class="btn" disabled=move || busy.get() on:click=move |_| load(next.get_untracked())>
-                    "載入更舊的紀錄"
+                    {t("載入更舊的紀錄")}
                 </button>
             </Show>
         </section>

@@ -1,6 +1,9 @@
 //! 各功能頁的說明手冊：能做什麼、怎麼開始、注意事項
 
-use leptos::prelude::*;
+use crate::i18n::t;
+use leptos::{ev, prelude::*};
+
+use crate::icons::Icon;
 
 /// 一頁的說明內容
 pub struct Guide {
@@ -52,20 +55,21 @@ pub const DEBUGGER: Guide = Guide {
 
 pub const WORKSPACE: Guide = Guide {
     abilities: &[
-        "左側物件樹瀏覽資料庫、schema、資料表等物件，Ctrl+K 搜尋物件與指令",
-        "點物件後用「資料」「SQL 定義」「相依關係」「操作」分頁查看與修改；資料表另有「匯入匯出」",
-        "連線下的「SQL」開 SQL 分頁，可執行、取消、看執行計畫、匯出 CSV 與 JSON",
-        "「建立」精靈建立資料表、索引、schema；「精靈」建立使用者並產生存取規則",
+        "「總覽」用地圖看整個資料庫：方塊越大資料越多，顏色越深讀取越多，並列出需要留意的地方",
+        "左側物件樹依用途分類，點物件看「資料」「結構」「相依關係」「SQL 定義」；修改在「操作」，資料表另有「匯入匯出」",
+        "上方搜尋（Ctrl+K）直接找物件、功能頁與指令",
+        "連線下有四個按鈕：「SQL」寫查詢、「建立」新增資料表與索引、「使用者」新增帳號與權限、「規則」看誰能連入",
     ],
     steps: &[
         "左側按「新增」填連線資料（只想用一次就按「臨時」）",
-        "點連線開啟，再展開資料庫與 schema",
-        "點物件看內容，或按連線下的「SQL」開 SQL 分頁",
+        "點連線開啟，右邊會出現這個資料庫的總覽",
+        "點地圖上的資料表或左側的物件看內容，或按連線下的「SQL」開 SQL 分頁",
     ],
     notes: &[
-        "其他頁（備份還原、伺服器、ERD、結構比對、終端機）都要先在這裡開啟連線",
+        "其他頁（關聯圖、結構比對、終端機、伺服器、備份還原）都要先在這裡開啟連線",
         "「操作」分頁會先預覽語句，確認才執行；刪除與 TRUNCATE 無法復原",
         "臨時連線不會儲存，關閉後要重新填寫",
+        "連線側欄右邊的邊線可以拖曳調整寬度，點兩下還原；左上的按鈕可收起",
         "SQL 分頁用 Ctrl+Enter 執行游標所在語句，Ctrl+Shift+Enter 執行全部",
     ],
 };
@@ -77,7 +81,7 @@ pub const AUDIT: Guide = Guide {
         "用右上角的事件篩選只看某一類事件",
     ],
     steps: &[
-        "從頂列進入「稽核紀錄」，預設列出最新的紀錄",
+        "從左側功能列進入「稽核紀錄」，預設列出最新的紀錄",
         "需要時用事件篩選縮小範圍",
         "按「載入更舊的紀錄」往前翻",
     ],
@@ -90,13 +94,13 @@ pub const AUDIT: Guide = Guide {
 pub const JOBS: Guide = Guide {
     abilities: &[
         "列出維護、匯入匯出、備份還原等背景程序與狀態",
-        "點一列在下方看伺服器輸出",
+        "點一筆展開伺服器輸出",
         "執行中的程序可按「終止」；已結束的可按「清除」",
     ],
     steps: &[
         "在工作區「操作」分頁執行 VACUUM 等維護，或到「備份還原」開始備份",
         "回到「背景程序」頁看進度",
-        "點該列讀取輸出與錯誤訊息",
+        "點那一筆看輸出與錯誤訊息",
     ],
     notes: &[
         "登出後清單清空",
@@ -117,7 +121,7 @@ pub const BACKUPS: Guide = Guide {
         "在備份檔清單按「還原…」，選目標資料庫後按「開始還原」",
     ],
     notes: &[
-        "主機要裝好 PostgreSQL 用戶端工具；頁面上方顯示「找不到」就無法備份或還原",
+        "主機要裝好 PostgreSQL 用戶端工具；「建立備份」下方顯示「找不到」就無法備份或還原",
         "全域物件與整台伺服器只能用純文字 SQL，純文字備份還原時整份執行",
         "勾「先刪除同名物件」會先刪掉目標資料庫的同名物件，無法復原",
         "「刪除」備份檔無法復原",
@@ -126,14 +130,14 @@ pub const BACKUPS: Guide = Guide {
 
 pub const SERVER: Guide = Guide {
     abilities: &[
-        "「監控」分頁：連線數、每秒交易、快取命中率折線圖，與 session、鎖定、預備交易",
+        "「監控」分頁：連線數、每秒交易、快取命中率即時圖，滑過看當時的數值；連線額度、鎖定與被擋住的連線",
         "「監控」分頁：可取消語句、終止連線，讀取伺服器日誌（需開啟 logging_collector）",
         "「參數」分頁：搜尋參數、看生效方式，修改後先預覽語句再套用",
         "「操作」分頁：重載設定、建立還原點、暫停與恢復 WAL 重播、變更連線的登入密碼",
         "「遠端設定檔」分頁：經 SSH 讀取、編輯、預覽差異並套用存取規則檔與參數檔",
     ],
     steps: &[
-        "先在工作區開啟連線，到這頁上方選連線",
+        "先在工作區開啟連線，在這頁右上角選連線",
         "切到要用的分頁",
         "改參數或設定檔時，先按「預覽語句」或「預覽差異」，確認後才套用",
     ],
@@ -148,8 +152,9 @@ pub const SERVER: Guide = Guide {
 pub const ERD: Guide = Guide {
     abilities: &[
         "畫出所選 schema 的資料表、欄位、主鍵、外鍵與關聯線",
-        "拖曳表頭移動資料表，「重新排列」恢復預設排版",
-        "「匯出 SVG」下載圖檔（匯出尚未實測）",
+        "依參照方向由左到右排列：左邊是被參照的表，右邊是參照它的表",
+        "拖曳表頭移動資料表，「重新排列」恢復預設排版；可縮放或看整張圖",
+        "「匯出 SVG」下載圖檔，放進文件或簡報",
         "用文字描述新表與關聯，預覽語句後建立",
     ],
     steps: &[
@@ -161,7 +166,6 @@ pub const ERD: Guide = Guide {
     notes: &[
         "虛線框是其他 schema 被參照的表",
         "「建立」直接在資料庫執行，請先用「預覽語句」檢查；任何一句失敗整批回復",
-        "「匯出 SVG」還沒實測，圖檔可能不完整",
     ],
 };
 
@@ -187,17 +191,18 @@ pub const COMPARE: Guide = Guide {
 
 pub const PREFS: Guide = Guide {
     abilities: &[
+        "選語系：繁體中文、English、简体中文",
         "選主題：跟隨系統、淺色、深色",
         "設定查詢結果列數上限（100 到 100000）",
         "設定存到伺服器，換瀏覽器登入也沿用",
     ],
     steps: &[
-        "按頂列「偏好設定」",
+        "按右上角「設定」，選「偏好設定」",
         "選主題，立即套用",
-        "輸入列數上限，按「儲存」",
+        "選語系或輸入列數上限，按「儲存」",
     ],
     notes: &[
-        "列數上限要按「儲存」才生效，下一次執行查詢起適用",
+        "語系與列數上限要按「儲存」才生效；列數上限從下一次執行查詢起適用",
         "結果超過上限的列會捨棄，並提示結果不完整",
     ],
 };
@@ -208,7 +213,7 @@ pub const PASSWORD: Guide = Guide {
         "需輸入目前的密碼，新密碼輸入兩次確認",
     ],
     steps: &[
-        "按頂列「變更密碼」",
+        "按右上角「設定」，選「變更密碼」",
         "填目前的密碼與兩次新密碼",
         "按「變更密碼」，之後用新密碼重新登入",
     ],
@@ -218,20 +223,60 @@ pub const PASSWORD: Guide = Guide {
     ],
 };
 
-/// 可收合的說明手冊；children 放這頁專屬的互動內容
+/// 標題旁的 ⓘ：滑過顯示說明手冊，點一下固定；children 放這頁專屬的互動內容
 #[component]
-pub fn PageGuide(guide: &'static Guide, #[prop(optional)] open: bool, #[prop(optional)] children: Option<Children>) -> impl IntoView {
-    let list = |items: &'static [&'static str]| items.iter().map(|item| view! { <li>{*item}</li> }).collect_view();
+pub fn PageGuide(guide: &'static Guide, #[prop(optional)] children: Option<Children>) -> impl IntoView {
+    let pinned = RwSignal::new(false);
+    let hover = RwSignal::new(false);
+    let shown = move || pinned.get() || hover.get();
+    let button = NodeRef::<leptos::html::Button>::new();
+    let close = move || {
+        pinned.set(false);
+        hover.set(false);
+    };
+    let outside = window_event_listener(ev::mousedown, move |_| close());
+    let escape = window_event_listener(ev::keydown, move |event| {
+        if event.key() == "Escape" && shown() {
+            close();
+            if let Some(button) = button.get_untracked() {
+                let _ = button.focus();
+            }
+        }
+    });
+    on_cleanup(move || {
+        outside.remove();
+        escape.remove();
+    });
+    let list = |items: &'static [&'static str]| items.iter().map(|item| view! { <li>{t(item)}</li> }).collect_view();
     view! {
-        <details class="page-guide" open=open>
-            <summary>"說明手冊：這頁能做什麼"</summary>
-            <h3>"能做什麼"</h3>
-            <ul class="plain">{list(guide.abilities)}</ul>
-            <h3>"怎麼開始"</h3>
-            <ol class="plain">{list(guide.steps)}</ol>
-            {children.map(|c| c())}
-            <h3>"注意"</h3>
-            <ul class="plain">{list(guide.notes)}</ul>
-        </details>
+        <div
+            class="guide"
+            on:mouseenter=move |_| hover.set(true)
+            on:mouseleave=move |_| hover.set(false)
+            on:mousedown=|event| event.stop_propagation()
+        >
+            <button
+                node_ref=button
+                type="button"
+                class="guide-btn"
+                class:active=move || pinned.get()
+                aria-label=t("說明手冊：這頁能做什麼")
+                aria-expanded=move || shown().to_string()
+                on:click=move |_| pinned.update(|value| *value = !*value)
+            >
+                <Icon name="info" />
+            </button>
+            <div class="guide-pop" class:hidden=move || !shown()>
+                <div class="guide-body" role="note">
+                    <h3>{t("能做什麼")}</h3>
+                    <ul class="plain">{list(guide.abilities)}</ul>
+                    <h3>{t("怎麼開始")}</h3>
+                    <ol class="plain">{list(guide.steps)}</ol>
+                    {children.map(|c| c())}
+                    <h3>{t("注意")}</h3>
+                    <ul class="plain">{list(guide.notes)}</ul>
+                </div>
+            </div>
+        </div>
     }
 }

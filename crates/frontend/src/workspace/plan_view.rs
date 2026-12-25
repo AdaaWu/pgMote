@@ -1,5 +1,6 @@
 //! 執行計畫：圖形、表格、統計三種檢視
 
+use crate::i18n::{t, tf};
 use std::collections::BTreeMap;
 
 use leptos::prelude::*;
@@ -71,7 +72,7 @@ fn walk(value: &Value, depth: usize, out: &mut Vec<Node>) {
             })
         })
         .collect::<Vec<_>>()
-        .join("；");
+        .join(t("；"));
     let loops = num(value, "Actual Loops").unwrap_or(1.0);
     let total_time = num(value, "Actual Total Time").map(|t| t * loops);
     let children: Vec<&Value> =
@@ -111,7 +112,7 @@ fn parse(json: &str) -> Option<Plan> {
 }
 
 fn ms(value: f64) -> String {
-    format!("{value:.3} 毫秒")
+    tf("{0} 毫秒", &[&format!("{:.3}", value)])
 }
 
 /// 每個節點的份量：有實際時間用自己花的時間，否則用估計成本
@@ -122,7 +123,7 @@ fn weight(node: &Node) -> f64 {
 #[component]
 pub fn PlanView(json: String, analyze: bool) -> impl IntoView {
     let Some(plan) = parse(&json) else {
-        return view! { <p class="notice error">"✕ 無法解讀執行計畫"</p> }.into_any();
+        return view! { <p class="notice error">{t("✕ 無法解讀執行計畫")}</p> }.into_any();
     };
     let mode = RwSignal::new("graph");
     let total: f64 = plan.nodes.iter().map(weight).sum::<f64>().max(f64::EPSILON);
@@ -146,11 +147,11 @@ pub fn PlanView(json: String, analyze: bool) -> impl IntoView {
                             <span class="plan-title mono">{node.title.clone()}</span>
                             <span class="muted small">
                                 {match node.self_time {
-                                    Some(t) => format!("自身 {} · {share:.0}%", ms(t)),
-                                    None => format!("自身成本 {:.1} · {share:.0}%", node.self_cost),
+                                    Some(t) => tf("自身 {0} · {1}%", &[&ms(t), &format!("{:.0}", share)]),
+                                    None => tf("自身成本 {0} · {1}%", &[&format!("{:.1}", node.self_cost), &format!("{:.0}", share)]),
                                 }}
                             </span>
-                            {misestimate.then(|| view! { <span class="tag warn" title="估計列數與實際差十倍以上">"估計偏差"</span> })}
+                            {misestimate.then(|| view! { <span class="tag warn" title=t("估計列數與實際差十倍以上")>{t("估計偏差")}</span> })}
                         </div>
                         {(!node.detail.is_empty()).then(|| view! { <div class="plan-detail mono small">{node.detail.clone()}</div> })}
                     </div>
@@ -165,14 +166,14 @@ pub fn PlanView(json: String, analyze: bool) -> impl IntoView {
                 <table class="data plan-table">
                     <thead>
                         <tr>
-                            <th>"節點"</th>
-                            <th>"估計列數"</th>
-                            <th>"實際列數"</th>
-                            <th>"次數"</th>
-                            <th>"成本"</th>
-                            <th>"總時間"</th>
-                            <th>"自身時間"</th>
-                            <th>"佔比"</th>
+                            <th>{t("節點")}</th>
+                            <th>{t("估計列數")}</th>
+                            <th>{t("實際列數")}</th>
+                            <th>{t("次數")}</th>
+                            <th>{t("成本")}</th>
+                            <th>{t("總時間")}</th>
+                            <th>{t("自身時間")}</th>
+                            <th>{t("佔比")}</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -220,7 +221,7 @@ pub fn PlanView(json: String, analyze: bool) -> impl IntoView {
         }
         // 根節點的緩衝數已含全部子節點
         let (hit, read) = list.first().map_or((0.0, 0.0), |n| (n.shared_hit, n.shared_read));
-        let unit = if analyze { "時間" } else { "成本" };
+        let unit = if analyze { t("時間") } else { t("成本") };
         let rows = |map: BTreeMap<String, (usize, f64)>| {
             let mut entries: Vec<_> = map.into_iter().collect();
             entries.sort_by(|a, b| b.1.1.total_cmp(&a.1.1));
@@ -240,32 +241,32 @@ pub fn PlanView(json: String, analyze: bool) -> impl IntoView {
         view! {
             <div class="plan-stats">
                 <p>
-                    {planning.map(|t| format!("規劃 {} · ", ms(t)))}
-                    {execution.map(|t| format!("執行 {} · ", ms(t)))}
-                    {format!("{} 個節點", list.len())}
-                    {analyze.then(|| format!(" · 共用緩衝命中 {hit:.0} 頁、從磁碟讀取 {read:.0} 頁"))}
+                    {planning.map(|t| tf("規劃 {0} · ", &[&ms(t)]))}
+                    {execution.map(|t| tf("執行 {0} · ", &[&ms(t)]))}
+                    {tf("{0} 個節點", &[&list.len()])}
+                    {analyze.then(|| tf(" · 共用緩衝命中 {0} 頁、從磁碟讀取 {1} 頁", &[&format!("{:.0}", hit), &format!("{:.0}", read)]))}
                 </p>
-                <h3>"依節點類型"</h3>
+                <h3>{t("依節點類型")}</h3>
                 <div class="table-wrap">
                     <table class="data">
                         <thead>
                             <tr>
-                                <th>"類型"</th>
-                                <th>"數量"</th>
-                                <th>{format!("{unit}佔比")}</th>
+                                <th>{t("類型")}</th>
+                                <th>{t("數量")}</th>
+                                <th>{tf("{0}佔比", &[&unit])}</th>
                             </tr>
                         </thead>
                         <tbody>{rows(by_type)}</tbody>
                     </table>
                 </div>
-                <h3>"依資料表"</h3>
+                <h3>{t("依資料表")}</h3>
                 <div class="table-wrap">
                     <table class="data">
                         <thead>
                             <tr>
-                                <th>"資料表"</th>
-                                <th>"掃描次數"</th>
-                                <th>{format!("{unit}佔比")}</th>
+                                <th>{t("資料表")}</th>
+                                <th>{t("掃描次數")}</th>
+                                <th>{tf("{0}佔比", &[&unit])}</th>
                             </tr>
                         </thead>
                         <tbody>{rows(by_table)}</tbody>
@@ -279,17 +280,17 @@ pub fn PlanView(json: String, analyze: bool) -> impl IntoView {
         <div class="plan-view">
             <nav class="subtabs">
                 <button class="nav-btn" class:active=move || mode.get() == "graph" on:click=move |_| mode.set("graph")>
-                    "圖形"
+                    {t("圖形")}
                 </button>
                 <button class="nav-btn" class:active=move || mode.get() == "table" on:click=move |_| mode.set("table")>
-                    "表格"
+                    {t("表格")}
                 </button>
                 <button class="nav-btn" class:active=move || mode.get() == "stats" on:click=move |_| mode.set("stats")>
-                    "統計"
+                    {t("統計")}
                 </button>
                 <span class="spacer"></span>
                 <span class="muted small">
-                    {if analyze { "實際執行後已復原；長條是各節點自身花的時間" } else { "未實際執行；長條是估計成本" }}
+                    {if analyze { t("實際執行後已復原；長條是各節點自身花的時間") } else { t("未實際執行；長條是估計成本") }}
                 </span>
             </nav>
             {move || match mode.get() {

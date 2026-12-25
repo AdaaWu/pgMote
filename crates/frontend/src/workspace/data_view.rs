@@ -1,5 +1,6 @@
 //! 資料表資料：分頁瀏覽、過濾排序與編輯
 
+use crate::i18n::{t, tf, server_text};
 use leptos::{ev, html, prelude::*, task::spawn_local};
 use pgmote_shared::{
     ApiError, DataRow, EditsDone, EditsRequest, RowChange, RowFilter, RowsRequest, SortKey, TableRows,
@@ -78,7 +79,7 @@ fn collect_changes(rows: &[EdRow], columns: &[EdColumn], key: &[String]) -> Resu
                     continue;
                 };
                 if serde_json::from_str::<serde_json::Value>(text).is_err() {
-                    return Err(format!("第 {} 列的「{}」不是合法的 JSON", number + 1, column.name));
+                    return Err(tf("第 {0} 列的「{1}」不是合法的 JSON", &[&(number + 1), &column.name]));
                 }
             }
         }
@@ -153,7 +154,7 @@ fn Cell(row: EdRow, index: usize, column: EdColumn, editing: RwSignal<Option<(us
             class="cell"
             class:changed=move || row.with_value(|r| r.changed(index))
             class:readonly=!can_edit
-            title=move || if can_edit { "點兩下編輯" } else { "這一格不能編輯" }
+            title=move || if can_edit { t("點兩下編輯") } else { t("這一格不能編輯") }
             on:dblclick=move |_| {
                 if can_edit && !row.with_value(|r| r.deleted.get_untracked()) {
                     editing.set(Some(here));
@@ -183,7 +184,7 @@ fn Cell(row: EdRow, index: usize, column: EdColumn, editing: RwSignal<Option<(us
                             />
                             <button
                                 class="btn tiny"
-                                title="設為 NULL"
+                                title=t("設為 NULL")
                                 on:mousedown=move |e| {
                                     e.prevent_default();
                                     commit(None);
@@ -199,7 +200,7 @@ fn Cell(row: EdRow, index: usize, column: EdColumn, editing: RwSignal<Option<(us
                         (r.current.with(|v| v[index].clone()), r.touched.with(|t| t[index]), r.cut.contains(&index))
                     });
                     match value {
-                        None if is_new && !touched => view! { <span class="muted">"預設"</span> }.into_any(),
+                        None if is_new && !touched => view! { <span class="muted">{t("預設")}</span> }.into_any(),
                         None => view! { <span class="null">"NULL"</span> }.into_any(),
                         Some(text) if cut => view! { <span class="cut">{text} "…"</span> }.into_any(),
                         Some(text) => view! { <span>{text}</span> }.into_any(),
@@ -311,19 +312,19 @@ pub fn DataEditor(
 
     view! {
         <div class="data-editor">
-            {readonly_reason.map(|reason| view! { <p class="notice warn">"🔒 " {reason}</p> })}
+            {readonly_reason.map(|reason| view! { <p class="notice warn">{server_text(&reason)}</p> })}
             <Show when=move || !readonly>
                 <div class="data-toolbar" data-tour="data-toolbar">
                     <button class="btn small" on:click=add_row>
-                        "新增列"
+                        {t("新增列")}
                     </button>
                     <span class="spacer"></span>
-                    <span class="muted small">{move || format!("{} 列待儲存", count.get())}</span>
+                    <span class="muted small">{move || tf("{0} 列待儲存", &[&count.get()])}</span>
                     <button class="btn small ghost" disabled=move || count.get() == 0 || busy.get() on:click=discard>
-                        "放棄變更"
+                        {t("放棄變更")}
                     </button>
                     <button class="btn small primary" data-tour="data-save" disabled=move || count.get() == 0 || busy.get() on:click=save>
-                        {move || if busy.get() { "儲存中…" } else { "儲存變更" }}
+                        {move || if busy.get() { t("儲存中…") } else { t("儲存變更") }}
                     </button>
                 </div>
             </Show>
@@ -372,15 +373,15 @@ pub fn DataEditor(
                                                 <button
                                                     class="btn tiny ghost"
                                                     on:click=move |_| deleted.update(|d| *d = !*d)
-                                                    title=move || if deleted.get() { "取消刪除" } else { "刪除這一列" }
+                                                    title=move || if deleted.get() { t("取消刪除") } else { t("刪除這一列") }
                                                 >
                                                     {move || {
                                                         if deleted.get() {
-                                                            "復原"
+                                                            t("復原")
                                                         } else if is_new {
-                                                            "移除"
+                                                            t("移除")
                                                         } else {
-                                                            "刪除"
+                                                            t("刪除")
                                                         }
                                                     }}
                                                 </button>
@@ -406,10 +407,10 @@ fn op_label(op: &str) -> &'static str {
         "gt" => ">",
         "le" => "≤",
         "ge" => "≥",
-        "like" => "符合（LIKE）",
-        "ilike" => "符合，不分大小寫",
-        "null" => "是 NULL",
-        _ => "不是 NULL",
+        "like" => t("符合（LIKE）"),
+        "ilike" => t("符合，不分大小寫"),
+        "null" => t("是 NULL"),
+        _ => t("不是 NULL"),
     }
 }
 
@@ -480,7 +481,7 @@ pub fn DataView(link_id: String, db: String, oid: u32) -> impl IntoView {
         <div class="data-view">
             <div class="data-filters" data-tour="data-filters">
                 <select
-                    aria-label="過濾欄位"
+                    aria-label=t("過濾欄位")
                     on:change=move |e| filter_column.set(event_target_value(&e))
                     prop:value=move || filter_column.get()
                 >
@@ -496,13 +497,13 @@ pub fn DataView(link_id: String, db: String, oid: u32) -> impl IntoView {
                         })
                     }}
                 </select>
-                <select aria-label="比較方式" on:change=move |e| filter_op.set(event_target_value(&e))>
+                <select aria-label=t("比較方式") on:change=move |e| filter_op.set(event_target_value(&e))>
                     {OPS.iter().map(|op| view! { <option value=*op>{op_label(op)}</option> }).collect_view()}
                 </select>
                 <input
                     class="mono"
-                    placeholder="比較值"
-                    aria-label="比較值"
+                    placeholder=t("比較值")
+                    aria-label=t("比較值")
                     prop:value=move || filter_value.get()
                     disabled=move || filter_op.get().contains("null")
                     on:input=move |e| filter_value.set(event_target_value(&e))
@@ -513,7 +514,7 @@ pub fn DataView(link_id: String, db: String, oid: u32) -> impl IntoView {
                     }
                 />
                 <button class="btn small" disabled=locked on:click=move |_| add_filter(())>
-                    "加入條件"
+                    {t("加入條件")}
                 </button>
                 {move || {
                     filters
@@ -532,7 +533,7 @@ pub fn DataView(link_id: String, db: String, oid: u32) -> impl IntoView {
                                     <span class="mono">{text}</span>
                                     <button
                                         class="chip-x"
-                                        title="移除條件"
+                                        title=t("移除條件")
                                         disabled=locked
                                         on:click=move |_| {
                                             filters.update(|list| {
@@ -550,18 +551,19 @@ pub fn DataView(link_id: String, db: String, oid: u32) -> impl IntoView {
                 }}
                 <span class="spacer"></span>
                 <Show when=locked>
-                    <span class="muted small">"有未儲存的變更，翻頁與過濾暫停"</span>
+                    <span class="muted small">{t("有未儲存的變更，翻頁與過濾暫停")}</span>
                 </Show>
+                <div class="pager">
                 <button class="btn small ghost" disabled=move || locked() || offset.get() == 0 on:click=move |_| offset.update(|o| *o = (*o - PAGE).max(0))>
-                    "上一頁"
+                    {t("上一頁")}
                 </button>
                 <span class="muted small">
                     {move || {
                         let shown = data.with(|d| d.as_ref().map_or(0, |d| d.rows.len())) as i64;
                         if shown == 0 {
-                            "沒有資料".to_owned()
+                            t("沒有資料").to_owned()
                         } else {
-                            format!("第 {}–{} 列", offset.get() + 1, offset.get() + shown)
+                            tf("第 {0}–{1} 列", &[&(offset.get() + 1), &(offset.get() + shown)])
                         }
                     }}
                 </span>
@@ -570,11 +572,12 @@ pub fn DataView(link_id: String, db: String, oid: u32) -> impl IntoView {
                     disabled=move || locked() || !data.with(|d| d.as_ref().is_some_and(|d| d.has_more))
                     on:click=move |_| offset.update(|o| *o += PAGE)
                 >
-                    "下一頁"
+                    {t("下一頁")}
                 </button>
                 <button class="btn small ghost" disabled=locked on:click=move |_| load()>
-                    {move || if loading.get() { "載入中…" } else { "重新整理" }}
+                    {move || if loading.get() { t("載入中…") } else { t("重新整理") }}
                 </button>
+                </div>
             </div>
             {move || {
                 saved
@@ -582,12 +585,7 @@ pub fn DataView(link_id: String, db: String, oid: u32) -> impl IntoView {
                     .map(|done| {
                         view! {
                             <p class="notice ok">
-                                {format!(
-                                    "✓ 已儲存：新增 {}、修改 {}、刪除 {} 列",
-                                    done.inserted,
-                                    done.updated,
-                                    done.deleted,
-                                )}
+                                {tf("✓ 已儲存：新增 {0}、修改 {1}、刪除 {2} 列", &[&done.inserted, &done.updated, &done.deleted])}
                             </p>
                         }
                     })

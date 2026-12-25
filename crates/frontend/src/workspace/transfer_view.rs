@@ -1,5 +1,6 @@
 //! 資料表匯入匯出子分頁
 
+use crate::i18n::{t, tf};
 use gloo_net::http::Request;
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::ApiError;
@@ -7,7 +8,7 @@ use serde::Deserialize;
 use wasm_bindgen::JsCast;
 
 use super::ObjectRef;
-use crate::{api, ui::ErrorBox};
+use crate::{api, icons::Icon, ui::ErrorBox};
 
 #[derive(Deserialize)]
 struct Imported {
@@ -67,33 +68,33 @@ fn option_fields(options: Options) -> impl IntoView {
     view! {
         <div class="create-form" data-tour="transfer-options">
             <label class="field">
-                <span>"格式"</span>
+                <span>{t("格式")}</span>
                 <select prop:value=move || options.format.get() on:change=move |e| options.format.set(event_target_value(&e))>
                     <option value="csv">"CSV"</option>
-                    <option value="text">"文字（Tab 分隔）"</option>
+                    <option value="text">{t("文字（Tab 分隔）")}</option>
                 </select>
             </label>
             <label class="field">
-                <span>"分隔符號（\\t 代表 Tab）"</span>
+                <span>{t("分隔符號（\\t 代表 Tab）")}</span>
                 <input class="mono" prop:value=move || options.delimiter.get() on:input=move |e| options.delimiter.set(event_target_value(&e)) />
             </label>
             <label class="field">
-                <span>"編碼"</span>
+                <span>{t("編碼")}</span>
                 <select prop:value=move || options.encoding.get() on:change=move |e| options.encoding.set(event_target_value(&e))>
                     {ENCODINGS.iter().map(|e| view! { <option value=*e>{*e}</option> }).collect_view()}
                 </select>
             </label>
             <label class="field">
-                <span>"欄位（逗號分隔，留空全部）"</span>
+                <span>{t("欄位（逗號分隔，留空全部）")}</span>
                 <input class="mono" prop:value=move || options.columns.get() on:input=move |e| options.columns.set(event_target_value(&e)) />
             </label>
             <label class="field">
-                <span>"代表 NULL 的字串"</span>
+                <span>{t("代表 NULL 的字串")}</span>
                 <input class="mono" prop:value=move || options.null.get() on:input=move |e| options.null.set(event_target_value(&e)) />
             </label>
             <label class="check">
                 <input type="checkbox" prop:checked=move || options.header.get() on:change=move |e| options.header.set(event_target_checked(&e)) />
-                "第一行是欄名（CSV）"
+                {t("第一行是欄名（CSV）")}
             </label>
         </div>
     }
@@ -133,20 +134,20 @@ pub fn TransferView(object: ObjectRef) -> impl IntoView {
         done.set(None);
         let file = file_input.get().and_then(|input| input.files()).and_then(|files| files.get(0));
         let Some(file) = file else {
-            error.set(Some(ApiError { code: "no_file".into(), message: "請先選擇檔案".into(), ..ApiError::default() }));
+            error.set(Some(ApiError { code: "no_file".into(), message: t("請先選擇檔案").into(), ..ApiError::default() }));
             return;
         };
         let url = format!("{}/import?{}&on_error={}", base.get_value(), import_options.query(), on_error.get_untracked());
         busy.set(true);
         spawn_local(async move {
-            let network = || ApiError { code: "network".into(), message: "無法連到 pgMote 伺服器".into(), ..ApiError::default() };
+            let network = || ApiError { code: "network".into(), message: t("無法連到 pgMote 伺服器").into(), ..ApiError::default() };
             let sent = match Request::post(&url).header("Content-Type", "application/octet-stream").body(file) {
                 Ok(request) => request.send().await.map_err(|_| network()),
                 Err(_) => Err(network()),
             };
             match sent {
                 Ok(response) if response.ok() => match response.json::<Imported>().await {
-                    Ok(found) => done.set(Some(format!("✓ 已匯入 {} 列", found.rows))),
+                    Ok(found) => done.set(Some(tf("✓ 已匯入 {0} 列", &[&found.rows]))),
                     Err(_) => error.set(Some(network())),
                 },
                 Ok(response) => error.set(Some(api::error_of(response).await)),
@@ -157,36 +158,40 @@ pub fn TransferView(object: ObjectRef) -> impl IntoView {
     };
 
     view! {
-        <div class="ops-panel" data-tour="transfer-panel">
-            <h3>"匯出"</h3>
-            {option_fields(export_options)}
-            <div class="actions">
-                <button class="btn primary" data-tour="transfer-download" on:click=do_export>"下載檔案"</button>
-            </div>
+        <div class="card-grid" data-tour="transfer-panel">
+            <section class="panel">
+                <h2 class="with-icon"><Icon name="download" />{t("匯出")}</h2>
+                {option_fields(export_options)}
+                <div class="actions">
+                    <button class="btn primary" data-tour="transfer-download" on:click=do_export>{t("下載檔案")}</button>
+                </div>
+            </section>
             {can_import
                 .then(|| {
                     view! {
-                        <h3 data-tour="transfer-import">"匯入"</h3>
-                        <p class="muted small">"任一列出錯時預設整批不寫入；PostgreSQL 17 以上可改為略過錯誤列。"</p>
-                        <label class="field">
-                            <span>"檔案"</span>
-                            <input type="file" accept=".csv,.txt,.tsv,text/csv,text/plain" node_ref=file_input />
-                        </label>
-                        {option_fields(import_options)}
-                        <label class="field">
-                            <span>"遇到錯誤的列"</span>
-                            <select prop:value=move || on_error.get() on:change=move |e| on_error.set(event_target_value(&e))>
-                                <option value="stop">"停止，整批不寫入"</option>
-                                <option value="ignore">"略過該列（PG 17+）"</option>
-                            </select>
-                        </label>
-                        <ErrorBox error=error />
-                        <div class="actions">
-                            <button class="btn primary" disabled=move || busy.get() on:click=do_import>
-                                {move || if busy.get() { "匯入中…" } else { "開始匯入" }}
-                            </button>
-                        </div>
-                        {move || done.get().map(|text| view! { <p class="notice ok">{text}</p> })}
+                        <section class="panel">
+                            <h2 class="with-icon" data-tour="transfer-import"><Icon name="upload" />{t("匯入")}</h2>
+                            <p class="muted">{t("任一列出錯時預設整批不寫入；PostgreSQL 17 以上可改為略過錯誤列。")}</p>
+                            <label class="field">
+                                <span>{t("檔案")}</span>
+                                <input type="file" accept=".csv,.txt,.tsv,text/csv,text/plain" node_ref=file_input />
+                            </label>
+                            {option_fields(import_options)}
+                            <label class="field">
+                                <span>{t("遇到錯誤的列")}</span>
+                                <select prop:value=move || on_error.get() on:change=move |e| on_error.set(event_target_value(&e))>
+                                    <option value="stop">{t("停止，整批不寫入")}</option>
+                                    <option value="ignore">{t("略過該列（PG 17+）")}</option>
+                                </select>
+                            </label>
+                            <ErrorBox error=error />
+                            <div class="actions">
+                                <button class="btn primary" disabled=move || busy.get() on:click=do_import>
+                                    {move || if busy.get() { t("匯入中…") } else { t("開始匯入") }}
+                                </button>
+                            </div>
+                            {move || done.get().map(|text| view! { <p class="notice ok">{text}</p> })}
+                        </section>
                     }
                 })}
         </div>

@@ -7,6 +7,7 @@ mod pages;
 mod server;
 mod workspace;
 
+use crate::i18n::{t, tf};
 use leptos::{ev, prelude::*};
 use wasm_bindgen::JsCast;
 
@@ -381,35 +382,35 @@ pub fn TourOverlay(tour: Tour) -> impl IntoView {
                     current()
                         .map(|(run, def, step, total)| {
                             let count = if run.full {
-                                format!("完整導覽 · 第 {} / {} 章 · 第 {} / {} 步", run.chapter + 1, total, run.step + 1, def.steps.len())
+                                tf("完整導覽 · 第 {0} / {1} 章 · 第 {2} / {3} 步", &[&(run.chapter + 1), &total, &(run.step + 1), &def.steps.len()])
                             } else {
-                                format!("第 {} / {} 步", run.step + 1, def.steps.len())
+                                tf("第 {0} / {1} 步", &[&(run.step + 1), &def.steps.len()])
                             };
                             let last = run.step + 1 == def.steps.len() && (!run.full || run.chapter + 1 == total);
                             // 第一次登入的歡迎頁提供完整導覽
                             let offer_full = !run.full && run.chapter == 0 && run.step == 0;
                             let can_back = run.step > 0 || (run.full && run.chapter > 0);
                             view! {
-                                <p class="tour-count">{def.title} " · " {count}</p>
-                                <h3>{step.title}</h3>
-                                <p>{step.body}</p>
+                                <p class="tour-count">{t(def.title)} " · " {count}</p>
+                                <h3>{t(step.title)}</h3>
+                                <p>{t(step.body)}</p>
                                 <div class="tour-actions">
                                     <button class="btn ghost small" on:click=move |_| tour.skip()>
-                                        "略過"
+                                        {t("略過")}
                                     </button>
                                     <span class="spacer"></span>
                                     <Show when=move || can_back>
                                         <button class="btn small" on:click=move |_| tour.back()>
-                                            "上一步"
+                                            {t("上一步")}
                                         </button>
                                     </Show>
                                     <Show when=move || offer_full>
                                         <button class="btn small" on:click=move |_| tour.start(true, 0)>
-                                            "完整導覽"
+                                            {t("完整導覽")}
                                         </button>
                                     </Show>
                                     <button class="btn primary small" on:click=move |_| tour.next()>
-                                        {if last { "完成" } else { "下一步" }}
+                                        {if last { t("完成") } else { t("下一步") }}
                                     </button>
                                 </div>
                             }
@@ -418,7 +419,7 @@ pub fn TourOverlay(tour: Tour) -> impl IntoView {
             </div>
         </Show>
         <Show when=move || tour.catalog.get()>
-            <Modal title="新手教學" on_close=move |_| tour.catalog.set(false)>
+            <Modal title=t("新手教學") on_close=move |_| tour.catalog.set(false)>
                 <TourCatalog tour=tour />
             </Modal>
         </Show>
@@ -433,16 +434,16 @@ fn TourCatalog(tour: Tour) -> impl IntoView {
     let total = all.len();
     view! {
         <div class="tour-catalog">
-            <p class="muted">"完整導覽會帶你依序走過全部功能，需要時自動切頁、開啟連線與物件；只做不改資料的動作。"</p>
+            <p class="muted">{t("完整導覽會帶你依序走過全部功能，需要時自動切頁、開啟連線與物件；只做不改資料的動作。")}</p>
             <div class="actions left">
                 {match resume {
                     Some(chapter) if chapter > 0 => {
                         view! {
                             <button class="btn primary" on:click=move |_| tour.start(true, chapter)>
-                                {format!("繼續完整導覽（第 {} / {total} 章）", chapter + 1)}
+                                {tf("繼續完整導覽（第 {0} / {1} 章）", &[&(chapter + 1), &total])}
                             </button>
                             <button class="btn" on:click=move |_| tour.start(true, 0)>
-                                "從頭開始"
+                                {t("從頭開始")}
                             </button>
                         }
                             .into_any()
@@ -450,14 +451,14 @@ fn TourCatalog(tour: Tour) -> impl IntoView {
                     _ => {
                         view! {
                             <button class="btn primary" on:click=move |_| tour.start(true, 0)>
-                                {format!("開始完整導覽（{total} 章）")}
+                                {tf("開始完整導覽（{0} 章）", &[&total])}
                             </button>
                         }
                             .into_any()
                     }
                 }}
             </div>
-            <h3>"單獨看一章"</h3>
+            <h3>{t("單獨看一章")}</h3>
             <ol class="tour-chapters">
                 {all
                     .into_iter()
@@ -465,12 +466,12 @@ fn TourCatalog(tour: Tour) -> impl IntoView {
                     .map(|(index, def)| {
                         view! {
                             <li>
-                                <span>{def.title}</span>
+                                <span>{t(def.title)}</span>
                                 <span class="muted small">
-                                    {if is_done(def.key) { "✓ 看過" } else { "未看" }}
+                                    {if is_done(def.key) { t("✓ 看過") } else { t("未看") }}
                                 </span>
                                 <button class="btn small" on:click=move |_| tour.start(false, index)>
-                                    "看這章"
+                                    {t("看這章")}
                                 </button>
                             </li>
                         }

@@ -1,5 +1,6 @@
 //! 結構比對頁：比較兩個 schema，列出差異並產生同步腳本（只產生，不執行）
 
+use crate::i18n::{t, sql_comments};
 use std::collections::HashMap;
 
 use leptos::{prelude::*, task::spawn_local};
@@ -11,31 +12,21 @@ use wasm_bindgen::JsCast;
 
 use crate::{
     api,
+    diagram::{self, Card, Line, Mark, Point},
     guide::{PageGuide, COMPARE},
     ctx::navigate,
-    ui::{ErrorBox, copy_text, download},
-    workspace::Ws,
+    icons::{Icon, KindIcon},
+    ui::{ErrorBox, NeedLink, copy_text, download},
+    workspace::{Ws, kind_label},
 };
-
-const WIDTH: f64 = 260.0;
-const HEAD: f64 = 26.0;
-const ROW: f64 = 18.0;
-
-fn esc(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
-
-fn height(columns: usize) -> f64 {
-    HEAD + ROW * columns.max(1) as f64 + 6.0
-}
 
 /// 圖上的顏色：只有來源有用強調色、只有目標有用危險色、不同用琥珀色、相同用灰色
 fn status_color(status: &str) -> &'static str {
     match status {
-        "only_source" => "#b6a4f5",
-        "only_target" => "#f87171",
-        "different" => "#e0b341",
-        _ => "#888888",
+        "only_source" => "var(--accent)",
+        "only_target" => "var(--danger)",
+        "different" => "var(--warn)",
+        _ => "var(--muted)",
     }
 }
 
@@ -43,93 +34,56 @@ fn visible(diagram: &CompareDiagram, show_same: bool) -> Vec<&pgmote_shared::Com
     diagram.tables.iter().filter(|t| show_same || t.status != "same").collect()
 }
 
-/// 初始位置：排成方格
-fn grid_layout(diagram: &CompareDiagram, show_same: bool) -> HashMap<String, (f64, f64)> {
+fn grid_layout(diagram: &CompareDiagram, show_same: bool) -> HashMap<String, Point> {
     let tables = visible(diagram, show_same);
-    let per_row = (tables.len() as f64).sqrt().ceil().max(1.0) as usize;
-    let mut positions = HashMap::new();
-    let mut y = 20.0;
-    for chunk in tables.chunks(per_row) {
-        let tallest = chunk.iter().map(|t| height(t.columns.len())).fold(0.0, f64::max);
-        for (i, table) in chunk.iter().enumerate() {
-            positions.insert(table.name.clone(), (20.0 + i as f64 * (WIDTH + 80.0), y));
-        }
-        y += tallest + 60.0;
-    }
-    positions
+    let place = |name: &str| tables.iter().position(|table| table.name == name);
+    let sizes = tables.iter().map(|table| table.columns.len()).collect::<Vec<_>>();
+    let edges = diagram.relations.iter().filter_map(|r| Some((place(&r.from)?, place(&r.to)?))).collect::<Vec<_>>();
+    tables.iter().map(|table| table.name.clone()).zip(diagram::layout(&sizes, &edges)).collect()
 }
 
 fn render(
     diagram: &CompareDiagram,
-    positions: &HashMap<String, (f64, f64)>,
+    positions: &HashMap<String, Point>,
     show_same: bool,
     selected: Option<&str>,
 ) -> String {
-    let mut w: f64 = 400.0;
-    let mut h: f64 = 200.0;
     let mut body = String::new();
     let tables = visible(diagram, show_same);
     for relation in &diagram.relations {
-        let find = |name: &str| tables.iter().find(|t| t.name == name).and_then(|t| positions.get(&t.name).map(|p| (t, *p)));
-        let (Some((_, (fx, fy))), Some((_, (tx, ty)))) = (find(&relation.from), find(&relation.to)) else { continue };
-        let (ay, by) = (fy + HEAD + ROW / 2.0, ty + HEAD + ROW / 2.0);
-        let (x1, x2) = if fx + WIDTH < tx { (fx + WIDTH, tx) } else if tx + WIDTH < fx { (fx, tx + WIDTH) } else { (fx + WIDTH, tx + WIDTH) };
-        let bend = if (x1 - x2).abs() < WIDTH { x1.max(x2) + 40.0 } else { (x1 + x2) / 2.0 };
-        let color = status_color(&relation.status);
-        body.push_str(&format!(
-            r##"<path fill="none" stroke="{color}" stroke-width="1.5" d="M{x1:.0},{ay:.0} C{bend:.0},{ay:.0} {bend:.0},{by:.0} {x2:.0},{by:.0}"><title>{}</title></path><circle fill="{color}" cx="{x2:.0}" cy="{by:.0}" r="3"/>"##,
-            esc(&relation.name)
-        ));
-    }
-    for table in tables {
-        let Some(&(x, y)) = positions.get(&table.name) else { continue };
-        let th = height(table.columns.len());
-        w = w.max(x + WIDTH + 20.0);
-        h = h.max(y + th + 20.0);
-        let color = status_color(&table.status);
-        let stroke_w = if selected == Some(table.name.as_str()) { 3 } else { 1 };
-        let weight = if table.status == "same" { "400" } else { "700" };
-        body.push_str(&format!(
-            r##"<g data-name="{}"><rect x="{x:.0}" y="{y:.0}" width="{WIDTH}" height="{th:.0}" rx="6" fill="#1e1e2a" stroke="{color}" stroke-width="{stroke_w}"/><rect x="{x:.0}" y="{y:.0}" width="{WIDTH}" height="{HEAD}" rx="6" fill="#2c2850"/><text fill="{color}" font-family="sans-serif" font-size="13" font-weight="{weight}" x="{:.0}" y="{:.0}">{}</text>"##,
-            esc(&table.name),
-            x + 8.0,
-            y + 17.0,
-            esc(&table.name)
-        ));
-        for (i, column) in table.columns.iter().enumerate() {
-            let cy = y + HEAD + ROW * (i as f64 + 1.0);
-            let fill = if column.status == "same" { "#bbbbbb" } else { status_color(&column.status) };
-            let mark = if column.pk { "🔑 " } else { "" };
-            // 型別放不下時截斷，避免和欄位名稱重疊；等寬字約 7 與 6.6 像素
-            let name_w = (column.name.chars().count() + if column.pk { 3 } else { 0 }) as f64 * 7.3;
-            let room = ((WIDTH - 28.0 - name_w) / 6.7).max(1.0) as usize;
-            let type_text = if column.type_name.chars().count() > room {
-                format!("{}…", column.type_name.chars().take(room.saturating_sub(1)).collect::<String>())
-            } else {
-                column.type_name.clone()
-            };
-            body.push_str(&format!(
-                r##"<text fill="{fill}" font-family="monospace" font-size="12" x="{:.0}" y="{cy:.0}">{}{}</text><text fill="{fill}" font-family="monospace" font-size="11" x="{:.0}" y="{cy:.0}" text-anchor="end">{}</text>"##,
-                x + 8.0,
-                mark,
-                esc(&column.name),
-                x + WIDTH - 8.0,
-                esc(&type_text)
-            ));
+        let find = |name: &str| tables.iter().find(|table| table.name == name).and_then(|table| positions.get(&table.name));
+        if let (Some(from), Some(to)) = (find(&relation.from), find(&relation.to)) {
+            body.push_str(&diagram::link(&relation.name, status_color(&relation.status), *from, 0, *to, 0));
         }
-        body.push_str("</g>");
     }
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w:.0}" height="{h:.0}" viewBox="0 0 {w:.0} {h:.0}"><rect width="{w:.0}" height="{h:.0}" fill="#14141c"/>{body}</svg>"##
-    )
+    for table in &tables {
+        let Some(at) = positions.get(&table.name) else { continue };
+        let lines = table.columns.iter().map(|column| Line {
+            mark: if column.pk { Mark::Key } else { Mark::None },
+            name: &column.name,
+            type_name: &column.type_name,
+            color: if column.status == "same" { "var(--text)" } else { status_color(&column.status) },
+        });
+        let card = Card {
+            id: table.name.clone(),
+            title: table.name.clone(),
+            color: status_color(&table.status),
+            stroke_width: if selected == Some(table.name.as_str()) { 4 } else { 2 },
+            dashed: false,
+            lines: lines.collect(),
+        };
+        body.push_str(&diagram::card(&card, *at));
+    }
+    let size = diagram::extent(tables.iter().filter_map(|table| Some((*positions.get(&table.name)?, table.columns.len()))));
+    diagram::svg(size, 1.0, &body)
 }
 
 fn status_text(status: &str) -> &'static str {
     match status {
-        "only_source" => "只有來源有",
-        "only_target" => "只有目標有",
-        "different" => "不同",
-        _ => "相同",
+        "only_source" => t("只有來源有"),
+        "only_target" => t("只有目標有"),
+        "different" => t("不同"),
+        _ => t("相同"),
     }
 }
 
@@ -142,6 +96,7 @@ fn SidePicker(
     db: RwSignal<String>,
     schema: RwSignal<String>,
 ) -> impl IntoView {
+    let ws = expect_context::<Ws>();
     let databases = RwSignal::new(Vec::<DatabaseItem>::new());
     let schemas = RwSignal::new(Vec::<SchemaItem>::new());
     Effect::new(move |_| {
@@ -154,7 +109,8 @@ fn SidePicker(
         spawn_local(async move {
             if let Ok(list) = api::get::<Items<DatabaseItem>>(&format!("/api/links/{}/databases", api::enc(&id))).await {
                 let list: Vec<_> = list.items.into_iter().filter(|d| d.can_connect && !d.is_template).collect();
-                db.set(list.first().map(|d| d.name.clone()).unwrap_or_default());
+                let wanted = ws.preferred_db(&id).filter(|name| list.iter().any(|d| d.name == *name));
+                db.set(wanted.or_else(|| list.first().map(|d| d.name.clone())).unwrap_or_default());
                 databases.set(list);
             }
         });
@@ -179,13 +135,13 @@ fn SidePicker(
         <fieldset class="compare-side">
             <legend>{title}</legend>
             <label class="field">
-                <span>"連線"</span>
+                <span>{t("連線")}</span>
                 <select prop:value=move || link.get() on:change=move |e| link.set(event_target_value(&e))>
                     {move || links.get().into_iter().map(|l| view! { <option value=l.id.clone()>{l.name.clone()}</option> }).collect_view()}
                 </select>
             </label>
             <label class="field">
-                <span>"資料庫"</span>
+                <span>{t("資料庫")}</span>
                 <select prop:value=move || db.get() on:change=move |e| db.set(event_target_value(&e))>
                     {move || databases.get().into_iter().map(|d| view! { <option value=d.name.clone()>{d.name.clone()}</option> }).collect_view()}
                 </select>
@@ -215,6 +171,7 @@ fn sql_pane(title: &'static str, sql: Option<String>, missing: &'static str) -> 
 #[component]
 pub fn CompareView() -> impl IntoView {
     let links = RwSignal::new(Vec::<LinkInfo>::new());
+    let loaded = RwSignal::new(false);
     let (src_link, src_db, src_schema) = (RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()));
     let (dst_link, dst_db, dst_schema) = (RwSignal::new(String::new()), RwSignal::new(String::new()), RwSignal::new(String::new()));
     let include_drops = RwSignal::new(false);
@@ -234,11 +191,14 @@ pub fn CompareView() -> impl IntoView {
 
     spawn_local(async move {
         if let Ok(list) = api::get::<Items<LinkInfo>>("/api/links").await {
-            let first = list.items.first().map(|l| l.id.clone()).unwrap_or_default();
-            src_link.set(first.clone());
-            dst_link.set(first);
+            let first = ws.preferred_link(&list.items);
+            // 開了兩條以上連線時，目標預設成另一條
+            let other = list.items.iter().map(|l| l.id.clone()).find(|id| *id != first);
+            dst_link.set(other.unwrap_or_else(|| first.clone()));
+            src_link.set(first);
             links.set(list.items);
         }
+        loaded.set(true);
     });
 
     let run = move |_| {
@@ -309,8 +269,8 @@ pub fn CompareView() -> impl IntoView {
     };
     let on_down = move |e: leptos::ev::MouseEvent| {
         let Some(target) = e.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return };
-        let Ok(Some(group)) = target.closest("[data-name]") else { return };
-        let Some(name) = group.get_attribute("data-name") else { return };
+        let Ok(Some(group)) = target.closest("[data-card]") else { return };
+        let Some(name) = group.get_attribute("data-card") else { return };
         if let Some((x, y)) = positions.with_untracked(|p| p.get(&name).copied()) {
             e.prevent_default();
             dragging.set(Some((name, e.client_x(), e.client_y(), x, y)));
@@ -339,16 +299,18 @@ pub fn CompareView() -> impl IntoView {
         }
         dragging.set(None);
     };
-    let script = move || result.with(|r| r.as_ref().map(|r| r.script.clone()).unwrap_or_default());
+    let script = move || result.with(|r| r.as_ref().map(|r| sql_comments(&r.script)).unwrap_or_default());
 
     view! {
         <div class="page wide compare-page">
-            <h2>"結構比對"</h2>
-            <PageGuide guide=&COMPARE />
-            {move || links.with(|l| l.is_empty()).then(|| view! { <p class="muted">"請先在工作區開啟連線。"</p> })}
+            <div class="page-title"><h1>{t("結構比對")}</h1><PageGuide guide=&COMPARE /></div>
+            <Show when=move || loaded.get() && links.with(Vec::is_empty)>
+                <NeedLink />
+            </Show>
             <div class="compare-sides" data-tour="compare-sides">
-                <SidePicker title="來源" links=links link=src_link db=src_db schema=src_schema />
-                <SidePicker title="目標" links=links link=dst_link db=dst_db schema=dst_schema />
+                <SidePicker title=t("來源") links=links link=src_link db=src_db schema=src_schema />
+                <span class="compare-arrow" title=t("比對結果是讓目標變成和來源一樣")><Icon name="next" /></span>
+                <SidePicker title=t("目標") links=links link=dst_link db=dst_db schema=dst_schema />
             </div>
             <div class="actions left">
                 <label class="inline" data-tour="compare-drops">
@@ -357,7 +319,7 @@ pub fn CompareView() -> impl IntoView {
                         prop:checked=move || include_drops.get()
                         on:change=move |e| include_drops.set(event_target_checked(&e))
                     />
-                    <span>"包含刪除語句"</span>
+                    <span>{t("包含刪除語句")}</span>
                 </label>
                 <button
                     class="btn primary"
@@ -365,7 +327,7 @@ pub fn CompareView() -> impl IntoView {
                     prop:disabled=move || running.get() || src_schema.with(String::is_empty) || dst_schema.with(String::is_empty)
                     on:click=run
                 >
-                    {move || if running.get() { "比對中…" } else { "比對" }}
+                    {move || if running.get() { t("比對中…") } else { t("比對") }}
                 </button>
             </div>
             <ErrorBox error=error />
@@ -374,20 +336,38 @@ pub fn CompareView() -> impl IntoView {
                     r.as_ref().map(|r| {
                         let s = &r.summary;
                         view! {
-                            <p class="compare-summary">
-                                <span class="compare-count only_source">{format!("只有來源有 {}", s.only_source)}</span>
-                                <span class="compare-count only_target">{format!("只有目標有 {}", s.only_target)}</span>
-                                <span class="compare-count different">{format!("不同 {}", s.different)}</span>
-                                <span class="compare-count same">{format!("相同 {}", s.same)}</span>
-                            </p>
+                            <div class="compare-summary">
+                                {[("only_source", t("只有來源有"), s.only_source), ("only_target", t("只有目標有"), s.only_target), ("different", t("不同"), s.different), ("same", t("相同"), s.same)]
+                                    .into_iter()
+                                    .map(|(status, label, count)| {
+                                        view! {
+                                            <div class=format!("compare-stat {status}")>
+                                                <span class="fact-value">{count}</span>
+                                                <span>{label}</span>
+                                            </div>
+                                        }
+                                    })
+                                    .collect_view()}
+                            </div>
+                            {(s.only_source + s.only_target + s.different == 0).then(|| view! {
+                                <p class="notice ok with-icon"><Icon name="check" />{t("兩邊結構相同，不需要同步。")}</p>
+                            })}
                         }
                     })
                 })
             }}
             <Show when=move || result.with(Option::is_some)>
                 <div class="actions left">
-                    <button class="btn" class:primary=move || !graph.get() on:click=move |_| graph.set(false)>"清單"</button>
-                    <button class="btn" class:primary=move || graph.get() on:click=move |_| graph.set(true)>"圖"</button>
+                    <div class="segmented" role="group" aria-label=t("顯示方式")>
+                        <button class:active=move || !graph.get() on:click=move |_| graph.set(false)>
+                            <Icon name="index" />
+                            {t("清單")}
+                        </button>
+                        <button class:active=move || graph.get() on:click=move |_| graph.set(true)>
+                            <Icon name="erd" />
+                            {t("圖")}
+                        </button>
+                    </div>
                     <Show when=move || graph.get()>
                         <label class="inline">
                             <input
@@ -395,39 +375,40 @@ pub fn CompareView() -> impl IntoView {
                                 prop:checked=move || show_same.get()
                                 on:change=move |e| show_same.set(event_target_checked(&e))
                             />
-                            <span>"顯示相同"</span>
+                            <span>{t("顯示相同")}</span>
                         </label>
                     </Show>
                 </div>
                 <Show when=move || graph.get()>
-                    <p class="muted small">"拖曳方塊可移動，點方塊在下方看該物件的定義；紫色只有來源有、紅色只有目標有、琥珀色不同、灰色相同。"</p>
+                    <p class="muted small">{t("拖曳方塊可移動，點方塊在下方看該物件的定義；紫色只有來源有、紅色只有目標有、琥珀色不同、灰色相同。")}</p>
                     <div class="compare-canvas" on:mousedown=on_down on:mousemove=on_move on:mouseup=on_up on:mouseleave=on_up inner_html=svg></div>
                 </Show>
-                <label class="field" class:hidden=move || graph.get()>
-                    <span>"篩選"</span>
+                <label class="field compare-filter" class:hidden=move || graph.get()>
+                    <span>{t("篩選")}</span>
                     <select prop:value=move || filter.get() on:change=move |e| filter.set(event_target_value(&e))>
-                        <option value="diff">"有差異的（隱藏相同）"</option>
-                        <option value="all">"全部"</option>
-                        <option value="only_source">"只有來源有"</option>
-                        <option value="only_target">"只有目標有"</option>
-                        <option value="different">"不同"</option>
-                        <option value="same">"相同"</option>
+                        <option value="diff">{t("有差異的（隱藏相同）")}</option>
+                        <option value="all">{t("全部")}</option>
+                        <option value="only_source">{t("只有來源有")}</option>
+                        <option value="only_target">{t("只有目標有")}</option>
+                        <option value="different">{t("不同")}</option>
+                        <option value="same">{t("相同")}</option>
                     </select>
                 </label>
-                <table class="compare-list" class:hidden=move || graph.get()>
+                <div class="table-wrap">
+                <table class="data" class:hidden=move || graph.get()>
                     <thead>
                         <tr>
-                            <th>"種類"</th>
-                            <th>"名稱"</th>
-                            <th>"狀態"</th>
-                            <th>"破壞性"</th>
+                            <th>{t("種類")}</th>
+                            <th>{t("名稱")}</th>
+                            <th>{t("狀態")}</th>
+                            <th>{t("破壞性")}</th>
                         </tr>
                     </thead>
                     <tbody>
                         {move || {
                             let list = rows();
                             if list.is_empty() {
-                                return view! { <tr><td colspan="4" class="muted">"沒有符合的物件"</td></tr> }.into_any();
+                                return view! { <tr><td colspan="4" class="muted">{t("沒有符合的物件")}</td></tr> }.into_any();
                             }
                             list.into_iter()
                                 .map(|(n, i)| {
@@ -438,10 +419,15 @@ pub fn CompareView() -> impl IntoView {
                                             class:selected=move || selected.get() == Some(n)
                                             on:click=move |_| selected.set(Some(n))
                                         >
-                                            <td>{i.kind.clone()}</td>
+                                            <td>
+                                                <span class="with-icon">
+                                                    <KindIcon kind=i.kind.clone() />
+                                                    {kind_label(&i.kind)}
+                                                </span>
+                                            </td>
                                             <td>{i.name.clone()}</td>
                                             <td><span class=format!("compare-count {status}")>{status_text(&i.status)}</span></td>
-                                            <td>{if i.destructive { "是" } else { "" }}</td>
+                                            <td>{if i.destructive { t("是") } else { "" }}</td>
                                         </tr>
                                     }
                                 })
@@ -450,6 +436,7 @@ pub fn CompareView() -> impl IntoView {
                         }}
                     </tbody>
                 </table>
+                </div>
                 {move || {
                     selected
                         .get()
@@ -458,14 +445,14 @@ pub fn CompareView() -> impl IntoView {
                             let statements = i.statements.join("\n");
                             view! {
                                 <div class="compare-detail">
-                                    <h3>{format!("{} {}", i.kind, i.name)}</h3>
+                                    <h3 class="with-icon"><KindIcon kind=i.kind.clone() />{format!("{} {}", kind_label(&i.kind), i.name)}</h3>
                                     <div class="compare-panes">
-                                        {sql_pane("來源", i.source_sql.clone(), "來源沒有這個物件")}
-                                        {sql_pane("目標", i.target_sql.clone(), "目標沒有這個物件")}
+                                        {sql_pane(t("來源"), i.source_sql.clone(), t("來源沒有這個物件"))}
+                                        {sql_pane(t("目標"), i.target_sql.clone(), t("目標沒有這個物件"))}
                                     </div>
-                                    <h4>"讓目標變成和來源一樣的語句"</h4>
+                                    <h4>{t("讓目標變成和來源一樣的語句")}</h4>
                                     {if statements.is_empty() {
-                                        view! { <p class="muted">"沒有需要執行的語句"</p> }.into_any()
+                                        view! { <p class="muted">{t("沒有需要執行的語句")}</p> }.into_any()
                                     } else {
                                         view! { <pre class="code">{statements}</pre> }.into_any()
                                     }}
@@ -473,7 +460,7 @@ pub fn CompareView() -> impl IntoView {
                             }
                         })
                 }}
-                <h3>"同步腳本"</h3>
+                <h3>{t("同步腳本")}</h3>
                 <div class="actions left">
                     <button
                         class="btn"
@@ -482,9 +469,9 @@ pub fn CompareView() -> impl IntoView {
                             copied.set(true);
                         }
                     >
-                        {move || if copied.get() { "已複製" } else { "複製" }}
+                        {move || if copied.get() { t("已複製") } else { t("複製") }}
                     </button>
-                    <button class="btn" on:click=move |_| download("schema-sync.sql", "text/plain", &script())>"下載"</button>
+                    <button class="btn" on:click=move |_| download("schema-sync.sql", "text/plain", &script())>{t("下載")}</button>
                     <button
                         class="btn"
                         on:click=move |_| {
@@ -493,9 +480,9 @@ pub fn CompareView() -> impl IntoView {
                             navigate("/");
                         }
                     >
-                        "在 SQL 分頁開啟"
+                        {t("在 SQL 分頁開啟")}
                     </button>
-                    <span class="muted small">"腳本不會自動執行，請貼到 SQL 分頁檢查後再跑"</span>
+                    <span class="muted small">{t("腳本不會自動執行，請貼到 SQL 分頁檢查後再跑")}</span>
                 </div>
                 <textarea class="code compare-script" rows="14" readonly prop:value=script></textarea>
             </Show>

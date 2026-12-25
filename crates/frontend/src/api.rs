@@ -1,5 +1,6 @@
 //! 呼叫後端 API
 
+use crate::i18n::{t, tf, server_text};
 use gloo_net::http::{Request, Response};
 use pgmote_shared::{ApiError, Empty};
 use serde::{Serialize, de::DeserializeOwned};
@@ -12,13 +13,32 @@ fn local_error(code: &str, message: &str) -> ApiError {
     ApiError { code: code.into(), message: message.into(), ..ApiError::default() }
 }
 
+/// 伺服器的訊息換成目前語系；資料庫的原始訊息不翻
+fn localize(error: &mut ApiError) {
+    error.message = server_text(&error.message);
+    error.hint = error.hint.take().map(|text| server_text(&text));
+    for text in &mut error.details {
+        *text = server_text(text);
+    }
+    for field in &mut error.fields {
+        field.message = server_text(&field.message);
+    }
+    if let Some(diagnosis) = &mut error.diagnosis {
+        diagnosis.message = server_text(&diagnosis.message);
+        for step in &mut diagnosis.steps {
+            *step = server_text(step);
+        }
+    }
+}
+
 /// 把非 2xx 的回應轉成錯誤；登入狀態失效時回到登入頁
 pub async fn error_of(response: Response) -> ApiError {
     let status = response.status();
-    let error = response
+    let mut error = response
         .json::<ApiError>()
         .await
-        .unwrap_or_else(|_| local_error("http_error", &format!("伺服器回應 {status}")));
+        .unwrap_or_else(|_| local_error("http_error", &tf("伺服器回應 {0}", &[&status])));
+    localize(&mut error);
     if status == 401 && error.code == "unauthenticated" {
         ctx::session_lost();
     }
@@ -26,11 +46,11 @@ pub async fn error_of(response: Response) -> ApiError {
 }
 
 async fn finish<T: DeserializeOwned>(sent: Result<Response, gloo_net::Error>) -> ApiResult<T> {
-    let response = sent.map_err(|_| local_error("network", "無法連到 pgMote 伺服器，請確認它還在執行"))?;
+    let response = sent.map_err(|_| local_error("network", t("無法連到 pgMote 伺服器，請確認它還在執行")))?;
     if !response.ok() {
         return Err(error_of(response).await);
     }
-    response.json::<T>().await.map_err(|_| local_error("bad_response", "伺服器的回應格式不符"))
+    response.json::<T>().await.map_err(|_| local_error("bad_response", t("伺服器的回應格式不符")))
 }
 
 pub async fn get<T: DeserializeOwned>(url: &str) -> ApiResult<T> {
@@ -41,7 +61,7 @@ async fn with_body<B: Serialize, T: DeserializeOwned>(
     builder: gloo_net::http::RequestBuilder,
     body: &B,
 ) -> ApiResult<T> {
-    let request = builder.json(body).map_err(|_| local_error("bad_request", "請求內容無法編碼"))?;
+    let request = builder.json(body).map_err(|_| local_error("bad_request", t("請求內容無法編碼")))?;
     finish(request.send().await).await
 }
 
@@ -72,11 +92,11 @@ pub async fn post_lines<B: Serialize>(
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::JsFuture;
 
-    let network = || local_error("network", "無法連到 pgMote 伺服器，請確認它還在執行");
+    let network = || local_error("network", t("無法連到 pgMote 伺服器，請確認它還在執行"));
     let request = Request::post(url)
         .abort_signal(signal)
         .json(body)
-        .map_err(|_| local_error("bad_request", "請求內容無法編碼"))?;
+        .map_err(|_| local_error("bad_request", t("請求內容無法編碼")))?;
     let response = request.send().await.map_err(|_| network())?;
     if !response.ok() {
         return Err(error_of(response).await);

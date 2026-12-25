@@ -1,14 +1,17 @@
-//! 物件定義分頁：SQL 定義與相依關係
+//! 物件分頁：資料、結構、相依關係、SQL 定義、操作與匯入匯出
 
+use crate::i18n::{sql_comments, t};
+use crate::icons::KindIcon;
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, DdlApplied, Definition, Dependencies, DependencyItem};
 
 use super::{
     ObjectRef, TabKind, Ws,
     data_view::DataView,
+    flow::{Flow, FlowItem, FlowSide},
     ops_view::{OpsPanel, has_ops},
+    structure_view::StructureView,
     transfer_view::TransferView,
-    tree::kind_icon,
 };
 use crate::{
     api,
@@ -18,107 +21,59 @@ use crate::{
 
 pub fn kind_label(kind: &str) -> &'static str {
     match kind {
-        "database" => "資料庫",
+        "database" => t("資料庫"),
         "schema" => "Schema",
-        "table" => "資料表",
-        "view" => "檢視",
-        "index" => "索引",
-        "function" => "函式",
-        "role" => "角色",
-        "sequence" => "序列",
-        "type" => "型別",
+        "table" => t("資料表"),
+        "view" => t("檢視"),
+        "index" => t("索引"),
+        "function" => t("函式"),
+        "procedure" => t("程序"),
+        "trigger_function" => t("觸發函式"),
+        "role" => t("角色"),
+        "sequence" => t("序列"),
+        "type" => t("型別"),
         "domain" => "Domain",
-        "extension" => "擴充套件",
-        "matview" => "具體化檢視",
-        "constraint" => "約束",
-        "rule" => "規則",
-        "tablespace" => "表空間",
-        "collation" => "定序",
-        "cast" => "轉型",
-        "statistics" => "擴充統計",
-        "trigger" => "觸發器",
-        "event_trigger" => "事件觸發器",
-        "language" => "程序語言",
-        "policy" => "原則",
-        "publication" => "發布",
-        "subscription" => "訂閱",
-        "fdw" => "外部資料包裝器",
-        "foreign_server" => "外部伺服器",
-        "foreign_table" => "外部資料表",
-        "user_mapping" => "使用者對應",
-        "ts_config" => "全文檢索設定",
-        "ts_dictionary" => "全文檢索字典",
-        "ts_parser" => "全文檢索解析器",
-        "ts_template" => "全文檢索樣板",
-        _ => "物件",
+        "extension" => t("擴充套件"),
+        "matview" => t("具體化檢視"),
+        "constraint" => t("約束"),
+        "rule" => t("規則"),
+        "tablespace" => t("表空間"),
+        "collation" => t("定序"),
+        "cast" => t("轉型"),
+        "statistics" => t("擴充統計"),
+        "trigger" => t("觸發器"),
+        "event_trigger" => t("事件觸發器"),
+        "language" => t("程序語言"),
+        "policy" => t("原則"),
+        "publication" => t("發布"),
+        "subscription" => t("訂閱"),
+        "fdw" => t("外部資料包裝器"),
+        "foreign_server" => t("外部伺服器"),
+        "foreign_table" => t("外部資料表"),
+        "user_mapping" => t("使用者對應"),
+        "ts_config" => t("全文檢索設定"),
+        "ts_dictionary" => t("全文檢索字典"),
+        "ts_parser" => t("全文檢索解析器"),
+        "ts_template" => t("全文檢索樣板"),
+        _ => t("物件"),
     }
 }
 
 fn dep_type_label(dep_type: &str) -> &'static str {
     match dep_type {
-        "auto" => "自動（隨它一起刪除）",
-        "internal" => "內部（它的一部分）",
-        _ => "一般（刪除它需要連帶刪除）",
+        "auto" => t("自動（隨它一起刪除）"),
+        "internal" => t("內部（它的一部分）"),
+        _ => t("一般（刪除它需要連帶刪除）"),
     }
 }
 
-#[component]
-fn DependencyList(
-    title: &'static str,
-    empty: &'static str,
-    items: Vec<DependencyItem>,
-    origin: ObjectRef,
-) -> impl IntoView {
-    let ws = expect_context::<Ws>();
-    view! {
-        <h3>{title} " (" {items.len()} ")"</h3>
-        {if items.is_empty() {
-            view! { <p class="muted">{empty}</p> }.into_any()
-        } else {
-            view! {
-                <div class="table-wrap">
-                    <table class="data">
-                        <thead>
-                            <tr>
-                                <th>"種類"</th>
-                                <th>"物件"</th>
-                                <th>"相依類型"</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {items
-                                .into_iter()
-                                .map(|item| {
-                                    let target = ObjectRef {
-                                        kind: item.kind.clone(),
-                                        oid: item.oid,
-                                        name: item.qualified_name.clone(),
-                                        ..origin.clone()
-                                    };
-                                    view! {
-                                        <tr>
-                                            <td>
-                                                <span class="kind-icon">{kind_icon(&item.kind)}</span>
-                                                " "
-                                                {kind_label(&item.kind)}
-                                            </td>
-                                            <td>
-                                                <button class="link-btn mono" on:click=move |_| ws.open_object(target.clone())>
-                                                    {item.qualified_name.clone()}
-                                                </button>
-                                            </td>
-                                            <td>{dep_type_label(&item.dep_type)}</td>
-                                        </tr>
-                                    }
-                                })
-                                .collect_view()}
-                        </tbody>
-                    </table>
-                </div>
-            }
-                .into_any()
-        }}
-    }
+/// 相依物件轉成流向圖上的項目
+fn flow_items(origin: &ObjectRef, items: Vec<DependencyItem>) -> Vec<FlowItem> {
+    let item = |d: DependencyItem| FlowItem {
+        detail: dep_type_label(&d.dep_type).to_owned(),
+        target: ObjectRef { kind: d.kind, oid: d.oid, name: d.qualified_name, ..origin.clone() },
+    };
+    items.into_iter().map(item).collect()
 }
 
 #[component]
@@ -130,8 +85,13 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
     let ws = expect_context::<Ws>();
     let with_ops = has_ops(&object.kind);
     let with_transfer = matches!(object.kind.as_str(), "table" | "view" | "matview" | "foreign_table");
-    // 0 資料、1 SQL 定義、2 相依關係、3 操作、4 匯入匯出
-    let sub = RwSignal::new(if has_data { 0_u8 } else { 1 });
+    let has_structure = matches!(object.kind.as_str(), "table" | "matview");
+    // 0 資料、1 SQL 定義、2 相依關係、3 操作、4 匯入匯出、5 結構
+    let sub = RwSignal::new(match (has_data, has_structure) {
+        (true, _) => 0_u8,
+        (false, true) => 5,
+        _ => 1,
+    });
     let copied = RwSignal::new(false);
     let debugging = RwSignal::new(false);
     let can_debug = object.kind == "function";
@@ -181,7 +141,7 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
     view! {
         <section class="object-view">
             <header class="object-head" data-tour=format!("object-{}", info.kind)>
-                <span class="kind-icon big">{kind_icon(&info.kind)}</span>
+                <div class="object-icon"><KindIcon kind=info.kind.clone() /></div>
                 <div class="object-title">
                     <h1 class="mono">{move || definition.get().map(|d| d.qualified_name).unwrap_or_else(|| info.name.clone())}</h1>
                     <p class="muted">{kind_label(&info.kind)} " · " {info.link_name.clone()} " · " {info.db.clone()}</p>
@@ -189,13 +149,13 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                 {can_debug
                     .then(|| {
                         view! {
-                            <button class="btn small" title="逐步執行這個函式，看變數與堆疊" data-tour="object-debug" on:click=move |_| debugging.set(true)>
-                                "除錯"
+                            <button class="btn small" title=t("逐步執行這個函式，看變數與堆疊") data-tour="object-debug" on:click=move |_| debugging.set(true)>
+                                {t("除錯")}
                             </button>
                         }
                     })}
-                <button class="btn small" title="重新讀取" on:click=move |_| load()>
-                    "重新整理"
+                <button class="btn small" title=t("重新讀取") on:click=move |_| load()>
+                    {t("重新整理")}
                 </button>
             </header>
             <Show when=move || debugging.get()>
@@ -209,21 +169,29 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                     .then(|| {
                         view! {
                             <button class="nav-btn" data-tour="object-sub-data" class:active=move || sub.get() == 0 on:click=move |_| sub.set(0)>
-                                "資料"
+                                {t("資料")}
                             </button>
                         }
                     })}
-                <button class="nav-btn" class:active=move || sub.get() == 1 on:click=move |_| sub.set(1)>
-                    "SQL 定義"
-                </button>
+                {has_structure
+                    .then(|| {
+                        view! {
+                            <button class="nav-btn" data-tour="object-sub-structure" class:active=move || sub.get() == 5 on:click=move |_| sub.set(5)>
+                                {t("結構")}
+                            </button>
+                        }
+                    })}
                 <button class="nav-btn" class:active=move || sub.get() == 2 on:click=move |_| sub.set(2)>
-                    "相依關係"
+                    {t("相依關係")}
+                </button>
+                <button class="nav-btn" class:active=move || sub.get() == 1 on:click=move |_| sub.set(1)>
+                    {t("SQL 定義")}
                 </button>
                 {with_ops
                     .then(|| {
                         view! {
                             <button class="nav-btn" data-tour="object-sub-ops" class:active=move || sub.get() == 3 on:click=move |_| sub.set(3)>
-                                "操作"
+                                {t("操作")}
                             </button>
                         }
                     })}
@@ -231,7 +199,7 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                     .then(|| {
                         view! {
                             <button class="nav-btn" data-tour="object-sub-transfer" class:active=move || sub.get() == 4 on:click=move |_| sub.set(4)>
-                                "匯入匯出"
+                                {t("匯入匯出")}
                             </button>
                         }
                     })}
@@ -245,52 +213,61 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                         </div>
                     }
                 })}
+            // 切到結構頁才讀，重新整理時也跟著重讀
+            <Show when=move || sub.get() == 5>
+                <div class="object-body">
+                    {move || {
+                        definition.track();
+                        view! { <StructureView object=object.get_value() /> }
+                    }}
+                </div>
+            </Show>
             <div class="object-body" class:hidden=move || sub.get() != 1>
                 <div class="code-actions">
-                    <span class="muted">"可直接執行的建立語句"</span>
+                    <span class="muted spacer">{t("可直接執行的建立語句")}</span>
                     <button
                         class="btn small"
                         on:click=move |_| {
                             if let Some(found) = definition.get_untracked() {
-                                copy_text(&found.sql);
+                                copy_text(&sql_comments(&found.sql));
                                 copied.set(true);
                             }
                         }
                     >
-                        {move || if copied.get() { "已複製" } else { "複製" }}
+                        {move || if copied.get() { t("已複製") } else { t("複製") }}
                     </button>
                     <button
                         class="btn small"
                         on:click=move |_| {
                             if let Some(found) = definition.get_untracked() {
                                 let o = object.get_value();
-                                ws.open_sql_with(&o.link_id, o.db, found.sql);
+                                ws.open_sql_with(&o.link_id, o.db, sql_comments(&found.sql));
                             }
                         }
                     >
-                        "在 SQL 分頁開啟"
+                        {t("在 SQL 分頁開啟")}
                     </button>
                 </div>
-                <pre class="code">{move || definition.get().map(|d| d.sql).unwrap_or_else(|| "載入中…".into())}</pre>
+                <pre class="code">{move || definition.get().map(|d| sql_comments(&d.sql)).unwrap_or_else(|| t("載入中…").into())}</pre>
             </div>
             <div class="object-body" class:hidden=move || sub.get() != 2>
                 {move || match dependencies.get() {
-                    None => view! { <p class="muted">"載入中…"</p> }.into_any(),
+                    None => view! { <p class="muted">{t("載入中…")}</p> }.into_any(),
                     Some(found) => {
+                        let origin = object.get_value();
+                        let left = FlowSide {
+                            title: t("它用到的物件"),
+                            empty: t("沒有用到其他物件。"),
+                            items: flow_items(&origin, found.depends_on),
+                        };
+                        let right = FlowSide {
+                            title: t("用到它的物件"),
+                            empty: t("沒有其他物件用到它，可以放心修改。"),
+                            items: flow_items(&origin, found.dependents),
+                        };
                         view! {
-                            <DependencyList
-                                title="它依賴的物件"
-                                empty="沒有依賴其他物件。"
-                                items=found.depends_on
-                                origin=object.get_value()
-                            />
-                            <DependencyList
-                                title="依賴它的物件"
-                                empty="沒有其他物件依賴它。"
-                                items=found.dependents
-                                origin=object.get_value()
-                            />
-                            <p class="muted small">"列出可在物件樹開啟的物件種類。"</p>
+                            <Flow object=origin left=left right=right />
+                            <p class="muted">{t("這裡列出可在物件樹開啟的物件種類。")}</p>
                         }
                             .into_any()
                     }

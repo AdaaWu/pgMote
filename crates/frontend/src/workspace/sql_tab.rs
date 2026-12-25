@@ -1,5 +1,7 @@
 //! SQL 分頁：編輯器、工具列、結果與訊息
 
+use crate::i18n::{t, tf, server_text};
+use crate::icons::Icon;
 use std::sync::Arc;
 
 use leptos::{html, prelude::*, task::spawn_local};
@@ -94,9 +96,9 @@ fn to_json(set: &ResultSet) -> String {
 
 fn tx_label(tx: &str) -> (&'static str, &'static str) {
     match tx {
-        "in_tx" => ("交易進行中", "tag warn"),
-        "failed" => ("交易失敗，請復原", "tag fail"),
-        _ => ("無交易", "tag plain"),
+        "in_tx" => (t("交易進行中"), "tag warn"),
+        "failed" => (t("交易失敗，請復原"), "tag fail"),
+        _ => (t("無交易"), "tag plain"),
     }
 }
 
@@ -140,7 +142,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
         }
         spawn_local(async move {
             if let Err(e) = api::post::<_, CancelResult>(&format!("{}/cancel", base()), &Empty {}).await {
-                note(Note::Info(format!("取消失敗：{}", e.message)));
+                note(Note::Info(tf("取消失敗：{0}", &[&e.message])));
             }
         });
         true
@@ -162,7 +164,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
         });
         let Some((text, from)) = picked else { return };
         if text.trim().is_empty() {
-            notes.set(vec![Note::Info("沒有可執行的 SQL".into())]);
+            notes.set(vec![Note::Info(t("沒有可執行的 SQL").into())]);
             shown.set(None);
             return;
         }
@@ -212,13 +214,13 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                                     shown.set(Some(0));
                                 }
                                 let extra = if discarded > 0 {
-                                    format!("，另有 {discarded} 列超過上限未顯示")
+                                    tf("，另有 {0} 列超過上限未顯示", &[&discarded])
                                 } else {
                                     String::new()
                                 };
-                                note(Note::Info(format!("結果 {}：{count} 列{extra}", index + 1)));
+                                note(Note::Info(tf("結果 {0}：{1} 列{2}", &[&(index + 1), &count, &extra])));
                             }
-                            None => note(Note::Info(format!("完成，影響 {affected} 列"))),
+                            None => note(Note::Info(tf("完成，影響 {0} 列", &[&affected]))),
                         },
                         ExecEvent::Error { sqlstate, message, detail, hint, position, .. } => {
                             if let Some(position) = position {
@@ -256,7 +258,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
             match api::post::<_, TxResult>(&format!("{}/tx", base()), &TxRequest { action: action.into() }).await {
                 Ok(result) => {
                     tx.set(result.tx);
-                    note(Note::Info(if action == "commit" { "已提交".into() } else { "已復原".into() }));
+                    note(Note::Info(if action == "commit" { t("已提交").into() } else { t("已復原").into() }));
                 }
                 Err(e) => note(Note::Error {
                     sqlstate: e.sqlstate,
@@ -322,10 +324,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
             return;
         };
         if set.discarded > 0
-            && !confirm(&format!(
-                "結果不完整：另有 {} 列超過列數上限沒有顯示，匯出只含畫面上的列。要繼續嗎？",
-                set.discarded
-            ))
+            && !confirm(&tf("結果不完整：另有 {0} 列超過列數上限沒有顯示，匯出只含畫面上的列。要繼續嗎？", &[&set.discarded]))
         {
             return;
         }
@@ -464,11 +463,11 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                 match api::post::<_, Editable>(&url, &EditableRequest { sql: ran_sql.get_value() }).await {
                     Ok(found) if found.editable => edit.set(Some(found)),
                     Ok(found) => {
-                        note(Note::Info(format!("這個結果不能編輯：{}", found.reason.unwrap_or_default())));
+                        note(Note::Info(tf("這個結果不能編輯：{0}", &[&server_text(&found.reason.unwrap_or_default())])));
                         shown.set(None);
                     }
                     Err(e) => {
-                        note(Note::Info(format!("無法判斷能否編輯：{}", e.message)));
+                        note(Note::Info(tf("無法判斷能否編輯：{0}", &[&e.message])));
                         shown.set(None);
                     }
                 }
@@ -479,96 +478,98 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
 
     view! {
         <section class="sql-tab">
-            <div class="sql-toolbar" role="toolbar" aria-label="SQL 工具列">
+            <div class="sql-toolbar" role="toolbar" aria-label=t("SQL 工具列")>
                 <button
                     class="btn primary small"
                     data-tour="sql-run"
-                    title="執行游標所在語句或選取範圍（Ctrl+Enter）"
+                    title=t("執行游標所在語句或選取範圍（Ctrl+Enter）")
                     disabled=move || running.get()
                     on:click=move |_| run("statement".into())
                 >
-                    "▶ 執行"
+                    <Icon name="play" />
+                    {t("執行")}
                 </button>
                 <button
                     class="btn small"
-                    title="執行整個分頁（Ctrl+Shift+Enter）"
+                    title=t("執行整個分頁（Ctrl+Shift+Enter）")
                     disabled=move || running.get()
                     on:click=move |_| run("all".into())
                 >
-                    "執行全部"
+                    {t("執行全部")}
                 </button>
                 <button
                     class="btn small danger"
-                    title="取消執行中的語句（Esc）"
+                    title=t("取消執行中的語句（Esc）")
                     disabled=move || !running.get()
                     on:click=move |_| {
                         cancel();
                     }
                 >
-                    "■ 取消"
+                    <Icon name="stop" />
+                    {t("取消")}
                 </button>
                 <span class="toolbar-sep"></span>
-                <label class="inline small-label" data-tour="sql-tx" title="關閉後每次執行自動開始交易，需手動提交或復原">
+                <label class="inline small-label" data-tour="sql-tx" title=t("關閉後每次執行自動開始交易，需手動提交或復原")>
                     <input
                         type="checkbox"
                         prop:checked=move || autocommit.get()
                         disabled=move || running.get() || tx.get() != "idle"
                         on:change=move |ev| set_autocommit(event_target_checked(&ev))
                     />
-                    "自動提交"
+                    {t("自動提交")}
                 </label>
                 <button class="btn small" disabled=move || !can_finish() on:click=move |_| finish_tx("commit")>
-                    "提交"
+                    {t("提交")}
                 </button>
                 <button class="btn small" disabled=move || !can_finish() on:click=move |_| finish_tx("rollback")>
-                    "復原"
+                    {t("復原")}
                 </button>
                 <span class=move || tx_label(&tx.get()).1>{move || tx_label(&tx.get()).0}</span>
                 <span class="toolbar-sep"></span>
                 <button
                     class="btn small ghost"
                     data-tour="sql-plan"
-                    title="看游標所在語句的執行計畫，不實際執行"
+                    title=t("看游標所在語句的執行計畫，不實際執行")
                     disabled=move || running.get()
                     on:click=move |_| explain(false)
                 >
-                    "計畫"
+                    {t("計畫")}
                 </button>
                 <button
                     class="btn small ghost"
-                    title="實際執行游標所在語句並取得計畫，結束後復原變更；交易進行中不能使用"
+                    title=t("實際執行游標所在語句並取得計畫，結束後復原變更；交易進行中不能使用")
                     disabled=move || running.get() || tx.get() != "idle"
                     on:click=move |_| explain(true)
                 >
-                    "實際計畫"
+                    {t("實際計畫")}
                 </button>
-                <button class="btn small ghost" title="整理縮排與換行，關鍵字改大寫" on:click=move |_| format_sql()>
-                    "格式化"
+                <button class="btn small ghost" title=t("整理縮排與換行，關鍵字改大寫") on:click=move |_| format_sql()>
+                    {t("格式化")}
                 </button>
                 <button
                     class="btn small ghost"
                     data-tour="sql-history"
                     class:active=move || side.get() == Some("history")
-                    title="查詢歷史"
+                    title=t("查詢歷史")
                     on:click=move |_| side.update(|s| *s = if *s == Some("history") { None } else { Some("history") })
                 >
-                    "歷史"
+                    {t("歷史")}
                 </button>
                 <button
                     class="btn small ghost"
                     class:active=move || side.get() == Some("snippets")
-                    title="常用語句與快捷鍵"
+                    title=t("常用語句與快捷鍵")
                     on:click=move |_| side.update(|s| *s = if *s == Some("snippets") { None } else { Some("snippets") })
                 >
-                    "常用"
+                    {t("常用")}
                 </button>
                 <span class="spacer"></span>
-                <span class="muted small mono" title="正在編輯的檔案名稱">{move || file_name.get()}</span>
-                <button class="btn small ghost" title="開啟 SQL 檔（Ctrl+O）" on:click=move |_| open_file()>
-                    "開啟"
+                <span class="muted small mono" title=t("正在編輯的檔案名稱")>{move || file_name.get()}</span>
+                <button class="btn small ghost" title=t("開啟 SQL 檔（Ctrl+O）") on:click=move |_| open_file()>
+                    {t("開啟")}
                 </button>
-                <button class="btn small ghost" title="儲存 SQL 檔（Ctrl+S）" on:click=move |_| save_file()>
-                    "儲存"
+                <button class="btn small ghost" title=t("儲存 SQL 檔（Ctrl+S）") on:click=move |_| save_file()>
+                    {t("儲存")}
                 </button>
                 <input class="hidden" type="file" accept=".sql,.txt,text/plain" node_ref=file_input on:change=on_file />
             </div>
@@ -592,20 +593,20 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                         >
                             {move || {
                                 let count = results.with(|list| list.get(index).map_or(0, |set| set.rows.len()));
-                                format!("結果 {} · {count} 列", index + 1)
+                                tf("結果 {0} · {1} 列", &[&(index + 1), &count])
                             }}
                         </button>
                     </For>
                     <Show when=move || plan.with(Option::is_some)>
                         <button class="nav-btn" class:active=move || shown.get() == Some(PLAN) on:click=move |_| shown.set(Some(PLAN))>
-                            "執行計畫"
+                            {t("執行計畫")}
                         </button>
                     </Show>
                     <button class="nav-btn" class:active=move || shown.get().is_none() on:click=move |_| shown.set(None)>
-                        "訊息"
+                        {t("訊息")}
                         {move || {
                             notes.with(|list| list.iter().any(|n| matches!(n, Note::Error { .. })))
-                                .then(|| view! { <span class="tag fail">"錯誤"</span> })
+                                .then(|| view! { <span class="tag fail">{t("錯誤")}</span> })
                         }}
                     </button>
                     <span class="spacer"></span>
@@ -617,39 +618,39 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                             disabled=move || tx.get() != "idle"
                             title=move || {
                                 if tx.get() == "idle" {
-                                    "單表且含主鍵的查詢結果可直接修改"
+                                    t("單表且含主鍵的查詢結果可直接修改")
                                 } else {
-                                    "交易進行中不能編輯結果，請先提交或復原"
+                                    t("交易進行中不能編輯結果，請先提交或復原")
                                 }
                             }
                             on:click=move |_| start_edit()
                         >
-                            "編輯結果"
+                            {t("編輯結果")}
                         </button>
                     </Show>
                     <Show when=move || shown.get().is_some_and(|i| i != PLAN)>
                         <button
                             class="btn small ghost"
                             class:active=move || charting.get()
-                            title="把結果畫成長條圖或折線圖"
+                            title=t("把結果畫成長條圖或折線圖")
                             on:click=move |_| charting.update(|c| *c = !*c)
                         >
-                            {move || if charting.get() { "表格" } else { "圖表" }}
+                            {move || if charting.get() { t("表格") } else { t("圖表") }}
                         </button>
                         <button class="btn small ghost" on:click=move |_| export(false)>
-                            "匯出 CSV"
+                            {t("匯出 CSV")}
                         </button>
                         <button class="btn small ghost" on:click=move |_| export(true)>
-                            "匯出 JSON"
+                            {t("匯出 JSON")}
                         </button>
                     </Show>
                     <span class="result-status muted small">
                         {move || {
                             if running.get() {
                                 let count = streamed.get();
-                                if count > 0 { format!("執行中… 已讀 {count} 列") } else { "執行中…".to_owned() }
+                                if count > 0 { tf("執行中… 已讀 {0} 列", &[&count]) } else { t("執行中…").to_owned() }
                             } else {
-                                elapsed.get().map(|ms| format!("{ms} 毫秒")).unwrap_or_default()
+                                elapsed.get().map(|ms| tf("{0} 毫秒", &[&ms])).unwrap_or_default()
                             }
                         }}
                     </span>
@@ -690,10 +691,10 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                             view! {
                                 <div class="result-edit">
                                     <p class="muted small">
-                                        "正在編輯 " <span class="mono">{found.table.clone().unwrap_or_default()}</span>
-                                        " 的查詢結果，儲存後重新執行查詢可看到最新資料 · "
+                                        {t("正在編輯 ")} <span class="mono">{found.table.clone().unwrap_or_default()}</span>
+                                        {t(" 的查詢結果，儲存後重新執行查詢可看到最新資料 · ")}
                                         <button class="link-btn" on:click=move |_| edit.set(None)>
-                                            "離開編輯"
+                                            {t("離開編輯")}
                                         </button>
                                     </p>
                                     <DataEditor
@@ -706,12 +707,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                                             edit.set(None);
                                             note(
                                                 Note::Info(
-                                                    format!(
-                                                        "已儲存：新增 {}、修改 {}、刪除 {} 列；重新執行查詢可看到最新資料",
-                                                        done.inserted,
-                                                        done.updated,
-                                                        done.deleted,
-                                                    ),
+                                                    tf("已儲存：新增 {0}、修改 {1}、刪除 {2} 列；重新執行查詢可看到最新資料", &[&done.inserted, &done.updated, &done.deleted]),
                                                 ),
                                             );
                                             shown.set(None);
@@ -734,10 +730,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                                     .then(|| {
                                         view! {
                                             <p class="notice warn result-warn">
-                                                {format!(
-                                                    "結果不完整：只顯示前 {} 列，另有 {incomplete} 列超過列數上限",
-                                                    rows.len(),
-                                                )}
+                                                {tf("結果不完整：只顯示前 {0} 列，另有 {1} 列超過列數上限", &[&rows.len(), &incomplete])}
                                             </p>
                                         }
                                     })}
@@ -764,7 +757,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                                     {move || {
                                         if notes.with(Vec::is_empty) && !running.get() {
                                             return view! {
-                                                <p class="muted">"按 Ctrl+Enter 執行游標所在語句，Ctrl+Shift+Enter 執行全部。"</p>
+                                                <p class="muted">{t("按 Ctrl+Enter 執行游標所在語句，Ctrl+Shift+Enter 執行全部。")}</p>
                                             }
                                                 .into_any();
                                         }
@@ -792,8 +785,8 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                                                                 {sqlstate.map(|code| format!("[{code}] "))}
                                                                 {message}
                                                             </p>
-                                                            {detail.map(|text| view! { <p>"詳細：" {text}</p> })}
-                                                            {hint.map(|text| view! { <p>"提示：" {text}</p> })}
+                                                            {detail.map(|text| view! { <p>{t("詳細：")} {text}</p> })}
+                                                            {hint.map(|text| view! { <p>{t("提示：")} {server_text(&text)}</p> })}
                                                         </div>
                                                     }
                                                         .into_any()

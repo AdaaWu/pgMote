@@ -9,11 +9,12 @@ pub const MAIN: TourDef = TourDef {
     trigger: Trigger::Route("/"),
     steps: &[
         Step { target: "", title: "歡迎使用 pgMote", body: "先用幾步認識工作區。想把全部功能一次看完，就按「完整導覽」，會自動帶你走過每一頁。隨時可以按「略過」。", act: Act::None },
-        Step { target: "sidebar-add", title: "第一步：新增連線", body: "按「新增」填主機、埠、帳號與密碼，存起來下次直接用。只想用一次就按旁邊的「臨時」。", act: Act::None },
-        Step { target: "sidebar-conns", title: "開啟連線", body: "點一下連線名稱就會連上資料庫，下面會出現資料庫、schema、資料表的物件樹。", act: Act::None },
-        Step { target: "topbar-nav", title: "切換功能頁", body: "頂列是各功能頁：稽核紀錄、背景程序、備份還原、伺服器、ERD、結構比對、終端機。每頁第一次打開都有自己的教學。", act: Act::None },
-        Step { target: "topbar-prefs", title: "偏好設定", body: "切換淺色或深色主題，設定查詢結果最多顯示幾列。", act: Act::None },
-        Step { target: "topbar-tour", title: "教學目錄", body: "按這裡打開教學目錄：可以繼續完整導覽，或挑一章重看。每頁標題下也有「說明手冊」可以展開。", act: Act::None },
+        Step { target: "sidebar-add", title: "第一步：新增連線", body: "按「新增」填主機、埠、帳號與密碼，存起來下次直接用。只想用一次就按旁邊的「臨時」。邊線可以拖曳調整寬度。", act: Act::None },
+        Step { target: "sidebar-conns", title: "開啟連線", body: "點一下連線名稱就會連上資料庫：下面出現依用途分類的物件樹，右邊出現這個資料庫的總覽。", act: Act::None },
+        Step { target: "tab-overview", title: "總覽", body: "開啟連線後，這裡用地圖呈現整個資料庫：方塊越大資料越多，顏色越深讀取越多。點方塊就開啟那張表。", act: Act::None },
+        Step { target: "topbar-nav", title: "切換功能頁", body: "左側功能列依用途分成「資料」「設計」「開發」「維運」。最下面的「收合」只留圖示。每頁第一次打開都有自己的教學。", act: Act::None },
+        Step { target: "topbar-prefs", title: "設定", body: "「偏好設定」可換語言與主題、設定查詢結果最多顯示幾列；變更密碼與登出也在這裡。", act: Act::None },
+        Step { target: "topbar-tour", title: "教學目錄", body: "按這裡打開教學目錄：可以繼續完整導覽，或挑一章重看。每頁標題旁的 ⓘ 是說明手冊，滑過就顯示，點一下固定。", act: Act::None },
     ],
 };
 
@@ -24,7 +25,7 @@ pub const TERMINAL: TourDef = TourDef {
     trigger: Trigger::Route("/terminal"),
     steps: &[
         Step { target: "terminal-open", title: "開一個 psql", body: "選連線與資料庫後按「開啟」，就會在下面出現一個真正的 psql。", act: Act::None },
-        Step { target: "terminal-guide", title: "不知道打什麼？", body: "展開說明手冊，點常用指令（例如 \\dt 列出資料表）就會填進輸入框，按 Enter 執行。", act: Act::None },
+        Step { target: "terminal-guide", title: "不知道打什麼？", body: "點標題旁的 ⓘ 打開說明手冊，點常用指令（例如 \\dt 列出資料表）就會填進輸入框，按 Enter 執行。", act: Act::None },
         Step { target: "", title: "安全限制", body: "會寫檔、執行主機指令、切換連線的指令會被擋下，畫面會顯示原因。Ctrl+C 可以中斷跑太久的查詢。", act: Act::None },
     ],
 };
@@ -63,8 +64,8 @@ pub const JOBS: TourDef = TourDef {
     trigger: Trigger::Route("/jobs"),
     steps: &[
         Step { target: "jobs-intro", title: "背景程序是什麼", body: "維護、匯入匯出、備份還原都在背景跑，開始後會列在這裡。登出後清單會清空。", act: Act::None },
-        Step { target: "jobs-list", title: "程序清單", body: "每列顯示種類、內容、連線與狀態。點一列，下方會顯示伺服器輸出。", act: Act::None },
-        Step { target: "", title: "終止與清除", body: "執行中的程序有「終止」按鈕；結束的程序改成「清除」，按了就從清單移除。清單每 2 秒自動更新。", act: Act::None },
+        Step { target: "jobs-list", title: "程序清單", body: "每筆顯示內容、種類、連線、花了多久與狀態。點一筆會展開伺服器輸出。", act: Act::None },
+        Step { target: "", title: "終止與清除", body: "執行中的程序有「終止」按鈕；結束的程序改成垃圾桶圖示，按了就從清單移除。清單每 2 秒自動更新。", act: Act::None },
     ],
 };
 
@@ -76,7 +77,7 @@ pub const BACKUPS: TourDef = TourDef {
     steps: &[
         Step { target: "backups-form", title: "選要備份什麼", body: "先選「連線」與「範圍」，再選資料庫、格式與內容。需要先在工作區開啟連線，下拉選單才有選項。", act: Act::None },
         Step { target: "backups-start", title: "開始備份", body: "按「開始備份」會在背景產生備份檔，進度可到「背景程序」頁看。", act: Act::None },
-        Step { target: "backups-upload", title: "上傳現成備份", body: "手上已有備份檔時，選檔後按「上傳備份檔」，就能出現在下方清單。", act: Act::None },
+        Step { target: "backups-upload", title: "上傳現成備份", body: "手上已有備份檔時，選檔後按「上傳備份檔」，就會出現在下方清單。", act: Act::None },
         Step { target: "backups-files", title: "備份檔清單", body: "每個備份檔可按「下載」、「還原…」或「刪除」。還原前會讓你選目標資料庫。", act: Act::None },
         Step { target: "", title: "還原前先小心", body: "勾「先刪除同名物件（危險）」會覆蓋目標資料庫的同名物件，確認目標資料庫選對再按「開始還原」。", act: Act::None },
     ],
@@ -100,7 +101,7 @@ pub const ERD: TourDef = TourDef {
     page: "/erd",
     trigger: Trigger::Route("/erd"),
     steps: &[
-        Step { target: "erd-pick", title: "選要畫哪個 schema", body: "依序選「連線」、「資料庫」、「Schema」，下面就會畫出這個 schema 的資料表與關聯。", act: Act::None },
+        Step { target: "erd-pick", title: "選要畫哪個 schema", body: "依序選「連線」、「資料庫」、「Schema」，下面就會畫出這個 schema 的資料表與關聯：左邊是被參照的表，右邊是參照它的表。", act: Act::None },
         Step { target: "erd-reload", title: "重新讀取", body: "資料庫結構改過之後按「重新讀取」，圖會更新。表頭可以拖曳；圖亂了就按「重新排列」。", act: Act::None },
         Step { target: "erd-export", title: "匯出圖檔", body: "按「匯出 SVG」把目前的圖存成檔案，可放進文件或簡報。", act: Act::None },
         Step { target: "erd-design", title: "設計新表", body: "在這裡用文字寫表與欄位，按「預覽語句」先看會執行什麼，確認後再按「建立」。", act: Act::None },

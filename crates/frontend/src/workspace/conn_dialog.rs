@@ -1,5 +1,6 @@
 //! 連線設定對話框：新增、編輯、臨時連線、測試
 
+use crate::i18n::{t, tf};
 use leptos::{ev, prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, ConnectionInfo, ConnectionInput, LinkInfo, OpenLinkRequest, TestRequest, TestResult};
 
@@ -85,9 +86,9 @@ pub fn ConnectionDialog(
         let input = build();
         if input.password_mode != "passfile" && input.password.is_none() {
             let message = if had_password {
-                "要測試修改後的內容，請重新輸入密碼"
+                t("要測試修改後的內容，請重新輸入密碼")
             } else {
-                "請先輸入密碼再測試"
+                t("請先輸入密碼再測試")
             };
             error.set(Some(ApiError { code: "need_password".into(), message: message.into(), ..ApiError::default() }));
             return;
@@ -130,9 +131,9 @@ pub fn ConnectionDialog(
     };
 
     let title = match &mode {
-        Mode::New => "新增連線",
-        Mode::Temp => "臨時連線",
-        Mode::Edit(_) => "編輯連線",
+        Mode::New => t("新增連線"),
+        Mode::Temp => t("臨時連線"),
+        Mode::Edit(_) => t("編輯連線"),
     };
     let downgraded = move || ssl_mode.get() != "verify-full" && !is_local(host.get().trim());
 
@@ -140,89 +141,89 @@ pub fn ConnectionDialog(
         <Modal title=title on_close=on_close>
             <form on:submit=submit>
                 <Show when=move || is_temp>
-                    <p class="notice info">"臨時連線不會儲存，帳密只留在記憶體，關閉連線或登出後消失。"</p>
+                    <p class="notice info">{t("臨時連線不會儲存，帳密只留在記憶體，關閉連線或登出後消失。")}</p>
                 </Show>
                 <label>
-                    "名稱"
+                    {t("名稱")}
                     <input type="text" maxlength="64" required autofocus bind:value=name />
                 </label>
                 <div class="row">
                     <label>
-                        "主機"
+                        {t("主機")}
                         <input type="text" required spellcheck="false" bind:value=host />
                     </label>
                     <label class="narrow">
-                        "埠號"
+                        {t("埠號")}
                         <input type="number" min="1" max="65535" required bind:value=port />
                     </label>
                 </div>
                 <div class="row">
                     <label>
-                        "資料庫"
+                        {t("資料庫")}
                         <input type="text" required spellcheck="false" bind:value=database />
                     </label>
                     <label>
-                        "使用者"
+                        {t("使用者")}
                         <input type="text" required spellcheck="false" bind:value=username />
                     </label>
                 </div>
                 <Show when=move || !is_temp>
                     <label>
-                        "密碼的處理方式"
+                        {t("密碼的處理方式")}
                         <select bind:value=password_mode>
-                            <option value="stored">"加密後儲存"</option>
-                            <option value="prompt">"不儲存，每次連線時輸入"</option>
-                            <option value="passfile">"從密碼檔讀取"</option>
+                            <option value="stored">{t("加密後儲存")}</option>
+                            <option value="prompt">{t("不儲存，每次連線時輸入")}</option>
+                            <option value="passfile">{t("從密碼檔讀取")}</option>
                         </select>
                     </label>
                 </Show>
                 <Show when=move || password_mode.get() != "passfile">
                     <label>
-                        "密碼"
+                        {t("密碼")}
                         <input type="password" autocomplete="off" maxlength="1024" bind:value=password />
                         <Show when=move || had_password && password_mode.get() == "stored">
-                            <small>"留空表示沿用已儲存的密碼。"</small>
+                            <small>{t("留空表示沿用已儲存的密碼。")}</small>
                         </Show>
                         <Show when=move || !is_temp && password_mode.get() == "prompt">
-                            <small>"這裡輸入的密碼只用來測試連線，不會儲存。"</small>
+                            <small>{t("這裡輸入的密碼只用來測試連線，不會儲存。")}</small>
                         </Show>
                     </label>
                 </Show>
                 <Show when=move || password_mode.get() == "passfile">
                     <label>
-                        "密碼檔路徑"
+                        {t("密碼檔路徑")}
                         <input type="text" spellcheck="false" placeholder="/home/pgmote/.pgpass" bind:value=passfile />
-                        <small>"pgMote 所在主機上的絕對路徑，格式同 PostgreSQL 的密碼檔。"</small>
+                        <small>{t("pgMote 所在主機上的絕對路徑，格式同 PostgreSQL 的密碼檔。")}</small>
                     </label>
                 </Show>
                 <label>
-                    "TLS 模式"
+                    {t("TLS 模式")}
                     <select bind:value=ssl_mode>
-                        {SSL_MODES.iter().map(|(value, label)| view! { <option value=*value>{*label}</option> }).collect_view()}
+                        {SSL_MODES.iter().map(|(value, label)| view! { <option value=*value>{t(label)}</option> }).collect_view()}
                     </select>
                 </label>
                 <Show when=downgraded>
-                    <p class="notice warn">"這個主機不是本機，且沒有完整驗證伺服器憑證：連線可能被竊聽或冒充。"</p>
+                    <p class="notice warn">{t("這個主機不是本機，且沒有完整驗證伺服器憑證：連線可能被竊聽或冒充。")}</p>
                 </Show>
                 <details class="advanced">
-                    <summary>"憑證（選填）"</summary>
+                    <summary>{t("憑證（選填）")}</summary>
                     <label>
-                        "根憑證（PEM）"
-                        <textarea rows="3" spellcheck="false" placeholder="留空則使用內建的公開信任根" bind:value=root_cert></textarea>
+                        {t("根憑證（PEM）")}
+                        <textarea rows="3" spellcheck="false" placeholder=t("留空則使用內建的公開信任根") bind:value=root_cert></textarea>
                     </label>
                     <label>
-                        "用戶端憑證（PEM）"
+                        {t("用戶端憑證（PEM）")}
                         <textarea rows="3" spellcheck="false" bind:value=client_cert></textarea>
                     </label>
                     <label>
-                        "用戶端私鑰（PEM）"
+                        {t("用戶端私鑰（PEM）")}
                         <textarea
                             rows="3"
                             spellcheck="false"
-                            placeholder=if had_key { "留空表示沿用已儲存的私鑰" } else { "" }
+                            placeholder=if had_key { t("留空表示沿用已儲存的私鑰") } else { "" }
                             bind:value=client_key
                         ></textarea>
-                        <small>"私鑰加密後儲存，之後不會再顯示。"</small>
+                        <small>{t("私鑰加密後儲存，之後不會再顯示。")}</small>
                     </label>
                 </details>
                 {edit_id.map(|id| view! { <SshSection id=id /> })}
@@ -233,10 +234,10 @@ pub fn ConnectionDialog(
                         .map(|result| match result.diagnosis {
                             Some(diagnosis) => view! { <DiagnosisView diagnosis=diagnosis /> }.into_any(),
                             None => {
-                                let tls = if result.tls == Some(true) { "已加密" } else { "未加密" };
+                                let tls = if result.tls == Some(true) { t("已加密") } else { t("未加密") };
                                 view! {
                                     <p class="notice ok">
-                                        "連線成功。PostgreSQL " {result.server_version.unwrap_or_default()} "，" {tls} "。"
+                                        {tf("連線成功。PostgreSQL {0}，{1}。", &[&result.server_version.unwrap_or_default(), &tls])}
                                     </p>
                                 }
                                     .into_any()
@@ -245,14 +246,14 @@ pub fn ConnectionDialog(
                 }}
                 <div class="actions">
                     <button class="btn" type="button" disabled=move || busy.get() on:click=run_test>
-                        "測試連線"
+                        {t("測試連線")}
                     </button>
                     <span class="spacer"></span>
                     <button class="btn" type="button" on:click=move |_| on_close.run(())>
-                        "取消"
+                        {t("取消")}
                     </button>
                     <button class="btn primary" type="submit" disabled=move || busy.get()>
-                        {if is_temp { "連線" } else { "儲存" }}
+                        {if is_temp { t("開始連線") } else { t("儲存") }}
                     </button>
                 </div>
             </form>

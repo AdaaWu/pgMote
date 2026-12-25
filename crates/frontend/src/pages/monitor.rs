@@ -1,11 +1,13 @@
 //! 伺服器頁的監控分頁：統計圖、session、鎖定、預備交易、日誌
 
+use crate::i18n::{t, tf, server_text};
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, Empty, MonitorActivity, MonitorStats, ServerLog, SessionActionResult};
 
 use crate::{
     api,
-    ui::{ErrorBox, local_time},
+    icons::Icon,
+    ui::{ErrorBox, bytes, local_time, number},
 };
 
 /// 圖上保留的點數（每 2 秒一點，約 2 分鐘）
@@ -20,46 +22,142 @@ fn push(series: RwSignal<Vec<f64>>, value: f64) {
     });
 }
 
-fn bytes_text(bytes: i64) -> String {
-    let b = bytes as f64;
-    if b >= (1u64 << 30) as f64 {
-        format!("{:.1} GiB", b / (1u64 << 30) as f64)
-    } else if b >= (1u64 << 20) as f64 {
-        format!("{:.1} MiB", b / (1u64 << 20) as f64)
-    } else {
-        format!("{:.0} KiB", b / 1024.0)
-    }
+/// 連線狀態：執行中與卡在交易中的要一眼看到
+fn state_tag(state: Option<&str>, backend: Option<&str>) -> impl IntoView + use<> {
+    let (class, text) = match state {
+        Some("active") => ("tag ok", t("執行中").to_owned()),
+        Some("idle") => ("tag plain", t("閒置").to_owned()),
+        Some("idle in transaction") => ("tag warn", t("交易中閒置").to_owned()),
+        Some("idle in transaction (aborted)") => ("tag fail", t("交易已失敗，等待結束").to_owned()),
+        Some(other) => ("tag plain", other.to_owned()),
+        None => ("tag plain", backend.unwrap_or_default().to_owned()),
+    };
+    view! { <span class=class>{text}</span> }
 }
 
 fn uptime_text(secs: i64) -> String {
     let (d, h, m) = (secs / 86_400, secs % 86_400 / 3600, secs % 3600 / 60);
-    if d > 0 { format!("{d} 天 {h} 小時") } else { format!("{h} 小時 {m} 分") }
+    if d > 0 { tf("{0} 天 {1} 小時", &[&d, &h]) } else { tf("{0} 小時 {1} 分", &[&h, &m]) }
 }
 
-/// 小折線圖
-fn spark(title: &'static str, series: RwSignal<Vec<f64>>, unit: &'static str) -> impl IntoView {
-    let path = move || {
-        let list = series.get();
-        let max = list.iter().cloned().fold(0.0_f64, f64::max).max(1e-9);
-        list.iter()
-            .enumerate()
-            .map(|(i, v)| {
-                let x = i as f64 * 200.0 / (POINTS - 1) as f64;
-                let y = 48.0 - v / max * 44.0;
-                format!("{}{x:.1},{y:.1}", if i == 0 { "M" } else { " L" })
-            })
-            .collect::<String>()
+/// 刻度上限取 1、2、5 乘十的次方，圖不會隨小波動一直跳
+fn ceiling(value: f64) -> f64 {
+    let power = 10f64.powf(value.max(1.0).log10().floor());
+    [1.0, 2.0, 5.0, 10.0].into_iter().map(|m| m * power).find(|top| *top >= value).unwrap_or(power * 10.0)
+}
+
+fn short(value: f64) -> String {
+    if value.fract().abs() < 0.05 { number(value.round() as i64) } else { format!("{value:.1}") }
+}
+
+/// 即時折線圖：有刻度，滑過看當時的數值
+#[component]
+fn LiveChart(
+    title: &'static str,
+    series: RwSignal<Vec<f64>>,
+    #[prop(default = "")] unit: &'static str,
+    /// 固定的刻度上限，例如百分比
+    #[prop(optional)]
+    fixed: Option<f64>,
+) -> impl IntoView {
+    const W: f64 = 300.0;
+    const H: f64 = 100.0;
+    let hover = RwSignal::new(None::<usize>);
+    let plot = NodeRef::<leptos::html::Div>::new();
+    let top = Memo::new(move |_| fixed.unwrap_or_else(|| ceiling(series.with(|list| list.iter().copied().fold(0.0, f64::max)))));
+    // 最新的點貼齊右邊，舊的往左推
+    let x = move |index: usize, count: usize| W - (count - 1 - index) as f64 * W / (POINTS - 1) as f64;
+    let line = move || {
+        let top = top.get();
+        series.with(|list| {
+            let points = list.iter().enumerate().map(|(i, v)| format!("{:.1},{:.1}", x(i, list.len()), H - v / top * (H - 4.0)));
+            points.collect::<Vec<_>>().join(" L")
+        })
     };
-    let last = move || series.with(|l| l.last().map(|v| format!("{v:.1}{unit}")).unwrap_or_else(|| "…".into()));
+    let area = move || {
+        let line = line();
+        let start = series.with(|list| if list.is_empty() { W } else { x(0, list.len()) });
+        if line.is_empty() { String::new() } else { format!("M{start:.1},{H} L{line} L{W},{H} Z") }
+    };
+    let shown = move || {
+        series.with(|list| {
+            let last = list.len().checked_sub(1)?;
+            let index = hover.get().map_or(last, |i| i.min(last));
+            Some((index, list.len(), list[index]))
+        })
+    };
+    let track = move |event: leptos::ev::MouseEvent| {
+        let Some(plot) = plot.get_untracked() else { return };
+        let rect = plot.get_bounding_client_rect();
+        let back = ((rect.right() - event.client_x() as f64) / rect.width() * (POINTS - 1) as f64).round().max(0.0) as usize;
+        hover.set(series.with_untracked(|list| list.len().checked_sub(1 + back)));
+    };
     view! {
-        <div class="stat-card">
-            <div class="stat-head">
-                <span class="muted small">{title}</span>
-                <strong class="mono">{last}</strong>
+        <figure class="live">
+            <figcaption>
+                <span class="muted">{title}</span>
+                <strong>{move || shown().map_or_else(|| "…".to_owned(), |(_, _, v)| format!("{}{unit}", short(v)))}</strong>
+                <span class="muted live-when">
+                    {move || hover.get().and_then(|_| shown()).map(|(i, n, _)| tf("{0} 秒前", &[&((n - 1 - i) * 2)]))}
+                </span>
+            </figcaption>
+            <div class="live-plot" node_ref=plot on:mousemove=track on:mouseleave=move |_| hover.set(None)>
+                <span class="live-top">{move || format!("{}{unit}", short(top.get()))}</span>
+                <svg viewBox=format!("0 0 {W} {H}") preserveAspectRatio="none" role="img" aria-label=title>
+                    <path class="live-grid" d=format!("M0,4 H{W} M0,{} H{W} M0,{H} H{W}", H / 2.0 + 2.0) />
+                    <path class="live-area" d=area />
+                    <path class="live-line" d=move || format!("M{}", line()) />
+                    {move || hover.get().and_then(|_| shown()).map(|(i, n, _)| {
+                        let at = x(i, n);
+                        view! { <path class="live-cursor" d=format!("M{at:.1},0 V{H}") /> }
+                    })}
+                </svg>
             </div>
-            <svg viewBox="0 0 200 50" preserveAspectRatio="none" class="spark">
-                <path d=path fill="none" stroke="currentColor" stroke-width="1.5" />
-            </svg>
+        </figure>
+    }
+}
+
+/// 連線額度：各狀態占上限多少
+fn slots(stats: &MonitorStats) -> impl IntoView + use<> {
+    let c = &stats.connections;
+    let rest = (c.total - c.active - c.idle - c.idle_in_transaction).max(0);
+    let parts = [
+        ("busy", t("執行中"), c.active),
+        ("stuck", t("交易中閒置"), c.idle_in_transaction),
+        ("idle", t("閒置"), c.idle),
+        ("other", t("其他"), rest),
+    ];
+    let free = (stats.max_connections - c.total).max(0);
+    view! {
+        <div class="slots">
+            <p class="slots-title">
+                <strong>{t("連線額度")}</strong>
+                <span class="muted">{tf("已用 {0}，上限 {1}", &[&c.total, &stats.max_connections])}</span>
+            </p>
+            <div class="split-bar" aria-hidden="true">
+                {parts
+                    .iter()
+                    .filter(|part| part.2 > 0)
+                    .map(|(class, _, n)| view! { <span class=*class style:flex-grow=n.to_string()></span> })
+                    .collect_view()}
+                <span class="free" style:flex-grow=free.to_string()></span>
+            </div>
+            <ul class="split-legend">
+                {parts
+                    .into_iter()
+                    .filter(|part| part.2 > 0)
+                    .map(|(class, label, n)| view! { <li><span class=format!("swatch {class}")></span>{label} <strong>{n}</strong></li> })
+                    .collect_view()}
+            </ul>
+        </div>
+    }
+}
+
+fn fact(value: String, label: &'static str) -> impl IntoView {
+    view! {
+        <div class="fact">
+            <span class="fact-value">{value}</span>
+            <span class="muted">{label}</span>
         </div>
     }
 }
@@ -119,8 +217,8 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
             let url = format!("{}/sessions/{pid}/{action}", base.get_value());
             match api::post::<_, SessionActionResult>(&url, &Empty {}).await {
                 Ok(result) => {
-                    let verb = if action == "cancel" { "取消語句" } else { "終止連線" };
-                    notice.set(Some(if result.ok { format!("✓ 已對 pid {pid} {verb}") } else { format!("pid {pid} 不存在或沒有權限") }));
+                    let verb = if action == "cancel" { t("取消語句") } else { t("終止連線") };
+                    notice.set(Some(if result.ok { tf("✓ 已對 pid {0} {1}", &[&pid, &verb]) } else { tf("pid {0} 不存在或沒有權限", &[&pid]) }));
                 }
                 Err(e) => error.set(Some(e)),
             }
@@ -141,38 +239,50 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
             <ErrorBox error=error />
             {move || notice.get().map(|text| view! { <p class="notice ok">{text}</p> })}
             <div class="stat-grid" data-tour="srv-mon-charts">
-                {spark("連線數", connections, "")}
-                {spark("執行中", active, "")}
-                {spark("每秒交易", tps, "")}
-                {spark("快取命中率", hit, "%")}
+                <LiveChart title=t("連線數") series=connections />
+                <LiveChart title=t("執行中") series=active />
+                <LiveChart title=t("每秒交易") series=tps />
+                <LiveChart title=t("快取命中率") series=hit unit="%" fixed=100.0 />
             </div>
             {move || {
                 last.get().map(|s| {
                     view! {
-                        <p class="muted small">
-                            {format!(
-                                "連線 {} / 上限 {} · 閒置 {} · 交易中閒置 {} · 等鎖 {} · 資料庫總大小 {} · WAL {} · 死結累計 {} · 已啟動 {}",
-                                s.connections.total,
-                                s.max_connections,
-                                s.connections.idle,
-                                s.connections.idle_in_transaction,
-                                s.connections.waiting,
-                                s.database_bytes.map(bytes_text).unwrap_or_else(|| "無權限".into()),
-                                s.wal_bytes.map(bytes_text).unwrap_or_else(|| "無權限".into()),
-                                s.deadlocks,
-                                uptime_text(s.uptime_seconds),
-                            )}
-                        </p>
+                        <div class="facts">
+                            {slots(&s)}
+                            {fact(s.database_bytes.map_or_else(|| t("無權限").to_owned(), bytes), t("全部資料庫大小"))}
+                            {fact(s.wal_bytes.map_or_else(|| t("無權限").to_owned(), bytes), t("WAL 大小"))}
+                            {fact(number(s.connections.waiting), t("等鎖的連線"))}
+                            {fact(number(s.deadlocks), t("死結累計"))}
+                            {fact(uptime_text(s.uptime_seconds), t("已運行時間"))}
+                        </div>
                     }
                 })
             }}
-            <p class="muted small">"作業系統的 CPU 與記憶體需要 system_stats 擴充套件，目前不顯示。"</p>
+            // 誰擋住誰：先處理擋住別人的那一個
+            {move || {
+                let found = activity.get()?;
+                let waits = found.sessions.iter().flat_map(|s| s.blocked_by.iter().map(move |by| (*by, s.pid))).collect::<Vec<_>>();
+                (!waits.is_empty()).then(|| {
+                    view! {
+                        <div class="notice warn blocked">
+                            <p class="with-icon"><Icon name="warn" /><strong>{t("有連線被鎖擋住")}</strong></p>
+                            <ul>
+                                {waits
+                                    .into_iter()
+                                    .map(|(by, pid)| view! { <li>{tf("pid {0} 擋住 pid {1}", &[&by, &pid])}</li> })
+                                    .collect_view()}
+                            </ul>
+                            <p>{t("在下面找到擋住別人的 pid，先按「取消語句」；沒有用再按「終止連線」。")}</p>
+                        </div>
+                    }
+                })
+            }}
 
             <div class="actions left" data-tour="srv-mon-sessions">
-                <h3>"Session"</h3>
+                <h2>"Sessions"</h2>
                 <label class="check">
                     <input type="checkbox" prop:checked=move || show_idle.get() on:change=move |e| show_idle.set(event_target_checked(&e)) />
-                    "顯示閒置與背景程序"
+                    {t("顯示閒置與背景程序")}
                 </label>
             </div>
             <div class="table-wrap">
@@ -180,12 +290,12 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
                     <thead>
                         <tr>
                             <th>"pid"</th>
-                            <th>"使用者 / 資料庫"</th>
-                            <th>"來源"</th>
-                            <th>"狀態"</th>
-                            <th>"等待 / 被擋"</th>
-                            <th>"語句開始"</th>
-                            <th>"語句"</th>
+                            <th>{t("使用者 / 資料庫")}</th>
+                            <th>{t("來源")}</th>
+                            <th>{t("狀態")}</th>
+                            <th>{t("等待 / 被擋")}</th>
+                            <th>{t("語句開始")}</th>
+                            <th>{t("語句")}</th>
                             <th></th>
                         </tr>
                     </thead>
@@ -201,30 +311,30 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
                                 .map(|s| {
                                     let pid = s.pid;
                                     let blocked = (!s.blocked_by.is_empty())
-                                        .then(|| format!("被 {} 擋住", s.blocked_by.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ")));
+                                        .then(|| tf("被 {0} 擋住", &[&s.blocked_by.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ")]));
                                     let client_backend = s.backend_type.as_deref() == Some("client backend");
                                     view! {
                                         <tr class:selected=!s.blocked_by.is_empty()>
-                                            <td class="mono">{pid}{s.is_self.then_some(" (監控)")}</td>
+                                            <td class="mono">{pid}{s.is_self.then_some(t(" (監控)"))}</td>
                                             <td>{format!("{} / {}", s.user.clone().unwrap_or_default(), s.database.clone().unwrap_or_default())}</td>
                                             <td class="small">{format!("{} {}", s.application.clone().unwrap_or_default(), s.client.clone().unwrap_or_default())}</td>
-                                            <td>{s.state.clone().or(s.backend_type.clone()).unwrap_or_default()}</td>
+                                            <td>{state_tag(s.state.as_deref(), s.backend_type.as_deref())}</td>
                                             <td class="small">{blocked.or(s.wait.clone()).unwrap_or_default()}</td>
                                             <td class="mono small">{s.query_start.as_deref().map(local_time).unwrap_or_default()}</td>
                                             <td class="mono small query-cell" title=s.query.clone().unwrap_or_default()>{s.query.clone().unwrap_or_default()}</td>
                                             <td class="row-actions">
                                                 {(client_backend && !s.is_self).then(|| {
                                                     view! {
-                                                        <button class="btn small" on:click=move |_| signal(pid, "cancel")>"取消語句"</button>
+                                                        <button class="btn small" on:click=move |_| signal(pid, "cancel")>{t("取消語句")}</button>
                                                         {move || {
                                                             if confirm.get() == Some(pid) {
                                                                 view! {
-                                                                    <button class="btn small danger" on:click=move |_| signal(pid, "terminate")>"確定終止"</button>
-                                                                    <button class="btn small" on:click=move |_| confirm.set(None)>"取消"</button>
+                                                                    <button class="btn small danger" on:click=move |_| signal(pid, "terminate")>{t("確定終止")}</button>
+                                                                    <button class="btn small" on:click=move |_| confirm.set(None)>{t("取消")}</button>
                                                                 }
                                                                     .into_any()
                                                             } else {
-                                                                view! { <button class="btn small" on:click=move |_| confirm.set(Some(pid))>"終止連線"</button> }.into_any()
+                                                                view! { <button class="btn small" on:click=move |_| confirm.set(Some(pid))>{t("終止連線")}</button> }.into_any()
                                                             }
                                                         }}
                                                     }
@@ -239,19 +349,24 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
                 </table>
             </div>
 
-            <h3 data-tour="srv-mon-locks">"鎖定"</h3>
-            <div class="table-wrap">
+            <h2 data-tour="srv-mon-locks">{t("鎖定")}</h2>
+            <div class="table-wrap tall">
                 <table class="data">
                     <thead>
                         <tr>
                             <th>"pid"</th>
-                            <th>"種類"</th>
-                            <th>"物件"</th>
-                            <th>"模式"</th>
-                            <th>"已取得"</th>
+                            <th>{t("種類")}</th>
+                            <th>{t("物件")}</th>
+                            <th>{t("模式")}</th>
+                            <th>{t("狀態")}</th>
                         </tr>
                     </thead>
                     <tbody>
+                        <Show when=move || activity.with(|a| a.as_ref().is_some_and(|a| a.locks.is_empty()))>
+                            <tr>
+                                <td class="empty" colspan="5">{t("目前沒有鎖定。")}</td>
+                            </tr>
+                        </Show>
                         {move || {
                             activity
                                 .get()
@@ -265,7 +380,7 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
                                             <td>{l.locktype.clone()}</td>
                                             <td class="mono">{l.relation.clone().unwrap_or_default()}</td>
                                             <td>{l.mode.clone()}</td>
-                                            <td>{if l.granted { "是" } else { "等待中" }}</td>
+                                            <td>{if l.granted { view! { <span class="tag plain">{t("已取得")}</span> } } else { view! { <span class="tag warn">{t("等待中")}</span> } }}</td>
                                         </tr>
                                     }
                                 })
@@ -275,11 +390,11 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
                 </table>
             </div>
 
-            <h3 data-tour="srv-mon-prepared">"預備交易"</h3>
+            <h2 data-tour="srv-mon-prepared">{t("預備交易")}</h2>
             {move || {
                 let list = activity.get().map(|a| a.prepared).unwrap_or_default();
                 if list.is_empty() {
-                    view! { <p class="muted small">"沒有預備交易。"</p> }.into_any()
+                    view! { <p class="muted small">{t("沒有預備交易。")}</p> }.into_any()
                 } else {
                     view! {
                         <ul class="plain mono">
@@ -294,14 +409,14 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
             }}
 
             <div class="actions left" data-tour="srv-mon-log">
-                <h3>"伺服器日誌"</h3>
-                <button class="btn small" on:click=read_log>"讀取最後 64 KiB"</button>
+                <h2>{t("伺服器日誌")}</h2>
+                <button class="btn small" on:click=read_log>{t("讀取最後 64 KiB")}</button>
             </div>
             {move || {
                 log.get().map(|found| {
                     view! {
                         {found.file.clone().map(|f| view! { <p class="muted small mono">{f}</p> })}
-                        {found.note.clone().map(|n| view! { <p class="notice fail">{n}</p> })}
+                        {found.note.as_deref().map(|n| view! { <p class="notice fail">{server_text(n)}</p> })}
                         {(!found.content.is_empty()).then(|| view! { <pre class="code job-output">{found.content.clone()}</pre> })}
                     }
                 })

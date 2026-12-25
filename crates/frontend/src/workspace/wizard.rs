@@ -1,5 +1,7 @@
 //! 使用者與網段精靈分頁
 
+use crate::i18n::{t, tf, server_text};
+use crate::icons::Icon;
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{
     ApiError, DatabaseItem, HbaApplied, HbaApplyRequest, HbaFile, HbaInsert, HbaInsertRequest, Items, SchemaItem,
@@ -52,7 +54,7 @@ fn CopyLine(#[prop(into)] label: String, text: String) -> impl IntoView {
                     copied.set(true);
                 }
             >
-                {move || if copied.get() { "已複製" } else { "複製" }}
+                {move || if copied.get() { t("已複製") } else { t("複製") }}
             </button>
         </div>
     }
@@ -106,13 +108,13 @@ fn DirectApply(link_id: String, line: String) -> impl IntoView {
     view! {
         <Show when=move || same_host.get()>
             <div class="direct-apply">
-                <h2>"同機模式：直接加入規則檔"</h2>
+                <h2>{t("同機模式：直接加入規則檔")}</h2>
                 <ErrorBox error=error />
                 {move || match (done.get(), proposal.get()) {
                     (Some(out), _) => {
                         view! {
                             <p class="notice ok">
-                                "✓ 規則已加入並重新載入，新連線驗證成功。原檔備份在 "
+                                {t("✓ 規則已加入並重新載入，新連線驗證成功。原檔備份在 ")}
                                 <code class="mono">{out.backup.unwrap_or_default()}</code>
                             </p>
                         }
@@ -121,7 +123,7 @@ fn DirectApply(link_id: String, line: String) -> impl IntoView {
                     (None, Some(plan)) => {
                         let blocked = !plan.preview.errors.is_empty();
                         view! {
-                            <p>{format!("新規則會放在第 {} 行，排在會擋掉它的規則之前：", plan.line_number)}</p>
+                            <p>{tf("新規則會放在第 {0} 行，排在會擋掉它的規則之前：", &[&plan.line_number])}</p>
                             {plan
                                 .preview
                                 .shadowed
@@ -130,7 +132,7 @@ fn DirectApply(link_id: String, line: String) -> impl IntoView {
                                 .map(|s| {
                                     view! {
                                         <p class="notice warn">
-                                            {format!("⚠ 新規則會被第 {} 行遮蔽，不會生效", s.by_line)}
+                                            {tf("⚠ 新規則會被第 {0} 行遮蔽，不會生效", &[&s.by_line])}
                                         </p>
                                     }
                                 })
@@ -149,7 +151,7 @@ fn DirectApply(link_id: String, line: String) -> impl IntoView {
                             </pre>
                             <div class="actions">
                                 <button class="btn primary" disabled=move || busy.get() || blocked on:click=confirm>
-                                    "確認並套用"
+                                    {t("確認並套用")}
                                 </button>
                             </div>
                         }
@@ -158,11 +160,11 @@ fn DirectApply(link_id: String, line: String) -> impl IntoView {
                     (None, None) => {
                         view! {
                             <p class="muted small">
-                                "pgMote 可以直接修改這台伺服器的規則檔：先備份、寫入、重新載入並驗證，失敗會自動還原。"
+                                {t("pgMote 可以直接修改這台伺服器的規則檔：先備份、寫入、重新載入並驗證，失敗會自動還原。")}
                             </p>
                             <div class="actions">
                                 <button class="btn primary" disabled=move || busy.get() on:click=propose>
-                                    "加入規則檔並重新載入"
+                                    {t("加入規則檔並重新載入")}
                                 </button>
                             </div>
                         }
@@ -264,21 +266,21 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
     view! {
         <section class="object-view wizard">
             <header class="object-head">
-                <span class="kind-icon big">"USR"</span>
+                <span class="object-icon"><Icon name="user_add" /></span>
                 <div class="object-title">
-                    <h1>"使用者與網段精靈"</h1>
-                    <p class="muted">{link_name} " · 建立使用者、授權資料庫，並產生允許來源網段的存取規則"</p>
+                    <h1>{t("新增使用者與存取規則")}</h1>
+                    <p class="muted">{link_name} {t(" · 建立使用者、授權資料庫，並產生允許來源網段的存取規則")}</p>
                 </div>
             </header>
             <div class="object-body wizard-body">
                 <form class="wizard-form" data-tour="wizard-form" on:submit=run_preview>
                     <div class="row">
                         <label>
-                            "使用者名稱"
+                            {t("使用者名稱")}
                             <input type="text" required maxlength="63" spellcheck="false" bind:value=username />
                         </label>
                         <label>
-                            "密碼"
+                            {t("密碼")}
                             <div class="input-group">
                                 <input
                                     type=move || if show_password.get() { "text" } else { "password" }
@@ -294,18 +296,18 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
                                     class="btn small"
                                     on:click=move |_| show_password.update(|v| *v = !*v)
                                 >
-                                    {move || if show_password.get() { "隱藏" } else { "顯示" }}
+                                    {move || if show_password.get() { t("隱藏") } else { t("顯示") }}
                                 </button>
                                 <button type="button" class="btn small" on:click=move |_| password.set(generate_password())>
-                                    "重新產生"
+                                    {t("重新產生")}
                                 </button>
                             </div>
-                            <small>"12 到 128 個字元；伺服器上只存 SCRAM 驗證碼，pgMote 不保留這組密碼。"</small>
+                            <small>{t("12 到 128 個字元；伺服器上只存 SCRAM 驗證碼，pgMote 不保留這組密碼。")}</small>
                         </label>
                     </div>
                     <div class="row">
                         <label>
-                            "資料庫"
+                            {t("資料庫")}
                             <select prop:value=move || target_db.get() on:change=move |ev| target_db.set(event_target_value(&ev))>
                                 {move || {
                                     databases
@@ -324,16 +326,16 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
                             </select>
                         </label>
                         <label>
-                            "權限"
+                            {t("權限")}
                             <select bind:value=privilege>
-                                <option value="readonly">"唯讀：讀取資料表"</option>
-                                <option value="readwrite">"讀寫：讀取與增刪改資料表、使用序列"</option>
-                                <option value="all">"全部：資料庫與 schema 的所有權限"</option>
+                                <option value="readonly">{t("唯讀：讀取資料表")}</option>
+                                <option value="readwrite">{t("讀寫：讀取與增刪改資料表、使用序列")}</option>
+                                <option value="all">{t("全部：資料庫與 schema 的所有權限")}</option>
                             </select>
                         </label>
                     </div>
                     <fieldset class="schema-pick">
-                        <legend>"Schema（現有與之後建立的資料表都會授權）"</legend>
+                        <legend>{t("Schema（現有與之後建立的資料表都會授權）")}</legend>
                         {move || {
                             schema_list
                                 .get()
@@ -365,7 +367,7 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
                     </fieldset>
                     <div class="row">
                         <label data-tour="wizard-cidr">
-                            "來源網段"
+                            {t("來源網段")}
                             <input
                                 type="text"
                                 required
@@ -373,23 +375,23 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
                                 placeholder="203.0.113.0/24"
                                 bind:value=source_cidr
                             />
-                            <small>"允許連入的位址範圍，單一主機用 /32（IPv6 用 /128）。"</small>
+                            <small>{t("允許連入的位址範圍，單一主機用 /32（IPv6 用 /128）。")}</small>
                         </label>
                         <label>
-                            "認證方式"
+                            {t("認證方式")}
                             <select bind:value=method>
-                                <option value="scram-sha-256">"scram-sha-256（建議）"</option>
-                                <option value="md5">"md5（舊用戶端相容用）"</option>
+                                <option value="scram-sha-256">{t("scram-sha-256（建議）")}</option>
+                                <option value="md5">{t("md5（舊用戶端相容用）")}</option>
                             </select>
                         </label>
                     </div>
                     <label class="inline">
                         <input type="checkbox" bind:checked=require_ssl />
-                        "只允許加密連線（hostssl）"
+                        {t("只允許加密連線（hostssl）")}
                     </label>
                     <div class="actions">
                         <button class="btn primary" type="submit" data-tour="wizard-preview" disabled=move || busy.get()>
-                            "預覽語句"
+                            {t("預覽語句")}
                         </button>
                     </div>
                 </form>
@@ -401,17 +403,17 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
                             let count = out.statements.len();
                             view! {
                                 <div class="wizard-preview">
-                                    <h2>"將執行的語句"</h2>
+                                    <h2>{t("將執行的語句")}</h2>
                                     {out
                                         .warnings
                                         .iter()
                                         .map(|w| {
-                                            view! { <p class="notice warn">"⚠ " {w.message.clone()}</p> }
+                                            view! { <p class="notice warn">"⚠ " {server_text(&w.message)}</p> }
                                         })
                                         .collect_view()}
                                     <pre class="code">{out.statements.join("\n")}</pre>
                                     <p class="muted small">
-                                        "密碼以 *** 顯示；執行時送出的是 SCRAM 驗證碼。全部語句在同一個交易內執行，任何一句失敗就全部復原。"
+                                        {t("密碼以 *** 顯示；執行時送出的是 SCRAM 驗證碼。全部語句在同一個交易內執行，任何一句失敗就全部復原。")}
                                     </p>
                                     <div class="actions">
                                         <button
@@ -419,7 +421,7 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
                                             disabled=move || busy.get()
                                             on:click=run_apply
                                         >
-                                            {format!("確認並執行這 {count} 句語句")}
+                                            {tf("確認並執行這 {0} 句語句", &[&count])}
                                         </button>
                                     </div>
                                 </div>
@@ -432,37 +434,37 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
                         .map(|out| {
                             view! {
                                 <div class="wizard-preview">
-                                    <p class="notice ok">{format!("✓ 已執行 {} 句語句，使用者與授權已建立", out.executed)}</p>
+                                    <p class="notice ok">{tf("✓ 已執行 {0} 句語句，使用者與授權已建立", &[&out.executed])}</p>
                                     {out
                                         .warnings
                                         .iter()
-                                        .map(|w| view! { <p class="notice warn">"⚠ " {w.message.clone()}</p> })
+                                        .map(|w| view! { <p class="notice warn">"⚠ " {server_text(&w.message)}</p> })
                                         .collect_view()}
                                     {out
                                         .hba_line
                                         .clone()
                                         .map(|line| view! { <DirectApply link_id=link_id.get_value() line=line /> })}
-                                    <h2>"或手動完成存取規則"</h2>
+                                    <h2>{t("或手動完成存取規則")}</h2>
                                     <ol class="steps">
                                         <li>
-                                            "在伺服器的存取規則檔加入這一行，放在會擋掉它的規則之前："
+                                            {t("在伺服器的存取規則檔加入這一行，放在會擋掉它的規則之前：")}
                                             {match out.hba_line.clone() {
-                                                Some(line) => view! { <CopyLine label="規則行" text=line /> }.into_any(),
+                                                Some(line) => view! { <CopyLine label=t("規則行") text=line /> }.into_any(),
                                                 None => {
-                                                    view! { <p class="notice warn">"名稱含雙引號，無法寫成規則行。"</p> }
+                                                    view! { <p class="notice warn">{t("名稱含雙引號，無法寫成規則行。")}</p> }
                                                         .into_any()
                                                 }
                                             }}
                                             {out
                                                 .hba_file
                                                 .clone()
-                                                .map(|file| view! { <CopyLine label="規則檔位置" text=file /> })}
+                                                .map(|file| view! { <CopyLine label=t("規則檔位置") text=file /> })}
                                         </li>
                                         <li>
-                                            "以 superuser 執行重新載入："
+                                            {t("以 superuser 執行重新載入：")}
                                             <CopyLine label="SQL" text=out.reload_sql.clone() />
                                         </li>
-                                        <li>"開啟這個連線的「規則」分頁，確認新規則沒有被前面的規則遮蔽。"</li>
+                                        <li>{t("開啟這個連線的「規則」分頁，確認新規則沒有被前面的規則遮蔽。")}</li>
                                     </ol>
                                 </div>
                             }

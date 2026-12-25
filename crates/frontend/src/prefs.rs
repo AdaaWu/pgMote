@@ -1,9 +1,10 @@
-//! 偏好設定：主題立即套用，並寫回伺服器
+//! 偏好設定：主題立即套用、語系重新載入後套用，並寫回伺服器
 
+use crate::i18n::t;
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, Preferences};
 
-use crate::{api, editor};
+use crate::{api, editor, i18n};
 
 const THEME_KEY: &str = "pgmote.theme";
 
@@ -29,6 +30,33 @@ pub fn apply_theme(theme: &str) {
     editor::refresh_theme();
 }
 
+/// 記在瀏覽器的版面設定
+fn load_text(key: &str) -> Option<String> {
+    window().local_storage().ok().flatten()?.get_item(key).ok().flatten()
+}
+
+fn save_text(key: &str, value: &str) {
+    if let Ok(Some(storage)) = window().local_storage() {
+        let _ = storage.set_item(key, value);
+    }
+}
+
+pub fn load_flag(key: &str) -> Option<bool> {
+    load_text(key).map(|text| text == "1")
+}
+
+pub fn save_flag(key: &str, value: bool) {
+    save_text(key, if value { "1" } else { "0" });
+}
+
+pub fn load_number(key: &str) -> Option<f64> {
+    load_text(key)?.parse().ok()
+}
+
+pub fn save_number(key: &str, value: f64) {
+    save_text(key, &value.to_string());
+}
+
 /// 頁面載入時套用上次的主題
 pub fn apply_saved_theme() {
     let saved = window().local_storage().ok().flatten().and_then(|storage| storage.get_item(THEME_KEY).ok().flatten());
@@ -37,15 +65,27 @@ pub fn apply_saved_theme() {
     }
 }
 
+/// 記住語系；和目前畫面不同就重新載入頁面
+fn apply_language(language: &str) {
+    if i18n::saved() == language {
+        return;
+    }
+    i18n::remember(language);
+    if i18n::resolve(language) != i18n::current() {
+        let _ = window().location().reload();
+    }
+}
+
 impl Prefs {
     pub fn new() -> Self {
         let prefs = Self {
-            current: RwSignal::new(Preferences { theme: "system".into(), row_limit: 1000, language: "system".into() }),
+            current: RwSignal::new(Preferences { theme: "system".into(), row_limit: 1000, language: i18n::saved() }),
             dialog: RwSignal::new(false),
         };
         spawn_local(async move {
             if let Ok(saved) = api::get::<Preferences>("/api/preferences").await {
                 apply_theme(&saved.theme);
+                apply_language(&saved.language);
                 prefs.current.set(saved);
             }
         });
@@ -56,6 +96,7 @@ impl Prefs {
     pub async fn save(self, next: Preferences) -> Result<(), ApiError> {
         let saved = api::put::<_, Preferences>("/api/preferences", &next).await?;
         apply_theme(&saved.theme);
+        apply_language(&saved.language);
         self.current.set(saved);
         Ok(())
     }
@@ -77,6 +118,7 @@ pub const THEMES: [(&str, &str); 3] = [("system", "跟隨系統"), ("light", "�
 pub fn PrefsDialog() -> impl IntoView {
     let prefs = expect_context::<Prefs>();
     let row_limit = RwSignal::new(prefs.current.get_untracked().row_limit.to_string());
+    let language = RwSignal::new(prefs.current.get_untracked().language);
     let error = RwSignal::new(None::<ApiError>);
     let saved = RwSignal::new(false);
 
@@ -85,7 +127,7 @@ pub fn PrefsDialog() -> impl IntoView {
         error.set(None);
         saved.set(false);
         let limit = row_limit.get_untracked().trim().parse::<i64>().unwrap_or(-1);
-        let next = Preferences { row_limit: limit, ..prefs.current.get_untracked() };
+        let next = Preferences { row_limit: limit, language: language.get_untracked(), ..prefs.current.get_untracked() };
         spawn_local(async move {
             match prefs.save(next).await {
                 Ok(()) => saved.set(true),
@@ -95,11 +137,10 @@ pub fn PrefsDialog() -> impl IntoView {
     };
 
     view! {
-        <crate::ui::Modal title="偏好設定" on_close=move |_| prefs.dialog.set(false)>
-            <crate::guide::PageGuide guide=&crate::guide::PREFS />
+        <crate::ui::Modal title=t("偏好設定") guide=&crate::guide::PREFS on_close=move |_| prefs.dialog.set(false)>
             <form on:submit=submit>
                 <fieldset class="theme-pick">
-                    <legend>"主題"</legend>
+                    <legend>{t("主題")}</legend>
                     {THEMES
                         .iter()
                         .map(|(value, label)| {
@@ -111,24 +152,32 @@ pub fn PrefsDialog() -> impl IntoView {
                                         prop:checked=move || prefs.current.with(|p| p.theme == *value)
                                         on:change=move |_| prefs.set_theme(value)
                                     />
-                                    {*label}
+                                    {t(label)}
                                 </label>
                             }
                         })
                         .collect_view()}
                 </fieldset>
                 <label>
-                    "查詢結果列數上限"
+                    {t("語系")}
+                    <select bind:value=language>
+                        <option value="system">{t("跟隨瀏覽器")}</option>
+                        {i18n::languages().into_iter().map(|l| view! { <option value=l.code>{l.name}</option> }).collect_view()}
+                    </select>
+                    <small>{t("換語系會重新載入頁面，SQL 分頁裡還沒存檔的文字會清掉。")}</small>
+                </label>
+                <label>
+                    {t("查詢結果列數上限")}
                     <input type="number" min="100" max="100000" step="1" required bind:value=row_limit />
-                    <small>"100 到 100000；超過的列會捨棄並提示結果不完整，下一次執行生效。"</small>
+                    <small>{t("100 到 100000；超過的列會捨棄並提示結果不完整，下一次執行生效。")}</small>
                 </label>
                 <crate::ui::ErrorBox error=error />
                 <Show when=move || saved.get()>
-                    <p class="notice ok">"✓ 已儲存"</p>
+                    <p class="notice ok">{t("✓ 已儲存")}</p>
                 </Show>
                 <div class="actions">
                     <button class="btn primary" type="submit">
-                        "儲存"
+                        {t("儲存")}
                     </button>
                 </div>
             </form>

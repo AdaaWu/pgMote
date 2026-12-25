@@ -4,23 +4,30 @@ mod chart_view;
 mod conn_dialog;
 mod create_view;
 mod data_view;
+mod flow;
 mod hba_view;
 mod library;
 mod object_view;
 mod ops_view;
+mod overview;
 mod palette;
 mod plan_view;
 mod sidebar;
 mod sql_tab;
+mod structure_view;
 pub mod ssh_section;
 mod transfer_view;
 mod tree;
 mod wizard;
 
+use crate::i18n::{t, tf};
 use leptos::{ev, prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, ConnectionInfo, Items, LinkInfo, OpenTabRequest, TabInfo};
 
-use crate::api;
+use crate::{api, icons::{Icon, KindIcon}};
+
+pub use object_view::kind_label;
+pub use palette::Palette;
 
 /// 物件瀏覽器中的一個物件
 #[derive(Clone, PartialEq)]
@@ -64,6 +71,17 @@ impl TabKind {
         }
     }
 
+    /// 圖示名稱，物件用它的種類
+    fn icon(&self) -> String {
+        match self {
+            Self::Object(object) => object.kind.clone(),
+            Self::Sql(_) => "sql".into(),
+            Self::Hba { .. } => "rules".into(),
+            Self::Wizard { .. } => "user_add".into(),
+            Self::Create { .. } => "create".into(),
+        }
+    }
+
     /// 這個分頁所在的連線與資料庫
     fn location(&self) -> (&str, &str) {
         match self {
@@ -84,6 +102,14 @@ pub struct Tab {
     pub kind: TabKind,
 }
 
+/// 主區請側欄做的事
+#[derive(Clone, Copy, PartialEq)]
+pub enum SideRequest {
+    Open(i64),
+    New,
+    Temp,
+}
+
 /// 工作區共用的資料
 #[derive(Clone, Copy)]
 pub struct Ws {
@@ -91,12 +117,16 @@ pub struct Ws {
     pub links: RwSignal<Vec<LinkInfo>>,
     pub error: RwSignal<Option<ApiError>>,
     pub tabs: RwSignal<Vec<Tab>>,
+    /// None 表示總覽
     pub active: RwSignal<Option<u32>>,
     /// 快捷鍵送給某個分頁的指令
     pub command: RwSignal<Option<(u32, &'static str)>>,
     pub palette: RwSignal<bool>,
     /// 側欄最近展開的連線與資料庫
     pub tree_db: RwSignal<Option<(String, String)>>,
+    /// 連線側欄是否展開
+    pub sidebar: RwSignal<bool>,
+    pub request: RwSignal<Option<SideRequest>>,
     next_tab: StoredValue<u32>,
 }
 
@@ -111,6 +141,8 @@ impl Ws {
             command: RwSignal::new(None),
             palette: RwSignal::new(false),
             tree_db: RwSignal::new(None),
+            sidebar: RwSignal::new(true),
+            request: RwSignal::new(None),
             next_tab: StoredValue::new(1),
         }
     }
@@ -142,11 +174,30 @@ impl Ws {
 
 impl Ws {
     fn fix_active(self) {
-        let tabs = self.tabs.get_untracked();
-        let current = self.active.get_untracked();
-        if !tabs.iter().any(|tab| Some(tab.id) == current) {
+        // 登出後才收到回應時狀態已經不在
+        let (Some(tabs), Some(current)) = (self.tabs.try_get_untracked(), self.active.try_get_untracked()) else { return };
+        // 沒有選中的分頁代表正在看總覽
+        if current.is_some() && !tabs.iter().any(|tab| Some(tab.id) == current) {
             self.active.set(tabs.last().map(|tab| tab.id));
         }
+    }
+
+    /// 選單預設的資料庫：側欄最近看的，沒有就用連線設定的
+    pub fn preferred_db(self, link_id: &str) -> Option<String> {
+        let seen = self.tree_db.try_get_untracked().flatten().filter(|(id, _)| id == link_id).map(|(_, db)| db);
+        seen.or_else(|| self.links.try_with_untracked(|links| links.iter().find(|link| link.id == link_id).map(|link| link.database.clone())).flatten())
+    }
+
+    /// 選單預設的連線：側欄最近看的，沒有就用第一條
+    pub fn preferred_link(self, links: &[LinkInfo]) -> String {
+        let seen = self.tree_db.try_get_untracked().flatten().map(|(id, _)| id).filter(|id| links.iter().any(|link| link.id == *id));
+        seen.or_else(|| links.first().map(|link| link.id.clone())).unwrap_or_default()
+    }
+
+    /// 切到總覽並顯示這條連線的預設資料庫
+    pub fn show_overview(self, link: &LinkInfo) {
+        self.tree_db.set(Some((link.id.clone(), link.database.clone())));
+        self.active.set(None);
     }
 
     /// 開新分頁，回傳它的編號
@@ -162,19 +213,19 @@ impl Ws {
     pub fn open_hba(self, link: &LinkInfo) {
         let kind =
             TabKind::Hba { link_id: link.id.clone(), link_name: link.name.clone(), database: link.database.clone() };
-        self.open_unique(format!("存取規則 @ {}", link.name), kind);
+        self.open_unique(tf("存取規則 @ {0}", &[&link.name]), kind);
     }
 
     /// 開啟連線的使用者與網段精靈；已經開著就切過去
     pub fn open_wizard(self, link: &LinkInfo) {
         let kind =
             TabKind::Wizard { link_id: link.id.clone(), link_name: link.name.clone(), database: link.database.clone() };
-        self.open_unique(format!("新增使用者 @ {}", link.name), kind);
+        self.open_unique(tf("新增使用者 @ {0}", &[&link.name]), kind);
     }
 
     /// 開啟建立精靈；同一個資料庫已經開著就切過去
     pub fn open_create(self, link: &LinkInfo, database: String) {
-        let title = format!("建立物件 @ {database}");
+        let title = tf("建立物件 @ {0}", &[&database]);
         let kind = TabKind::Create { link_id: link.id.clone(), link_name: link.name.clone(), database };
         self.open_unique(title, kind);
     }
@@ -310,16 +361,20 @@ fn TabBar() -> impl IntoView {
     let ws = expect_context::<Ws>();
     view! {
         <div class="tabbar" role="tablist">
+            <button
+                class="tab"
+                role="tab"
+                data-tour="tab-overview"
+                class:active=move || ws.active.get().is_none()
+                on:click=move |_| ws.active.set(None)
+            >
+                <Icon name="overview" />
+                <span class="tab-title">{t("總覽")}</span>
+            </button>
             <For each=move || ws.tabs.get() key=|tab| tab.id let:tab>
                 {
                     let id = tab.id;
-                    let icon = match &tab.kind {
-                        TabKind::Object(object) => tree::kind_icon(&object.kind),
-                        TabKind::Sql(_) => "SQL",
-                        TabKind::Hba { .. } => "HBA",
-                        TabKind::Wizard { .. } => "USR",
-                        TabKind::Create { .. } => "NEW",
-                    };
+                    let icon = tab.kind.icon();
                     view! {
                         <div
                             class="tab"
@@ -328,17 +383,17 @@ fn TabBar() -> impl IntoView {
                             on:click=move |_| ws.active.set(Some(id))
                             on:auxclick=move |_| ws.close_tab(id)
                         >
-                            <span class="kind-icon">{icon}</span>
+                            <KindIcon kind=icon />
                             <span class="tab-title">{tab.title.clone()}</span>
                             <button
                                 class="icon-btn"
-                                aria-label="關閉分頁"
+                                aria-label=t("關閉分頁")
                                 on:click=move |ev| {
                                     ev.stop_propagation();
                                     ws.close_tab(id);
                                 }
                             >
-                                "×"
+                                <Icon name="close" />
                             </button>
                         </div>
                     }
@@ -411,14 +466,9 @@ pub fn Workspace() -> impl IntoView {
             <main class="main-area">
                 <TabBar />
                 <div class="tab-panes">
-                    <Show when=move || ws.tabs.with(Vec::is_empty)>
-                        <section class="page welcome">
-                            <h1>"工作區"</h1>
-                            <p class="muted">"從左側開啟連線，展開物件樹或用搜尋找到物件，點選後在這裡看它的定義；按連線下的「SQL」或 Ctrl+Alt+T 開 SQL 分頁。"</p>
-                            <p class="muted">"按 Ctrl+K（macOS 用 ⌘K）開指令面板，用鍵盤找指令、分頁與資料庫物件。"</p>
-                            <crate::guide::PageGuide guide=&crate::guide::WORKSPACE />
-                        </section>
-                    </Show>
+                    <div class="tab-pane" class:hidden=move || ws.active.get().is_some()>
+                        <overview::Overview />
+                    </div>
                     <For each=move || ws.tabs.get() key=|tab| tab.id let:tab>
                         {
                             let id = tab.id;
@@ -445,9 +495,6 @@ pub fn Workspace() -> impl IntoView {
                     </For>
                 </div>
             </main>
-            <Show when=move || ws.palette.get()>
-                <palette::Palette on_close=move |_| ws.palette.set(false) />
-            </Show>
         </div>
     }
 }

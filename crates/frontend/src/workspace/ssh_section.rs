@@ -1,5 +1,6 @@
 //! 連線編輯視窗的 SSH 區塊，以及遠端設定檔共用的 SSH 錯誤顯示
 
+use crate::i18n::{t, tf};
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, Empty};
 use serde::{Deserialize, Serialize};
@@ -64,13 +65,13 @@ pub fn SshErrorBox(#[prop(into)] error: Signal<Option<ApiError>>) -> impl IntoVi
             let e = error.get()?;
             Some(match e.code.as_str() {
                 "ssh_host_unknown" => {
-                    view! { <p class="notice warn">"還沒確認主機金鑰，請到連線設定的 SSH 區塊確認"</p> }.into_any()
+                    view! { <p class="notice warn">{t("還沒確認主機金鑰，請到連線設定的 SSH 區塊確認")}</p> }.into_any()
                 }
                 "ssh_host_changed" => {
                     view! {
                         <div class="notice error ssh-changed" role="alert">
-                            <p class="error-title">"主機金鑰和先前確認的不同，已停止連線，沒有送出任何憑證"</p>
-                            <p>"可能是主機重灌換了金鑰，也可能是連線被冒充。請先向主機管理者核對新指紋，再到連線設定重新確認。"</p>
+                            <p class="error-title">{t("主機金鑰和先前確認的不同，已停止連線，沒有送出任何憑證")}</p>
+                            <p>{t("可能是主機重灌換了金鑰，也可能是連線被冒充。請先向主機管理者核對新指紋，再到連線設定重新確認。")}</p>
                             {(!e.details.is_empty()).then(|| view! { <pre class="error-raw">{e.details.join("\n")}</pre> })}
                         </div>
                     }
@@ -144,7 +145,7 @@ pub fn SshSection(id: i64) -> impl IntoView {
             match api::put::<_, Done>(&base.get_value(), &body).await {
                 Ok(_) => {
                     clear_secrets();
-                    notice.set(Some("✓ 已儲存 SSH 設定".into()));
+                    notice.set(Some(t("✓ 已儲存 SSH 設定").into()));
                     load();
                 }
                 Err(e) => error.set(Some(e)),
@@ -164,7 +165,7 @@ pub fn SshSection(id: i64) -> impl IntoView {
                     username.set(String::new());
                     probe.set(None);
                     info.set(None);
-                    notice.set(Some("✓ 已刪除 SSH 設定".into()));
+                    notice.set(Some(t("✓ 已刪除 SSH 設定").into()));
                 }
                 Err(e) => error.set(Some(e)),
             }
@@ -205,7 +206,7 @@ pub fn SshSection(id: i64) -> impl IntoView {
             match api::post::<_, Done>(&format!("{}/trust", base.get_value()), &body).await {
                 Ok(_) => {
                     probe.set(Some(Probe { trusted: true, ..found }));
-                    notice.set(Some("✓ 已記住這台主機的金鑰".into()));
+                    notice.set(Some(t("✓ 已記住這台主機的金鑰").into()));
                     load();
                 }
                 Err(e) => error.set(Some(e)),
@@ -219,62 +220,62 @@ pub fn SshSection(id: i64) -> impl IntoView {
 
     view! {
         <details class="advanced ssh-section" open=configured>
-            <summary>"SSH（遠端修改設定檔）"</summary>
+            <summary>{t("SSH（遠端修改設定檔）")}</summary>
             <p class="muted small">
-                "PostgreSQL 在另一台主機時，用 SSH 讀寫它的存取規則檔與參數檔。只用 SFTP，不在遠端執行指令。"
+                {t("PostgreSQL 在另一台主機時，用 SSH 讀寫它的存取規則檔與參數檔。只用 SFTP，不在遠端執行指令。")}
             </p>
             <div class="row">
                 <label>
-                    "SSH 主機"
-                    <input type="text" spellcheck="false" placeholder="留空沿用資料庫連線的主機" bind:value=host />
+                    {t("SSH 主機")}
+                    <input type="text" spellcheck="false" placeholder=t("留空沿用資料庫連線的主機") bind:value=host />
                 </label>
                 <label class="narrow">
-                    "埠號"
+                    {t("埠號")}
                     <input type="number" min="1" max="65535" bind:value=port />
                 </label>
             </div>
             <div class="row">
                 <label>
-                    "SSH 帳號"
+                    {t("SSH 帳號")}
                     <input type="text" maxlength="64" spellcheck="false" autocomplete="off" bind:value=username />
                 </label>
                 <label>
-                    "驗證方式"
+                    {t("驗證方式")}
                     <select bind:value=auth>
-                        <option value="key">"私鑰"</option>
-                        <option value="password">"密碼"</option>
+                        <option value="key">{t("私鑰")}</option>
+                        <option value="password">{t("密碼")}</option>
                     </select>
                 </label>
             </div>
             <Show when=key_auth>
                 <label>
-                    "私鑰（OpenSSH 格式）"
+                    {t("私鑰（OpenSSH 格式）")}
                     <textarea
                         rows="4"
                         spellcheck="false"
                         autocomplete="off"
-                        placeholder=move || if info.with(|i| i.as_ref().is_some_and(|i| i.has_private_key)) { "已設定，留空表示沿用" } else { "" }
+                        placeholder=move || if info.with(|i| i.as_ref().is_some_and(|i| i.has_private_key)) { t("已設定，留空表示沿用") } else { "" }
                         bind:value=private_key
                     ></textarea>
-                    <small>"私鑰加密後儲存，之後不會再顯示。"</small>
+                    <small>{t("私鑰加密後儲存，之後不會再顯示。")}</small>
                 </label>
                 <label>
-                    "通關密語（私鑰有加密才需要）"
+                    {t("通關密語（私鑰有加密才需要）")}
                     <input
                         type="password"
                         autocomplete="new-password"
-                        placeholder=move || if info.with(|i| i.as_ref().is_some_and(|i| i.has_passphrase)) { "已設定，留空表示沿用" } else { "" }
+                        placeholder=move || if info.with(|i| i.as_ref().is_some_and(|i| i.has_passphrase)) { t("已設定，留空表示沿用") } else { "" }
                         bind:value=passphrase
                     />
                 </label>
             </Show>
             <Show when=move || !key_auth()>
                 <label>
-                    "SSH 密碼"
+                    {t("SSH 密碼")}
                     <input
                         type="password"
                         autocomplete="new-password"
-                        placeholder=move || if info.with(|i| i.as_ref().is_some_and(|i| i.has_password)) { "已設定，留空表示沿用" } else { "" }
+                        placeholder=move || if info.with(|i| i.as_ref().is_some_and(|i| i.has_password)) { t("已設定，留空表示沿用") } else { "" }
                         bind:value=password
                     />
                 </label>
@@ -283,8 +284,8 @@ pub fn SshSection(id: i64) -> impl IntoView {
                 info.get()
                     .filter(|i| !i.username.is_empty())
                     .map(|i| match i.fingerprint {
-                        Some(fp) => view! { <p class="muted small">"已確認的主機指紋：" <code class="mono">{fp}</code></p> }.into_any(),
-                        None => view! { <p class="notice warn">"主機金鑰尚未確認，按「測試並確認主機」。"</p> }.into_any(),
+                        Some(fp) => view! { <p class="muted small">{t("已確認的主機指紋：")} <code class="mono">{fp}</code></p> }.into_any(),
+                        None => view! { <p class="notice warn">{t("主機金鑰尚未確認，按「測試並確認主機」。")}</p> }.into_any(),
                     })
             }}
             <SshErrorBox error=error />
@@ -295,15 +296,15 @@ pub fn SshSection(id: i64) -> impl IntoView {
                     .map(|found| {
                         view! {
                             <div class="ssh-probe">
-                                <p>"主機回報的金鑰（" <span class="mono">{found.key_type.clone()}</span> "）"</p>
+                                <p>{tf("主機回報的金鑰（{0}）", &[&found.key_type])}</p>
                                 <p><code class="mono">{found.fingerprint.clone()}</code></p>
                                 {if found.trusted {
-                                    view! { <p class="notice ok">"✓ 已確認，之後連線會比對這組指紋"</p> }.into_any()
+                                    view! { <p class="notice ok">{t("✓ 已確認，之後連線會比對這組指紋")}</p> }.into_any()
                                 } else {
                                     view! {
-                                        <p class="muted small">"請和主機上 ssh-keygen -lf 的結果核對後再確認。"</p>
+                                        <p class="muted small">{t("請和主機上 ssh-keygen -lf 的結果核對後再確認。")}</p>
                                         <button class="btn primary" type="button" disabled=move || busy.get() on:click=trust>
-                                            "確認這是我的主機"
+                                            {t("確認這是我的主機")}
                                         </button>
                                     }
                                         .into_any()
@@ -315,15 +316,15 @@ pub fn SshSection(id: i64) -> impl IntoView {
             <div class="actions">
                 <Show when=configured>
                     <button class="btn danger" type="button" disabled=move || busy.get() on:click=remove>
-                        "刪除 SSH 設定"
+                        {t("刪除 SSH 設定")}
                     </button>
                 </Show>
                 <span class="spacer"></span>
                 <button class="btn" type="button" disabled=move || busy.get() on:click=test_host>
-                    "測試並確認主機"
+                    {t("測試並確認主機")}
                 </button>
                 <button class="btn primary" type="button" disabled=move || busy.get() on:click=save>
-                    "儲存 SSH 設定"
+                    {t("儲存 SSH 設定")}
                 </button>
             </div>
         </details>
