@@ -5,6 +5,7 @@
 - 連到 EDB Postgres Advanced Server（EPAS）時，物件瀏覽器多三種物件：Package（含函式、程序、變數）、Synonym、Compound Trigger；可檢視定義、建立、修改、刪除。
 - 連到一般 PostgreSQL 時完全不顯示，也不送任何 EPAS 專屬查詢。
 - 盡量沿用既有的物件瀏覽與「操作」端點，只加物件種類。
+- 開工時一併補上資源群組與目錄物件（D75）。
 - 不新增 Rust 相依套件。
 - 🔴 最大風險：沒有 EPAS 測試環境；EPAS 映像要 EDB 帳號的 repo token，第 1 步先向 Sunny 取得。
 
