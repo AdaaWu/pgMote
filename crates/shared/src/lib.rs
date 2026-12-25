@@ -429,6 +429,13 @@ pub struct WizardApplied {
 pub struct Preferences {
     pub theme: String,
     pub row_limit: i64,
+    /// 語系代碼，system 表示跟隨瀏覽器
+    #[serde(default = "system_language")]
+    pub language: String,
+}
+
+fn system_language() -> String {
+    "system".into()
 }
 
 /// 規則檔與 pgMote 的關係

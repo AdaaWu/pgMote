@@ -40,7 +40,7 @@ pub fn apply_saved_theme() {
 impl Prefs {
     pub fn new() -> Self {
         let prefs = Self {
-            current: RwSignal::new(Preferences { theme: "system".into(), row_limit: 1000 }),
+            current: RwSignal::new(Preferences { theme: "system".into(), row_limit: 1000, language: "system".into() }),
             dialog: RwSignal::new(false),
         };
         spawn_local(async move {

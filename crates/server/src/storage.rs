@@ -98,6 +98,16 @@ CREATE TABLE ssh_profiles (
     updated_at TEXT NOT NULL
 );
 ",
+    // 偏好設定的鍵由程式檢查，之後加設定不用再改表
+    "
+CREATE TABLE preferences_new (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+INSERT INTO preferences_new SELECT key, value FROM preferences;
+DROP TABLE preferences;
+ALTER TABLE preferences_new RENAME TO preferences;
+",
 ];
 
 /// 單一連線加互斥鎖，在阻塞執行緒池執行

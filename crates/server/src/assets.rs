@@ -39,6 +39,11 @@ pub fn inline_script_hashes() -> String {
     sources
 }
 
+/// 有沒有這個語系的翻譯檔
+pub fn has_language(code: &str) -> bool {
+    code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') && Assets::get(&format!("i18n/{code}.json")).is_some()
+}
+
 /// 送出首頁，每次帶新的樣式 nonce
 fn index() -> Response {
     let Some(html) = index_html() else {
