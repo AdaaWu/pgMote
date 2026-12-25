@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 一鍵開發環境：資料庫、建置、啟動伺服器，第一次自動完成設定
-#   scripts/dev.sh
+#   scripts/dev.sh          開發模式，打開網頁自動登入
+#   scripts/dev.sh --login  照正式流程輸入密碼，用來測登入頁
 # 管理員密碼存在 ~/pgmote-dev-admin.txt，用 pbcopy < ~/pgmote-dev-admin.txt 複製
 set -euo pipefail
 
@@ -49,6 +50,7 @@ fi
 cargo build -q -p pgmote-server --manifest-path "$root/Cargo.toml" || fail "伺服器建置失敗"
 
 step "啟動 pgMote"
+[ "${1:-}" = --login ] || export PGMOTE_DEV_PASSWORD_FILE="$admin_file"
 PGMOTE_CONFIG="$root/scripts/dev.toml" "$root/target/debug/pgmote" >"$log" 2>&1 &
 server=$!
 trap 'kill "$server" 2>/dev/null; rm -f "$log"' EXIT
@@ -93,10 +95,10 @@ fi
 cat <<EOF
 
 ✅ pgMote 開發環境就緒：$url
-   ① 複製管理員密碼：pbcopy < $admin_file
-   ② 打開網址貼上密碼登入
-   ③ 工作區左側點「PG18 本機」開始用
+   ① 打開網址，開發模式會自動登入
+   ② 左側點「PG18 本機」開始用
+   需要密碼時：pbcopy < $admin_file
    按 Ctrl+C 關閉伺服器（資料庫容器保留）
 EOF
-[ -f "$admin_file" ] || echo "   ⚠️ 找不到 $admin_file：管理員是先前手動設定的，請用你自己的密碼"
+[ -f "$admin_file" ] || echo "   ⚠️ 找不到 $admin_file：把你設定的管理員密碼存進這個檔（權限 600）才能自動登入"
 wait "$server"

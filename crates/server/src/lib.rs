@@ -204,6 +204,10 @@ pub async fn run(config: Config) -> Result<(), String> {
         tokio::net::TcpListener::bind(config.bind).await.map_err(|e| format!("無法監聽 {}：{e}", config.bind))?;
     let scheme = if acceptor.is_some() { "https" } else { "http" };
     println!("pgMote 監聽於 {scheme}://{}", config.bind);
+    #[cfg(debug_assertions)]
+    if auth::dev_password(&config).is_some() {
+        println!("⚠ 開發模式：這台主機上的瀏覽器不用輸入密碼就會登入");
+    }
     if let Some(code) = auth.setup_code() {
         let grouped = code.as_bytes().chunks(4).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>();
         println!("尚未設定管理員。請開啟上方網址，輸入這組一次性設定碼：\n\n    {}\n", grouped.join("-"));

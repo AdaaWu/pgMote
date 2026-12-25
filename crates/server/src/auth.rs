@@ -9,7 +9,7 @@ use std::{
 use axum::{
     Extension, Json,
     extract::State,
-    http::{HeaderValue, StatusCode, header::SET_COOKIE},
+    http::{HeaderMap, HeaderValue, StatusCode, header::SET_COOKIE},
     response::{IntoResponse, Response},
 };
 use pgmote_shared::{AuthStage, AuthState, Empty, LoginRequest, PasswordChangeRequest, SetupRequest};
@@ -286,18 +286,52 @@ async fn load_admin(state: &AppState) -> ApiResult<AdminRow> {
         .ok_or_else(|| ApiErr::conflict("尚未設定管理員"))
 }
 
+/// 開發模式的密碼來源；正式版編譯時沒有這段，開發版也只在監聽本機位址時有效
+#[cfg(debug_assertions)]
+pub fn dev_password(config: &Config) -> Option<Zeroizing<String>> {
+    let path = std::env::var_os("PGMOTE_DEV_PASSWORD_FILE").filter(|_| config.bind.ip().is_loopback())?;
+    let text = Zeroizing::new(std::fs::read_to_string(path).ok()?);
+    Some(Zeroizing::new(text.trim().to_owned()))
+}
+
+/// 開發模式：自己的網頁來問登入狀態時直接登入；密碼不符就照常顯示登入頁
+#[cfg(debug_assertions)]
+async fn dev_login(state: &AppState, headers: &HeaderMap, ip: IpAddr) -> Option<Response> {
+    let same_origin = headers.get("sec-fetch-site").is_some_and(|site| site == "same-origin");
+    if !same_origin || !ip.is_loopback() {
+        return None;
+    }
+    let dek = verify_admin(state, dev_password(&state.config)?).await.ok()??;
+    let (token, evicted) = {
+        let mut auth = state.auth();
+        auth.dek = Some(dek);
+        auth.create_session()
+    };
+    state.sessions_ended(&evicted);
+    audit::record(state, "auth.login", true, ip, None, Some("dev".into())).await;
+    Some(respond(StatusCode::OK, AuthStage::Authenticated, session_cookie(&state.config, &token, false)))
+}
+
 pub async fn state_handler(
     State(state): State<AppState>,
+    Extension(ClientIp(ip)): Extension<ClientIp>,
     Extension(current): Extension<CurrentSession>,
-) -> Json<AuthState> {
+    headers: HeaderMap,
+) -> Response {
     let stage = if !state.auth().has_admin {
         AuthStage::SetupRequired
     } else if current.0.is_some() {
         AuthStage::Authenticated
     } else {
+        #[cfg(debug_assertions)]
+        if let Some(response) = dev_login(&state, &headers, ip).await {
+            return response;
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = (&headers, ip);
         AuthStage::LoginRequired
     };
-    Json(AuthState { state: stage })
+    Json(AuthState { state: stage }).into_response()
 }
 
 pub async fn setup(
