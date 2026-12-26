@@ -102,8 +102,20 @@ pub const BACKUPS: TourDef = TourDef {
         Step { target: "backups-form", title: "選要備份什麼", body: "先選「連線」與「範圍」，再選資料庫、格式與內容。需要先在工作區開啟連線，下拉選單才有選項。", act: Act::None },
         Step { target: "backups-start", title: "開始備份", body: "按「開始備份」會在背景產生備份檔，進度可到「背景程序」頁看。", act: Act::None },
         Step { target: "backups-upload", title: "上傳現成備份", body: "手上已有備份檔時，選檔後按「上傳備份檔」，就會出現在下方清單。", act: Act::None },
-        Step { target: "backups-files", title: "備份檔清單", body: "每個備份檔可按「下載」、「還原…」或「刪除」。還原前會讓你選目標資料庫。", act: Act::None },
+        Step { target: "backups-files", title: "備份檔清單", body: "列出自己的備份檔，別的帳號看不到。每個備份檔可按「下載」、「還原…」或「刪除」，還原前會讓你選目標資料庫。", act: Act::None },
         Step { target: "", title: "還原前先小心", body: "勾「先刪除同名物件（危險）」會覆蓋目標資料庫的同名物件，確認目標資料庫選對再按「開始還原」。", act: Act::None },
+    ],
+};
+
+pub const FILES: TourDef = TourDef {
+    key: "files",
+    title: "我的檔案",
+    page: "/files",
+    trigger: Trigger::Route("/files"),
+    steps: &[
+        Step { target: "files-list", title: "自己的檔案空間", body: "放在伺服器上，只有你看得到。點資料夾進去，右側可以下載、改名或搬移、刪除。", act: Act::None },
+        Step { target: "files-upload", title: "上傳檔案", body: "按這裡選檔，或把檔案直接拖進清單。備份、還原、匯入、匯出與 SQL 分頁都能用這裡的檔案。", act: Act::None },
+        Step { target: "files-usage", title: "用量", body: "這裡顯示已用的空間與上限，到上限就不能再寫入。", act: Act::None },
     ],
 };
 

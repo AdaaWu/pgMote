@@ -7,6 +7,7 @@ pub mod batch;
 pub mod compare;
 pub mod debugger;
 pub mod erd;
+pub mod files;
 pub mod jobs;
 pub mod monitor;
 pub mod replication;

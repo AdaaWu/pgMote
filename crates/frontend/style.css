@@ -218,6 +218,19 @@ label {
   font-weight: 600;
 }
 
+/* 內容是按鈕的欄位不能用 label */
+div.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+  margin: 12px 0;
+}
+
+div.field > span:first-child {
+  font-weight: 600;
+}
+
 label.inline,
 label.check {
   display: inline-flex;
@@ -4359,4 +4372,138 @@ tr.dimmed td {
 }
 .audit-user {
   width: 180px;
+}
+
+/* 檔案空間與選檔視窗 */
+.picker {
+  display: grid;
+  gap: 12px;
+}
+
+.picker-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  align-items: center;
+  min-width: 0;
+}
+
+.crumbs .btn {
+  gap: 6px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.inline-form {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.inline-form input {
+  width: 200px;
+}
+
+.picker-list {
+  height: min(44vh, 420px);
+  padding: 4px;
+  margin: 0;
+  overflow: auto;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.picker-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  gap: 4px 14px;
+  align-items: center;
+  width: 100%;
+  padding: 8px 10px;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: none;
+  border: 0;
+  border-radius: var(--radius);
+}
+
+.picker-row:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.picker-row.chosen {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.picker-row:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.picker-name {
+  overflow-wrap: anywhere;
+}
+
+.files.over {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.file-label {
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  padding: 3px 11px;
+}
+
+.usage {
+  display: grid;
+  gap: 6px;
+  min-width: 260px;
+}
+
+.usage progress {
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  appearance: none;
+  background: var(--surface-2);
+  border: 0;
+  border-radius: 3px;
+}
+
+.usage progress::-webkit-progress-bar {
+  background: var(--surface-2);
+}
+
+.usage progress::-webkit-progress-value {
+  background: var(--accent);
+}
+
+.usage progress::-moz-progress-bar {
+  background: var(--accent);
+}
+
+.pick-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.pick-btn {
+  justify-content: flex-start;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }

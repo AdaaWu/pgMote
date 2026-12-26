@@ -16,6 +16,7 @@ use crate::{
         compare::CompareView,
         debugger::{DebuggerView, Debugs},
         erd::ErdView,
+        files::FilesView,
         jobs::JobsView,
         server::ServerView,
         terminal::TerminalView,
@@ -46,6 +47,7 @@ const PAGES: &[(&str, &[Page])] = &[
         &[
             ("/server", "server", "伺服器", None),
             ("/backups", "backup", "備份還原", Some(Permission::Backup)),
+            ("/files", "files", "我的檔案", Some(Permission::Files)),
             ("/batch", "batch", "批次", None),
             ("/jobs", "jobs", "背景程序", None),
             ("/audit", "audit", "稽核紀錄", Some(Permission::AuditView)),
@@ -298,6 +300,11 @@ pub fn Shell() -> impl IntoView {
                     <Show when=on("/backups")>
                         <div class="shell-pane">
                             <BackupsView />
+                        </div>
+                    </Show>
+                    <Show when=on("/files")>
+                        <div class="shell-pane">
+                            <FilesView />
                         </div>
                     </Show>
                     <Show when=on("/erd")>

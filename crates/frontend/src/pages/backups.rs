@@ -4,12 +4,14 @@ use crate::i18n::{t, tf, server_text};
 use gloo_net::http::Request;
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{
-    ApiError, BackupFile, BackupRequest, DatabaseItem, Empty, FieldError, Items, JobInfo, LinkInfo, RestoreRequest, ToolInfo,
+    ApiError, BackupFile, BackupRequest, DatabaseItem, Empty, FieldError, Items, JobInfo, LinkInfo, Permission, RestoreRequest,
+    ToolInfo,
 };
 
 use crate::{
     api,
-    ctx::navigate,
+    ctx::{can, navigate},
+    files::{self, FilePicker, Pick, Picked},
     guide::{PageGuide, BACKUPS},
     icons::Icon,
     ui::{ErrorBox, Modal, NeedLink, bytes, local_time},
@@ -155,7 +157,7 @@ pub fn BackupsView() -> impl IntoView {
     let tools = RwSignal::new(Vec::<ToolInfo>::new());
     let links = RwSignal::new(Vec::<LinkInfo>::new());
     let databases = RwSignal::new(Vec::<String>::new());
-    let files = RwSignal::new(Vec::<BackupFile>::new());
+    let backups = RwSignal::new(Vec::<BackupFile>::new());
     let error = RwSignal::new(None::<ApiError>);
     let notice = RwSignal::new(None::<String>);
 
@@ -177,6 +179,9 @@ pub fn BackupsView() -> impl IntoView {
     let with_children = RwSignal::new(false);
     let (rows_per_insert, lock_wait, float_digits) = (field(), field(), field());
 
+    let folder = RwSignal::new("backups".to_owned());
+    let picking = RwSignal::new(None::<&'static str>);
+
     // 還原表單
     let restoring = RwSignal::new(None::<String>);
     let target_db = RwSignal::new(String::new());
@@ -195,7 +200,7 @@ pub fn BackupsView() -> impl IntoView {
     let load_files = move || {
         spawn_local(async move {
             match api::poll::<Items<BackupFile>>("/api/backups").await {
-                Ok(list) => files.set(list.items),
+                Ok(list) => backups.set(list.items),
                 Err(e) => error.set(Some(e)),
             }
         });
@@ -261,7 +266,7 @@ pub fn BackupsView() -> impl IntoView {
             scope: scope.get_untracked(),
             database: Some(database.get_untracked()).filter(|d| !d.is_empty()),
             format: format.get_untracked(),
-            folder: None,
+            folder: Some(folder.get_untracked()),
             section: Some(section.get_untracked()),
             schemas: csv(&schemas.get_untracked()),
             tables: csv(&tables.get_untracked()),
@@ -292,13 +297,13 @@ pub fn BackupsView() -> impl IntoView {
     let do_restore = move |_| {
         error.set(None);
         notice.set(None);
-        let Some(name) = restoring.get_untracked() else { return };
+        let Some(file) = restoring.get_untracked() else { return };
         let jobs = match whole("jobs", restore_jobs) {
             Ok(jobs) => jobs,
             Err(e) => return error.set(Some(e)),
         };
         let request = RestoreRequest {
-            file: format!("backups/{name}"),
+            file,
             database: target_db.get_untracked(),
             clean: clean.get_untracked(),
             no_owner: restore_no_owner.get_untracked(),
@@ -347,7 +352,7 @@ pub fn BackupsView() -> impl IntoView {
         error.set(None);
         let file = file_input.get().and_then(|input| input.files()).and_then(|files| files.get(0));
         let Some(file) = file else { return error.set(Some(local("no_file", t("請先選擇檔案")))) };
-        let url = format!("/api/backups?name={}", api::enc(&file.name()));
+        let url = format!("/api/backups?name={}", api::enc(&files::clean(&file.name())));
         uploading.set(true);
         spawn_local(async move {
             let sent = match Request::post(&url).header("Content-Type", "application/octet-stream").body(file) {
@@ -444,7 +449,22 @@ pub fn BackupsView() -> impl IntoView {
                         {sections()}
                     </select>
                 </label>
+                {can(Permission::Files)
+                    .then(|| {
+                        view! {
+                            <div class="field">
+                                <span>{t("存到")}</span>
+                                <button class="btn pick-btn" type="button" data-tour="backups-folder" on:click=move |_| picking.set(Some("folder"))>
+                                    <Icon name="folder" />
+                                    <span>{move || files::shown(&folder.get())}</span>
+                                </button>
+                            </div>
+                        }
+                    })}
             </div>
+            <Show when=move || folder.with(|f| f != "backups" && !f.starts_with("backups/"))>
+                <p class="muted small">{t("存在這個資料夾的備份不會出現在備份檔清單，請到「我的檔案」頁看。")}</p>
+            </Show>
             <details class="advanced">
                 <summary>{t("只備份一部分")}</summary>
                 <Show when=move || scope.get() == "database">
@@ -519,6 +539,15 @@ pub fn BackupsView() -> impl IntoView {
                 <button class="btn" disabled=move || uploading.get() on:click=do_upload>
                     {move || if uploading.get() { t("上傳中…") } else { t("上傳備份檔") }}
                 </button>
+                {can(Permission::Files)
+                    .then(|| {
+                        view! {
+                            <button class="btn" on:click=move |_| picking.set(Some("file"))>
+                                <Icon name="files" />
+                                {t("從檔案空間選檔還原…")}
+                            </button>
+                        }
+                    })}
             </div>
             <div class="table-wrap" data-tour="backups-files">
                 <table class="data">
@@ -531,10 +560,10 @@ pub fn BackupsView() -> impl IntoView {
                         </tr>
                     </thead>
                     <tbody>
-                        <For each=move || files.get() key=|f| f.name.clone() let:file>
+                        <For each=move || backups.get() key=|f| f.name.clone() let:file>
                             {
                                 let name = file.name.clone();
-                                let restore_name = name.clone();
+                                let restore_name = files::join("backups", &name);
                                 let ask_name = name.clone();
                                 let confirm_name = name.clone();
                                 let is_deleting = name.clone();
@@ -572,13 +601,52 @@ pub fn BackupsView() -> impl IntoView {
                         </For>
                     </tbody>
                 </table>
-                <Show when=move || files.with(Vec::is_empty)>
+                <Show when=move || backups.with(Vec::is_empty)>
                     <p class="empty">{t("還沒有備份檔。建立一份，或上傳現成的備份檔。")}</p>
                 </Show>
             </div>
             </section>
             </div>
 
+            {move || {
+                let close = move |()| picking.set(None);
+                Some(match picking.get()? {
+                    "folder" => {
+                        let done = move |picked: Picked| {
+                            folder.set(picked.path);
+                            picking.set(None);
+                        };
+                        view! {
+                            <FilePicker
+                                title=t("備份檔要放在哪個資料夾")
+                                action=t("選這個資料夾")
+                                start=folder.get_untracked()
+                                pick=Pick::Folder
+                                on_pick=done
+                                on_close=close
+                            />
+                        }
+                            .into_any()
+                    }
+                    _ => {
+                        let done = move |picked: Picked| {
+                            picking.set(None);
+                            error.set(None);
+                            restoring.set(Some(picked.path));
+                        };
+                        view! {
+                            <FilePicker
+                                title=t("選擇要還原的備份檔")
+                                action=t("選這個檔案")
+                                pick=Pick::File { limit: None }
+                                on_pick=done
+                                on_close=close
+                            />
+                        }
+                            .into_any()
+                    }
+                })
+            }}
             {move || {
                 restoring
                     .get()

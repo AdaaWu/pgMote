@@ -8,7 +8,7 @@ use leptos::{html, prelude::*, task::spawn_local};
 use pgmote_shared::{
     AutocommitRequest, AutocommitResult, CancelResult, Completion, DataRow, DatabaseItem, Editable, EditableRequest,
     Empty, ExecEvent, ExecuteRequest, ExplainOptions, ExplainRequest, ExplainResult, Items, Notification, Notifications,
-    OpenTabRequest, QueryExportRequest, QueryExportTicket, Snippet, TabInfo, TxRequest, TxResult,
+    OpenTabRequest, Permission, QueryExportRequest, QueryExportTicket, Snippet, TabInfo, TxRequest, TxResult,
 };
 use wasm_bindgen_futures::JsFuture;
 
@@ -28,10 +28,14 @@ const INBOX: usize = usize::MAX - 1;
 /// 通知頁保留的則數，和伺服器一致
 const INBOX_LIMIT: usize = 500;
 const OPTIONS_KEY: &str = "pgmote.explain";
+/// 能開進編輯器的檔案大小
+const OPEN_LIMIT: u64 = 10 * 1024 * 1024;
 const ROLLBACK_KEY: &str = "pgmote.auto-rollback";
 use crate::{
     api,
+    ctx::can,
     editor::Editor,
+    files::{self, FilePicker, Pick, Picked},
     grid::{CellStyle, Grid},
     prefs::{load_flag, load_json, save_flag, save_json},
     ui::{Menu, Popover, download, download_url, local_time},
@@ -454,6 +458,18 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
             input.click();
         }
     };
+    let show_file = move |name: String, text: String| {
+        let _ = editor.try_with_value(|e| {
+            if let Some(e) = e {
+                e.set_text(&text);
+                e.focus();
+            }
+        });
+        let _ = file_name.try_set(name.clone());
+        if let Some(tab) = sql.try_with_value(|s| s.tab_id.clone()) {
+            layout::save_draft(&tab, &layout::Draft { text, file: name });
+        }
+    };
     let on_file = move |_| {
         let Some(file) = file_input.get_untracked().and_then(|input| input.files()).and_then(|files| files.get(0))
         else {
@@ -464,15 +480,37 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
             if let Ok(text) = JsFuture::from(file.text()).await
                 && let Some(text) = text.as_string()
             {
-                let _ = editor.try_with_value(|e| {
-                    if let Some(e) = e {
-                        e.set_text(&text);
-                        e.focus();
-                    }
-                });
-                file_name.set(name.clone());
-                if let Some(tab) = sql.try_with_value(|s| s.tab_id.clone()) {
-                    layout::save_draft(&tab, &layout::Draft { text, file: name });
+                show_file(name, text);
+            }
+        });
+    };
+    let picking = RwSignal::new(None::<&'static str>);
+    let open_stored = move |picked: Picked| {
+        picking.set(None);
+        spawn_local(async move {
+            let name = files::split(&picked.path).1.to_owned();
+            match files::read_text(&picked.path).await {
+                Ok(text) => show_file(name, text),
+                Err(e) => {
+                    note(Note::Error { sqlstate: None, message: e.message, detail: None, hint: e.hint });
+                    shown.set(None);
+                }
+            }
+        });
+    };
+    let save_stored = move |picked: Picked| {
+        picking.set(None);
+        let text = editor.with_value(|e| e.as_ref().map(Editor::text)).unwrap_or_default();
+        spawn_local(async move {
+            match files::send(&picked.path, text.as_str(), picked.overwrite).await {
+                Ok(saved) => {
+                    let _ = file_name.try_set(saved.name);
+                    note(Note::Info(tf("已存到 {0}", &[&files::shown(&picked.path)])));
+                    shown.set(None);
+                }
+                Err(e) => {
+                    note(Note::Error { sqlstate: None, message: e.message, detail: None, hint: e.hint });
+                    shown.set(None);
                 }
             }
         });
@@ -849,6 +887,18 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                     <button class="btn small ghost" title=t("儲存 SQL 檔（Ctrl+S）") on:click=move |_| save_file()>
                         {t("儲存")}
                     </button>
+                    {can(Permission::Files)
+                        .then(|| {
+                            view! {
+                                <Menu
+                                    label=t("檔案空間")
+                                    icon="files"
+                                    compact=true
+                                    items=vec![("open", t("從檔案空間開啟…")), ("save", t("存到檔案空間…"))]
+                                    on_pick=Callback::new(move |what| picking.set(Some(what)))
+                                />
+                            }
+                        })}
                     <span class="toolbar-sep"></span>
                     {[("history", t("歷史"), t("查詢歷史")), ("snippets", t("常用"), t("常用語句與快捷鍵")), ("scratch", t("草稿"), t("所有 SQL 分頁共用的草稿區"))]
                         .into_iter()
@@ -1219,6 +1269,35 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                     }}
                 </div>
             </div>
+            {move || {
+                let close = move |()| picking.set(None);
+                Some(match picking.get()? {
+                    "open" => {
+                        view! {
+                            <FilePicker
+                                title=t("從檔案空間開啟")
+                                action=t("開啟")
+                                pick=Pick::File { limit: Some(OPEN_LIMIT) }
+                                on_pick=open_stored
+                                on_close=close
+                            />
+                        }
+                            .into_any()
+                    }
+                    _ => {
+                        view! {
+                            <FilePicker
+                                title=t("存到檔案空間")
+                                action=t("儲存")
+                                pick=Pick::Save { name: files::clean(&file_name.get_untracked()), replace: true }
+                                on_pick=save_stored
+                                on_close=close
+                            />
+                        }
+                            .into_any()
+                    }
+                })
+            }}
         </section>
     }
 }

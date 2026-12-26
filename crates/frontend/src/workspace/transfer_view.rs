@@ -3,12 +3,18 @@
 use crate::i18n::{t, tf};
 use gloo_net::http::Request;
 use leptos::{prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, Empty};
+use pgmote_shared::{ApiError, Empty, JobInfo, Permission};
 use serde::Deserialize;
 use wasm_bindgen::JsCast;
 
 use super::ObjectRef;
-use crate::{api, icons::Icon, ui::ErrorBox};
+use crate::{
+    api,
+    ctx::can,
+    files::{self, FilePicker, Pick, Picked},
+    icons::Icon,
+    ui::ErrorBox,
+};
 
 #[derive(Deserialize)]
 struct Imported {
@@ -187,6 +193,11 @@ pub fn TransferView(object: ObjectRef) -> impl IntoView {
     let error = RwSignal::new(None::<ApiError>);
     let busy = RwSignal::new(false);
     let done = RwSignal::new(None::<String>);
+    let exported = RwSignal::new(None::<String>);
+    // 沒有值代表用自己電腦上的檔案
+    let server_file = RwSignal::new(None::<String>);
+    let picking = RwSignal::new(None::<&'static str>);
+    let name = StoredValue::new(object.name.clone());
 
     let do_export = move |_| {
         let url = format!("{}/export?{}", base.get_value(), export_options.query());
@@ -206,14 +217,42 @@ pub fn TransferView(object: ObjectRef) -> impl IntoView {
         });
     };
 
+    let save_export = move |picked: Picked| {
+        picking.set(None);
+        export_error.set(None);
+        exported.set(None);
+        let url = format!(
+            "{}/export?{}&file={}&overwrite={}",
+            base.get_value(),
+            export_options.query(),
+            api::enc(&picked.path),
+            picked.overwrite
+        );
+        spawn_local(async move {
+            match api::post::<_, JobInfo>(&url, &Empty {}).await {
+                Ok(_) => exported.set(Some(tf("正在存到 {0}，進度在「背景程序」頁", &[&files::shown(&picked.path)]))),
+                Err(e) => export_error.set(Some(e)),
+            }
+        });
+    };
+    let export_name = move || {
+        let ext = match export_options.format.get_untracked().as_str() {
+            "binary" => "bin",
+            "text" => "txt",
+            _ => "csv",
+        };
+        files::clean(&format!("{}.{ext}", name.get_value()))
+    };
+
     let do_import = move |_| {
         error.set(None);
         done.set(None);
+        let stored = server_file.get_untracked();
         let file = file_input.get().and_then(|input| input.files()).and_then(|files| files.get(0));
-        let Some(file) = file else {
+        if stored.is_none() && file.is_none() {
             error.set(Some(ApiError { code: "no_file".into(), message: t("請先選擇檔案").into(), ..ApiError::default() }));
             return;
-        };
+        }
         let mut url = format!("{}/import?{}", base.get_value(), import_options.query());
         if import_options.format.get_untracked() != "binary" {
             url.push_str(&format!("&on_error={}", on_error.get_untracked()));
@@ -227,10 +266,17 @@ pub fn TransferView(object: ObjectRef) -> impl IntoView {
                 }
             }
         }
+        let body = match &stored {
+            Some(path) => {
+                url.push_str(&format!("&file={}", api::enc(path)));
+                "".into()
+            }
+            None => wasm_bindgen::JsValue::from(file),
+        };
         busy.set(true);
         spawn_local(async move {
             let network = || ApiError { code: "network".into(), message: t("無法連到 pgMote 伺服器").into(), ..ApiError::default() };
-            let sent = match Request::post(&url).header("Content-Type", "application/octet-stream").body(file) {
+            let sent = match Request::post(&url).header("Content-Type", "application/octet-stream").body(body) {
                 Ok(request) => request.send().await.map_err(|_| network()),
                 Err(_) => Err(network()),
             };
@@ -252,7 +298,17 @@ pub fn TransferView(object: ObjectRef) -> impl IntoView {
                 <h2 class="with-icon"><Icon name="download" />{t("匯出")}</h2>
                 {option_fields(export_options, false)}
                 <ErrorBox error=export_error />
+                {move || exported.get().map(|text| view! { <p class="notice ok">{text}</p> })}
                 <div class="actions">
+                    {can(Permission::Files)
+                        .then(|| {
+                            view! {
+                                <button class="btn" on:click=move |_| picking.set(Some("save"))>
+                                    <Icon name="files" />
+                                    {t("存到檔案空間…")}
+                                </button>
+                            }
+                        })}
                     <button class="btn primary" data-tour="transfer-download" on:click=do_export>{t("下載檔案")}</button>
                 </div>
             </section>
@@ -262,10 +318,40 @@ pub fn TransferView(object: ObjectRef) -> impl IntoView {
                         <section class="panel">
                             <h2 class="with-icon" data-tour="transfer-import"><Icon name="upload" />{t("匯入")}</h2>
                             <p class="muted">{t("任一列出錯時預設整批不寫入；PostgreSQL 17 以上可改為略過錯誤列。")}</p>
-                            <label class="field">
+                            <div class="field">
                                 <span>{t("檔案")}</span>
-                                <input type="file" accept=".csv,.txt,.tsv,.bin,text/csv,text/plain" node_ref=file_input />
-                            </label>
+                                <input
+                                    type="file"
+                                    accept=".csv,.txt,.tsv,.bin,text/csv,text/plain"
+                                    aria-label=t("檔案")
+                                    class:hidden=move || server_file.with(Option::is_some)
+                                    node_ref=file_input
+                                />
+                                {can(Permission::Files)
+                                    .then(|| {
+                                        view! {
+                                            <span class="pick-row">
+                                                <button class="btn pick-btn" type="button" on:click=move |_| picking.set(Some("file"))>
+                                                    <Icon name="files" />
+                                                    <span>
+                                                        {move || server_file.get().map_or_else(|| t("改用檔案空間裡的檔案…").to_owned(), |path| files::shown(&path))}
+                                                    </span>
+                                                </button>
+                                                <Show when=move || server_file.with(Option::is_some)>
+                                                    <button
+                                                        class="icon-btn"
+                                                        type="button"
+                                                        title=t("改用自己電腦上的檔案")
+                                                        aria-label=t("改用自己電腦上的檔案")
+                                                        on:click=move |_| server_file.set(None)
+                                                    >
+                                                        <Icon name="close" />
+                                                    </button>
+                                                </Show>
+                                            </span>
+                                        }
+                                    })}
+                            </div>
                             {option_fields(import_options, true)}
                             <label class="field" class:hidden=move || import_options.format.get() == "binary">
                                 <span>{t("遇到錯誤的列")}</span>
@@ -295,5 +381,38 @@ pub fn TransferView(object: ObjectRef) -> impl IntoView {
                     }
                 })}
         </div>
+        {move || {
+            let close = move |()| picking.set(None);
+            Some(match picking.get()? {
+                "save" => {
+                    view! {
+                        <FilePicker
+                            title=t("把匯出檔存到檔案空間")
+                            action=t("開始匯出")
+                            pick=Pick::Save { name: export_name(), replace: true }
+                            on_pick=save_export
+                            on_close=close
+                        />
+                    }
+                        .into_any()
+                }
+                _ => {
+                    let chosen = move |picked: Picked| {
+                        server_file.set(Some(picked.path));
+                        picking.set(None);
+                    };
+                    view! {
+                        <FilePicker
+                            title=t("選擇要匯入的檔案")
+                            action=t("選這個檔案")
+                            pick=Pick::File { limit: None }
+                            on_pick=chosen
+                            on_close=close
+                        />
+                    }
+                        .into_any()
+                }
+            })
+        }}
     }
 }

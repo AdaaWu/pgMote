@@ -426,31 +426,33 @@ fn DeleteUser(accounts: Accounts, user: UserInfo) -> impl IntoView {
                 <li>{t("對方的偏好、查詢歷史與常用語句一起刪除，無法復原。")}</li>
                 <li>{t("稽核紀錄會保留。")}</li>
             </ul>
-            {(user.connections > 0)
-                .then(|| {
-                    view! {
-                        <label>
-                            {tf("對方的 {0} 條連線", &[&user.connections])}
-                            <select bind:value=heir>
-                                {others
-                                    .into_iter()
-                                    .map(|other| {
-                                        let selected = Some(other.id) == me;
-                                        view! {
-                                            <option value=other.id.to_string() selected=selected>
-                                                {tf("轉給 {0}", &[&other.username])}
-                                            </option>
-                                        }
-                                    })
-                                    .collect_view()}
-                                <option value="">{t("一起刪除")}</option>
-                            </select>
-                        </label>
-                        <Show when=move || heir.with(String::is_empty)>
-                            <p class="notice warn">{t("連線設定、已存的密碼與私鑰會一併刪除，無法復原。")}</p>
-                        </Show>
-                    }
-                })}
+            <label>
+                {if user.connections > 0 {
+                    tf("對方的 {0} 條連線與檔案空間裡的檔案", &[&user.connections])
+                } else {
+                    t("對方檔案空間裡的檔案").to_owned()
+                }}
+                <select bind:value=heir>
+                    {others
+                        .into_iter()
+                        .map(|other| {
+                            let selected = Some(other.id) == me;
+                            view! {
+                                <option value=other.id.to_string() selected=selected>
+                                    {tf("轉給 {0}", &[&other.username])}
+                                </option>
+                            }
+                        })
+                        .collect_view()}
+                    <option value="">{t("一起刪除")}</option>
+                </select>
+            </label>
+            <Show
+                when=move || heir.with(String::is_empty)
+                fallback=|| view! { <p class="muted">{t("檔案會放進接手帳號的檔案空間，資料夾名稱是 from- 加上被刪除的帳號。")}</p> }
+            >
+                <p class="notice warn">{t("連線設定、已存的密碼與私鑰、檔案空間裡的檔案會一併刪除，無法復原。")}</p>
+            </Show>
             <ErrorBox error=error />
             <div class="actions">
                 <button class="btn" on:click=move |_| accounts.close()>

@@ -41,6 +41,8 @@ const EVENTS: &[(&str, &str)] = &[
     ("backup.created", "建立備份"),
     ("backup.restored", "還原備份"),
     ("backup.deleted", "刪除備份檔"),
+    ("file.renamed", "改名或搬移檔案"),
+    ("file.deleted", "刪除檔案"),
     ("settings.changed", "伺服器參數"),
     ("session.cancelled", "取消 session 語句"),
     ("session.terminated", "終止 session"),

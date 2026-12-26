@@ -66,7 +66,7 @@ fn tour_allowed(key: &str) -> bool {
 fn chapters() -> Vec<&'static TourDef> {
     let mut all: Vec<&'static TourDef> = vec![&pages::MAIN];
     all.extend(workspace::CHAPTERS.iter().copied());
-    all.extend([&pages::BACKUPS, &pages::BATCH, &pages::JOBS, &pages::SERVER]);
+    all.extend([&pages::BACKUPS, &pages::FILES, &pages::BATCH, &pages::JOBS, &pages::SERVER]);
     all.extend(server::CHAPTERS.iter().copied());
     all.extend([&pages::ERD, &pages::COMPARE, &pages::TERMINAL, &pages::DEBUGGER, &pages::AUDIT, &pages::USERS]);
     all.retain(|def| page_allowed(def.page) && tour_allowed(def.key));

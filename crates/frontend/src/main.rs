@@ -5,6 +5,7 @@ mod api;
 mod ctx;
 mod diagram;
 mod editor;
+mod files;
 mod grid;
 mod guide;
 mod i18n;
