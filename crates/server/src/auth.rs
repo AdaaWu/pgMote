@@ -235,7 +235,7 @@ fn session_cookie(config: &Config, value: &str, clear: bool) -> HeaderValue {
 }
 
 fn respond(status: StatusCode, stage: AuthStage, cookie: HeaderValue) -> Response {
-    (status, [(SET_COOKIE, cookie)], Json(AuthState { state: stage })).into_response()
+    (status, [(SET_COOKIE, cookie)], Json(AuthState { state: stage, user: None })).into_response()
 }
 
 /// 管理員密碼規則：12 到 128 字元，不可全為同一字元
@@ -338,7 +338,7 @@ pub async fn state_handler(
         let _ = (&headers, ip);
         AuthStage::LoginRequired
     };
-    Json(AuthState { state: stage }).into_response()
+    Json(AuthState { state: stage, user: None }).into_response()
 }
 
 pub async fn setup(

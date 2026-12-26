@@ -102,7 +102,7 @@ pub fn Login() -> impl IntoView {
     let submit = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
         busy.set(true);
-        let request = LoginRequest { password: password.get_untracked() };
+        let request = LoginRequest { username: "admin".into(), password: password.get_untracked() };
         spawn_local(async move {
             match api::post::<_, AuthState>("/api/auth/login", &request).await {
                 Ok(state) => {

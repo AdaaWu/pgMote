@@ -73,9 +73,151 @@ pub enum AuthStage {
     Authenticated,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthState {
     pub state: AuthStage,
+    /// 登入後才有
+    #[serde(default)]
+    pub user: Option<CurrentUser>,
+}
+
+/// 功能權限，和 PostgreSQL 的權限無關
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Permission {
+    #[serde(rename = "users.manage")]
+    UsersManage,
+    #[serde(rename = "audit.view")]
+    AuditView,
+    #[serde(rename = "connections.manage")]
+    ConnectionsManage,
+    #[serde(rename = "host.files")]
+    HostFiles,
+    #[serde(rename = "hba.apply")]
+    HbaApply,
+    #[serde(rename = "server.ops")]
+    ServerOps,
+    #[serde(rename = "backup")]
+    Backup,
+    #[serde(rename = "terminal")]
+    Terminal,
+    #[serde(rename = "debugger")]
+    Debugger,
+}
+
+impl Permission {
+    pub const ALL: [Self; 9] = [
+        Self::UsersManage,
+        Self::AuditView,
+        Self::ConnectionsManage,
+        Self::HostFiles,
+        Self::HbaApply,
+        Self::ServerOps,
+        Self::Backup,
+        Self::Terminal,
+        Self::Debugger,
+    ];
+
+    /// 畫面上的說明
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::UsersManage => "管理帳號與角色",
+            Self::AuditView => "看稽核紀錄",
+            Self::ConnectionsManage => "新增、修改、刪除自己的連線",
+            Self::HostFiles => "使用 pgMote 主機上的密碼檔與服務檔",
+            Self::HbaApply => "修改存取規則檔與遠端設定檔",
+            Self::ServerOps => "修改伺服器參數、重載、終止 session",
+            Self::Backup => "備份與還原",
+            Self::Terminal => "使用網頁版 psql",
+            Self::Debugger => "使用預存程序除錯器",
+        }
+    }
+}
+
+/// 目前登入的帳號
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CurrentUser {
+    pub id: i64,
+    pub username: String,
+    pub display_name: String,
+    pub role_name: String,
+    pub permissions: Vec<Permission>,
+    pub must_change_password: bool,
+}
+
+impl CurrentUser {
+    pub fn can(&self, permission: Permission) -> bool {
+        self.permissions.contains(&permission)
+    }
+}
+
+/// 帳號清單的一筆
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserInfo {
+    pub id: i64,
+    pub username: String,
+    pub display_name: String,
+    pub role_id: i64,
+    pub role_name: String,
+    pub disabled: bool,
+    pub must_change_password: bool,
+    /// 擁有的連線數，刪除帳號前提醒用
+    pub connections: i64,
+    pub created_at: String,
+    pub last_login_at: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct UserCreate {
+    pub username: String,
+    pub display_name: String,
+    pub password: String,
+    pub role_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserUpdate {
+    pub display_name: String,
+    pub role_id: i64,
+    pub disabled: bool,
+}
+
+/// 管理員替別人重設密碼
+#[derive(Clone, Serialize, Deserialize)]
+pub struct UserPassword {
+    pub password: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserDelete {
+    /// 連線轉給哪個帳號，None 表示一起刪除
+    pub transfer_to: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleInfo {
+    pub id: i64,
+    pub name: String,
+    pub builtin: bool,
+    pub permissions: Vec<Permission>,
+    pub user_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoleWrite {
+    pub name: String,
+    pub permissions: Vec<Permission>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PermissionLabel {
+    pub key: Permission,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleList {
+    pub items: Vec<RoleInfo>,
+    pub permissions: Vec<PermissionLabel>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -86,6 +228,7 @@ pub struct SetupRequest {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LoginRequest {
+    pub username: String,
     pub password: String,
 }
 
@@ -112,6 +255,9 @@ pub struct AuditEntry {
     pub event: String,
     pub outcome: String,
     pub client_ip: String,
+    /// 操作者的帳號名稱，改成多人帳號之前的紀錄沒有
+    #[serde(default)]
+    pub username: Option<String>,
     pub connection_name: Option<String>,
     pub target: Option<String>,
 }

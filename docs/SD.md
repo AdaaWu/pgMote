@@ -25,9 +25,10 @@
 | 連線設定（connection） | 存在本地儲存的一筆 PostgreSQL 連線資料 |
 | link | 一條已開啟並驗證過的伺服器連線，持有帳密於記憶體，依資料庫各建一個連線池 |
 | tab | SQL 工作區的一個分頁，綁一條專屬資料庫連線 |
-| 登入狀態（session） | 管理員登入後的瀏覽器工作階段，以 cookie 識別 |
+| 登入狀態（session） | 一個帳號登入後的瀏覽器工作階段，以 cookie 識別 |
+| 帳號、角色、權限 | 帳號是 pgMote 的登入身分；每個帳號有一個角色，角色是一組功能權限。和 PostgreSQL 的角色無關 |
 | 資料金鑰（DEK） | 加密連線密碼用的 32 位元組金鑰 |
-| 包裝金鑰（KEK） | 由管理員密碼衍生、用來加密資料金鑰的金鑰 |
+| 包裝金鑰（KEK） | 由帳號密碼衍生、用來加密資料金鑰的金鑰；每個帳號各自包一份 |
 
 ## 📐 系統流程與架構圖
 
@@ -138,8 +139,10 @@ flowchart TD
     N -- 是 --> N1[429 locked]
     N -- 否 --> O[等待遞增延遲] --> P{密碼雜湊相符?}
     P -- 否 --> P1[記一次失敗並寫稽核<br/>401 invalid_credentials]
-    P -- 是 --> Q[衍生 KEK 解開 DEK 放進記憶體<br/>清除密碼與 KEK<br/>失敗計數歸零]
-    Q --> R[建立登入狀態並設 cookie<br/>寫稽核] --> S[200]
+    P -- 是 --> P2{帳號啟用中?}
+    P2 -- 否 --> P1
+    P2 -- 是 --> Q[衍生 KEK 解開 DEK 放進記憶體<br/>清除密碼與 KEK<br/>失敗計數歸零]
+    Q --> R[建立登入狀態並設 cookie<br/>重讀帳號確認沒有被改過<br/>寫稽核] --> S[200]
 ```
 
 | 項目 | 規格 |
@@ -152,16 +155,17 @@ flowchart TD
 | cookie | 名稱 `pgmote_session`；`HttpOnly`、`SameSite=Strict`、`Path=/`；TLS 啟用時加 `Secure` |
 | 登入狀態識別 | 32 位元組亂數，cookie 放 base64url；伺服器只存它的 sha256 |
 | 逾時 | 閒置 30 分鐘、絕對 12 小時，兩者可設定 |
-| 同時登入狀態數 | 上限 5，超過時作廢最舊的一個 |
+| 同時登入狀態數 | 每個帳號上限 5，超過時作廢這個帳號最舊的一個 |
+| 帳號不存在或停用 | 照樣跑一次密碼雜湊，回應內容與時間都和密碼錯誤相同，不透露帳號存不存在 |
 
-登入與設定碼的失敗節流（兩者共用計數）：
+登入、設定碼、變更密碼的失敗節流（以「位址＋帳號」計數）：
 
 | 條件 | 行為 |
 | --- | --- |
-| 同一位址連續失敗第 n 次（n ≤ 4） | 下一次嘗試先等待 0.5 × 2^(n-1) 秒 |
-| 同一位址連續失敗滿 5 次 | 鎖定該位址 5 分鐘；鎖定期滿後每再失敗一次，鎖定時間加倍，上限 1 小時 |
+| 同一位址對同一帳號連續失敗第 n 次（n ≤ 4） | 下一次嘗試先等待 0.5 × 2^(n-1) 秒 |
+| 同一位址對同一帳號連續失敗滿 5 次 | 鎖定這個組合 5 分鐘；鎖定期滿後每再失敗一次，鎖定時間加倍，上限 1 小時 |
 | 所有位址 10 分鐘內合計失敗滿 20 次 | 鎖定所有非本機位址 10 分鐘 |
-| 成功 | 該位址計數歸零 |
+| 成功 | 這個組合的計數歸零，不影響同一位址的其他帳號 |
 | 鎖定中 | 不驗密碼，直接回 429 並帶剩餘秒數 |
 
 ### 金鑰與登入狀態
@@ -181,7 +185,49 @@ stateDiagram-v2
 | --- | --- |
 | 登入狀態結束（登出、逾時、被作廢） | 關閉它擁有的所有 tab 與 link |
 | 最後一個登入狀態結束 | 記憶體中的 DEK 清零 |
-| 變更密碼 | 重算密碼雜湊、用新 KEK 重新包裝 DEK、作廢全部登入狀態（含目前這個） |
+| 變更自己的密碼 | 重算密碼雜湊、用新 KEK 重新包裝 DEK、作廢這個帳號的全部登入狀態（含目前這個） |
+| 建立帳號、重設別人的密碼 | 用記憶體裡的 DEK 替對方包一份，標記「下次登入要改密碼」 |
+| 帳號被停用、換角色、重設密碼、刪除，或角色的權限被改 | 立刻作廢相關帳號的全部登入狀態 |
+| 以指令重設過的 admin 登入 | 還沒有包裝好的 DEK；記憶體裡已有 DEK（其他帳號登入中）時當場補包一份，否則需要 DEK 的操作回 423 |
+
+### 權限檢查
+
+```mermaid
+flowchart TD
+    A[請求] --> B{有登入狀態?}
+    B -- 否 --> B1[401]
+    B -- 是 --> C{要先改密碼?}
+    C -- 是，且不是改密碼或登出 --> C1[403 password_change_required]
+    C -- 否 --> D{路由在權限表裡?}
+    D -- 不在 --> D1[403 permission_denied<br/>寫程序日誌]
+    D -- 只要登入 --> E[執行]
+    D -- 需要權限 --> F{角色有這個權限?}
+    F -- 否 --> D1
+    F -- 是 --> E
+```
+
+- 整張「方法＋路由樣式 → 權限」表集中在一個檔案；沒列到的路由一律拒絕，新增端點忘了分類時不會變成人人可用。
+- 角色的權限在登入時記進登入狀態；角色或帳號一改就作廢登入狀態，不會用到舊權限。
+
+| 權限 | 可以做的事 |
+| --- | --- |
+| `users.manage` | 帳號與角色管理；能把任何角色給任何人，等同管理員 |
+| `audit.view` | 看稽核紀錄 |
+| `connections.manage` | 新增、修改、刪除自己的連線與 SSH 設定；開臨時連線；測試未儲存的內容 |
+| `host.files` | 連線使用 pgMote 主機上的密碼檔與服務檔 |
+| `hba.apply` | 讀寫同機的規則檔、精靈直接套用、讀寫遠端設定檔 |
+| `server.ops` | 套用伺服器參數、重載、還原點、重播、改密碼、取消或終止其他 session |
+| `backup` | 備份、還原、備份檔管理 |
+| `terminal` | 網頁版 psql |
+| `debugger` | 預存程序除錯器 |
+
+| 內建角色 | 權限 |
+| --- | --- |
+| 管理員 | 全部，之後新增的權限也自動包含 |
+| 開發者 | `connections.manage`、`backup`、`terminal`、`debugger` |
+| 一般使用者 | 無；能用別人共用的連線做查詢與瀏覽 |
+
+- pgMote 的權限只管功能。能不能改資料由連線使用的 PostgreSQL 角色決定；要真正唯讀，就用唯讀的資料庫帳號。
 
 ### 開啟連線與連線診斷
 
@@ -380,27 +426,45 @@ flowchart TD
 | 開檔設定 | WAL 模式、`foreign_keys = ON`、`busy_timeout = 5000` |
 | 存取方式 | 單一連線加互斥鎖，在阻塞執行緒池執行 |
 | 結構版本 | 存在 `PRAGMA user_version`；啟動時依序套用尚未執行的遷移，全部在一個交易內 |
+| 升級前備份 | 既有的檔案要升級時，先存一份 `pgmote.db.bak-<舊版本>-<時間>`，權限 `0600`；備份失敗就不升級 |
+| 升級時的外鍵 | 交易開始前先關閉外鍵檢查，避免重建被參照的表時連帶刪掉子表；提交前檢查參照都完整，提交後再打開 |
 | 時間欄位 | UTC，RFC 3339 字串 |
 
-### admin
-
-固定只有一列。
+### roles
 
 | **欄位** | **型別** | **說明** |
 | --- | --- | --- |
-| id | INTEGER | 主鍵，限制值為 1 |
-| password_hash | TEXT | argon2id 的 PHC 字串 |
-| kdf_salt | BLOB | KEK 衍生用的鹽，16 位元組 |
-| wrapped_dek | BLOB | nonce 24 位元組接密文與驗證碼 48 位元組 |
+| id | INTEGER | 主鍵，自動遞增 |
+| name | TEXT | 角色名稱，唯一（不分大小寫） |
+| builtin | TEXT | 可空；內建角色的代號 `admin`、`developer`、`member`，自訂角色為空 |
+| permissions | TEXT | 權限的 JSON 字串陣列；內建角色的權限由程式決定，不讀這一欄 |
+
+### users
+
+| **欄位** | **型別** | **說明** |
+| --- | --- | --- |
+| id | INTEGER | 主鍵，自動遞增 |
+| username | TEXT | 登入名稱，唯一（不分大小寫），建立後不能改 |
+| display_name | TEXT | 顯示名稱 |
+| role_id | INTEGER | 角色 |
+| disabled | INTEGER | 1 表示停用 |
+| must_change_password | INTEGER | 1 表示登入後要先改密碼 |
+| password_hash | TEXT | 可空；argon2id 的 PHC 字串。空值代表以指令重設過、等待重新設定 |
+| kdf_salt | BLOB | 可空；KEK 衍生用的鹽，16 位元組 |
+| wrapped_dek | BLOB | 可空；nonce 24 位元組接密文與驗證碼 48 位元組。空值代表還沒拿到 DEK |
 | created_at | TEXT | 建立時間 |
 | password_changed_at | TEXT | 最近一次變更密碼的時間 |
+| last_login_at | TEXT | 可空；最近一次登入成功的時間 |
+
+- 首次設定建立的帳號名稱固定是 `admin`。舊版的管理員升級成 `admin`，密碼與 DEK 原樣沿用。
 
 ### connections
 
 | **欄位** | **型別** | **說明** |
 | --- | --- | --- |
 | id | INTEGER | 主鍵，自動遞增 |
-| name | TEXT | 顯示名稱，唯一 |
+| owner_user_id | INTEGER | 擁有者；刪除帳號時一起刪除或轉給別人 |
+| name | TEXT | 顯示名稱，同一個擁有者內唯一 |
 | host | TEXT | 主機名稱、IP，或以 `/` 開頭的 socket 目錄 |
 | port | INTEGER | 埠號 |
 | database | TEXT | 預設連入的資料庫 |
@@ -434,6 +498,7 @@ flowchart TD
 | event | TEXT | 事件碼，見下表 |
 | outcome | TEXT | `ok` 或 `fail` |
 | client_ip | TEXT | 用戶端位址 |
+| username | TEXT | 可空；操作者的帳號名稱，登入失敗時為嘗試的名稱；升級前的紀錄為空 |
 | connection_name | TEXT | 可空；涉及的連線名稱 |
 | target | TEXT | 可空；涉及的對象，內容依事件而定 |
 
@@ -445,6 +510,8 @@ flowchart TD
 | `auth.locked` | 位址被鎖定 | 鎖定秒數 |
 | `auth.password_changed` | 變更密碼成功或失敗 | 無 |
 | `auth.reset` | 以指令重設管理員 | 無 |
+| `user.created`、`user.updated`、`user.password_reset`、`user.deleted` | 管理帳號 | 對象的帳號名稱；修改時附欄位名稱，刪除時附連線轉給誰 |
+| `role.created`、`role.updated`、`role.deleted` | 管理角色 | 角色名稱 |
 | `connection.created` | 新增連線設定 | 無 |
 | `connection.updated` | 修改連線設定 | 被修改的欄位名稱，不含值 |
 | `connection.deleted` | 刪除連線設定 | 無 |
@@ -479,9 +546,12 @@ flowchart TD
 
 ### preferences
 
+主鍵為 `(user_id, key)`。
+
 | **欄位** | **型別** | **說明** |
 | --- | --- | --- |
-| key | TEXT | 主鍵，只接受下表的鍵 |
+| user_id | INTEGER | 所屬帳號，刪除帳號時一起刪除 |
+| key | TEXT | 只接受下表的鍵 |
 | value | TEXT | 值 |
 
 | 鍵 | 允許值 | 預設 |
@@ -490,9 +560,16 @@ flowchart TD
 | `row_limit` | 100 到 100000 的整數 | 1000 |
 | `language` | `system` 或有翻譯檔的語系代碼（`zh-TW`、`en`、`zh-CN`） | `system` |
 
+### query_history、snippets
+
+- 查詢歷史與常用語句都有 `user_id`，只有本人看得到；歷史每個帳號保留最近 1000 筆，常用語句的快捷鍵在同一個帳號內唯一。
+
 ### 索引規劃
 
-- `connections`：`UNIQUE (name)`
+- `users`、`roles`：名稱唯一，不分大小寫
+- `connections`：`UNIQUE (owner_user_id, name)`
+- `query_history`：`INDEX (user_id, id)`
+- `snippets`：`UNIQUE (user_id, shortcut)`
 - `audit_log`：`INDEX (occurred_at)`、`INDEX (event, id)`
 
 ### 設計決策
@@ -512,7 +589,7 @@ flowchart TD
 | 錯誤回應 | 所有非 2xx 共用下方形狀；`fields` 只在 422 出現 |
 | 時間 | UTC，RFC 3339 |
 | 識別碼 | 連線設定為整數；link 與 tab 為 16 位元組亂數的 base64url 字串 |
-| 擁有權 | link 與 tab 屬於建立它的登入狀態，其他登入狀態存取一律回 404 |
+| 擁有權 | link 與 tab 屬於建立它的登入狀態，其他登入狀態存取一律回 404；連線設定、偏好、歷史、常用語句屬於帳號，別人的也回 404 |
 | 密碼類欄位 | 任何回應都不含密碼、私鑰、密文 |
 
 錯誤回應：
@@ -538,6 +615,8 @@ flowchart TD
 | 401 | `unauthenticated` | 沒有有效的登入狀態 |
 | 403 | `host_not_allowed` | 主機名稱不在允許清單 |
 | 403 | `origin_rejected` | 來源檢查未通過 |
+| 403 | `permission_denied` | 角色沒有這個功能的權限 |
+| 403 | `password_change_required` | 要先變更密碼；只能改密碼、登出、查登入階段 |
 | 404 | `not_found` | 路徑或資源不存在 |
 | 409 | `conflict` | 名稱重複等狀態衝突 |
 | 413 | `body_too_large` | 請求內容超過上限 |
@@ -664,6 +743,14 @@ flowchart TD
 | 182 | GET | `/api/tabs/{id}/notifications?after={seq}&wait={bool}` | 讀取這個分頁收到的 NOTIFY 通知，沒有新通知時等待（P2） | 49.18 |
 | 183 | POST | `/api/links/{lid}/db/{db}/query-exports` | 檢查查詢並準備匯出，回傳一次性的下載編號（P2） | 49.26 |
 | 184 | GET | `/api/query-exports/{id}` | 下載整份查詢結果（P2） | 49.26 |
+| 106 | GET | `/api/users` | 帳號清單（P5） | 37.2 |
+| 107 | POST | `/api/users` | 新增帳號（P5） | 37.2、37.11 |
+| 108 | PUT | `/api/users/{id}` | 修改顯示名稱、角色、停用（P5） | 37.6、37.7 |
+| 109 | POST | `/api/users/{id}/password` | 重設別人的密碼（P5） | 37.2 |
+| 110 | DELETE | `/api/users/{id}` | 刪除帳號，連線轉給別人或一起刪（P5） | 37.8 |
+| 111 | GET | `/api/roles` | 角色與權限清單（P5） | 37.5 |
+| 112 | POST、PUT | `/api/roles`、`/api/roles/{id}` | 新增、修改自訂角色（P5） | 37.5、37.6 |
+| 113 | DELETE | `/api/roles/{id}` | 刪除自訂角色（P5） | 37.5 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`、`aggregate`、`operator`。
 
@@ -689,10 +776,12 @@ GET /api/health
 GET /api/auth/state
 ```
 
-**Response (200)**：`state` 為 `setup_required`、`login_required`、`authenticated` 之一。
+**Response (200)**：`state` 為 `setup_required`、`login_required`、`authenticated` 之一；登入後附上 `user`，其他階段為 `null`。
 
 ```json
-{ "state": "login_required" }
+{ "state": "authenticated",
+  "user": { "id": 2, "username": "dev", "display_name": "開發", "role_name": "開發者",
+            "permissions": ["connections.manage", "backup", "terminal", "debugger"], "must_change_password": false } }
 ```
 
 **狀態碼**：`200`
@@ -732,14 +821,10 @@ POST /api/auth/login
 **Request**：
 
 ```json
-{ "password": "correct horse battery staple" }
+{ "username": "admin", "password": "correct horse battery staple" }
 ```
 
-**Response (200)**：同時設定登入 cookie。
-
-```json
-{ "state": "authenticated" }
-```
+**Response (200)**：同時設定登入 cookie；內容同端點 2。帳號不存在、停用、密碼錯誤都回同一個 401。
 
 **狀態碼**：`200`／`401 invalid_credentials`／`409 conflict`（尚無管理員）／`429 locked`（形狀同端點 3）
 
@@ -2687,19 +2772,71 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 | 404 | link 不屬於這個登入狀態；oid 不是資料表或具體化檢視 |
 | 422 | schema 不是 oid |
 
+#### 106–113 帳號與角色（P5）
+
+**用途**：管理誰能登入、能用哪些功能。全部需要 `users.manage`，寫入都記稽核。
+
+**106 Response (200)**：
+
+```json
+{ "items": [ { "id": 2, "username": "dev", "display_name": "開發", "role_id": 2, "role_name": "開發者", "disabled": false,
+               "must_change_password": true, "connections": 3, "created_at": "2026-12-26T01:00:00Z", "last_login_at": null } ] }
+```
+
+**107 Request**：`{ "username": "dev", "display_name": "開發", "password": "…", "role_id": 2 }`；**Response (201)**：單筆帳號，形狀同 106。
+
+**108 Request**：`{ "display_name": "開發", "role_id": 3, "disabled": false }`；**Response (200)**：單筆帳號。
+
+**109 Request**：`{ "password": "…" }`；**Response (200)**：`{ "id": 2 }`。
+
+**110 Request**：`{ "transfer_to": 1 }`；`null` 表示連線一起刪除。**Response (200)**：`{ "id": 2 }`。
+
+**111 Response (200)**：
+
+```json
+{ "items": [ { "id": 1, "name": "管理員", "builtin": true, "permissions": ["users.manage"], "user_count": 1 } ],
+  "permissions": [ { "key": "users.manage", "label": "管理帳號與角色" } ] }
+```
+
+**112 Request**：`{ "name": "備份人員", "permissions": ["backup"] }`；**Response**：新增 201、修改 200，單筆角色。
+
+**113 Response (200)**：`{ "id": 4 }`。
+
+**業務邏輯**
+
+- 建立帳號、重設密碼需要 DEK；對方第一次登入要先改密碼，新密碼不能和目前的相同。
+- 換角色、停用、重設密碼、刪除時，先寫資料庫再作廢對方的登入狀態。登入則先建立登入狀態再重讀帳號確認，兩邊同時發生也不會留下舊權限。
+- 只改顯示名稱不會把對方登出。
+- 轉移連線時密文不用重新加密；和對方已有的連線同名時，後面加上原擁有者的帳號名稱。
+- 修改自訂角色時，作廢使用這個角色的全部登入狀態。
+
+**錯誤**
+
+| 狀態 | 情況 |
+| --- | --- |
+| 403 | 沒有 `users.manage` |
+| 404 | 帳號或角色不存在 |
+| 409 | 名稱重複；停用、刪除自己或換自己的角色；用這裡重設自己的密碼；會讓啟用中的管理員變成零個；修改或刪除內建角色；刪除還有帳號使用的角色 |
+| 422 | 欄位格式；角色或轉移對象不存在 |
+| 423 | 記憶體中沒有 DEK |
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
 | --- | --- | --- |
 | `setup_code` | 必填；去掉空白與連字號、轉大寫後比對 | 2.3 |
-| `password`、`new_password`（管理員） | 必填；12 到 128 字元；不可全為同一字元 | 2.4 |
-| `name`（連線） | 必填；去頭尾空白後 1 到 64 字元；不重複 | 4.2 |
+| `password`、`new_password`（帳號） | 必填；12 到 128 字元；不可全為同一字元；變更時不可和目前的密碼相同 | 2.4、37.2 |
+| `username`（帳號） | 必填；1 到 32 個字元；只能用英數、句點、底線、連字號，開頭是英數；不重複（不分大小寫） | 37.11 |
+| `display_name` | 可空白；最多 64 字元；空白時用帳號名稱 | 37.11 |
+| `name`（角色） | 必填；1 到 32 字元；不重複 | 37.5 |
+| `permissions` | 每一項都在權限清單內 | 37.5 |
+| `name`（連線） | 必填；去頭尾空白後 1 到 64 字元；同一個帳號內不重複 | 4.2 |
 | `host` | 必填；1 到 255 字元；不含空白與控制字元 | 4.3 |
 | `port` | 必填；1 到 65535 的整數 | 4.3 |
 | `database`、`username` | 必填；1 到 63 位元組；不含 NUL | 4.3 |
 | `password_mode` | 必填；`stored`、`prompt`、`passfile` 之一 | 4.3 |
 | `password`（連線） | `stored` 模式新增時必填；最多 1024 字元；`passfile` 模式必須為 `null` | 4.3 |
-| `passfile_path` | `passfile` 模式必填；絕對路徑；其他模式必須為 `null` | 4.3 |
+| `passfile_path` | `passfile` 模式必填；絕對路徑；其他模式必須為 `null`；使用密碼檔或服務檔需要 `host.files` 權限 | 4.3、37.12 |
 | `ssl_mode` | 必填；五個允許值之一 | 4.3 |
 | `ssl_root_cert`、`ssl_client_cert` | 可空；可解析的 PEM 憑證；最多 64 KiB | 4.3 |
 | `ssl_client_key` | 可空；可解析的 PEM 私鑰；與 `ssl_client_cert` 必須同時有或同時沒有 | 4.3 |
@@ -2753,11 +2890,12 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 | 路徑 | 畫面 | 進入條件 |
 | --- | --- | --- |
 | `/setup` | 輸入設定碼與管理員密碼 | 登入階段為 `setup_required` |
-| `/login` | 輸入管理員密碼 | 登入階段為 `login_required` |
+| `/login` | 輸入帳號與密碼 | 登入階段為 `login_required` |
 | `/` | 工作區 | 登入階段為 `authenticated` |
-| `/audit` | 稽核紀錄 | 同上 |
+| `/audit` | 稽核紀錄 | 同上，且有 `audit.view` |
+| `/users` | 帳號與角色 | 同上，且有 `users.manage` |
 
-啟動時先查登入階段再導向；任何 API 回 401 就導向 `/login`。
+啟動時先查登入階段再導向；任何 API 回 401 就導向 `/login`。必須改密碼時只顯示改密碼畫面。沒有權限的功能不顯示入口；真正的把關在伺服器端。
 
 ### 工作區版面
 
@@ -2856,7 +2994,7 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 | --- | --- | --- |
 | `pgmote` | 啟動伺服器 | 日常執行 |
 | `pgmote --version` | 印出版本 | 手動 |
-| `pgmote reset-admin` | 刪除管理員資料與所有已存密文，連線設定的密碼模式改為 `prompt`；下次啟動重新走首次設定 | 忘記管理員密碼時，於主機上手動執行 |
+| `pgmote reset-admin` | 清掉 `admin` 的密碼並恢復成啟用中的管理員（帳號已刪除時重建），下次啟動重新走首次設定。沒有其他能解開 DEK 的帳號時，另外清除所有已存密文，連線的密碼模式改為 `prompt`；有的話密文保留，等那些帳號登入後 `admin` 再登入一次就恢復 | 忘記管理員密碼時，於主機上手動執行 |
 
 `reset-admin` 執行前在終端機列出影響並要求輸入 `yes` 確認，完成後寫一筆稽核。
 
@@ -2867,9 +3005,9 @@ Redis：無。以下狀態只存在程序記憶體，重啟後全部消失。
 | **名稱** | **內容** | **存活時間** |
 | --- | --- | --- |
 | 設定碼 | 首次設定用的一次性碼 | 到設定成功或程序結束 |
-| 登入狀態表 | 識別碼的 sha256、建立時間、最後活動時間、用戶端位址 | 閒置 30 分鐘或絕對 12 小時 |
+| 登入狀態表 | 識別碼的 sha256、帳號與權限、建立時間、最後活動時間 | 閒置 30 分鐘或絕對 12 小時 |
 | DEK | 解開後的資料金鑰，清除時清零 | 到最後一個登入狀態結束 |
-| 節流表 | 各位址的連續失敗次數、鎖定到期時間、全域失敗時間窗 | 鎖定期滿且 1 小時內無新失敗 |
+| 節流表 | 各「位址＋帳號」的連續失敗次數、鎖定到期時間、全域失敗時間窗 | 鎖定期滿且 1 小時內無新失敗 |
 | link 表 | 連線參數、密碼、各資料庫的連線池 | 到關閉或所屬登入狀態結束 |
 | tab 表 | 專屬連線、取消憑證、自動提交旗標、交易狀態、執行中旗標 | 到關閉或所屬 link 結束 |
 | 終端機表 | psql 子程序、虛擬終端、最後 1 MiB 輸出、最後輸入時間 | 到關閉、閒置 30 分鐘或所屬登入狀態結束 |
@@ -3447,6 +3585,24 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 48.18 | 連續快速換頁、查詢執行中關分頁、監控更新中登出 | 畫面照常可用，主控台沒有錯誤 |
 | 48.19 | SQL 分頁按 Ctrl+Enter，macOS 另按 ⌘Enter | 都執行游標所在語句 |
 
+### 37 多人帳號與角色權限（P5）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 37.1 | 用舊版資料目錄啟動 | 自動升級並留下備份檔；`admin` 用原密碼登入，原有連線、已存密碼、SSH 設定都能用 |
+| 37.2 | 管理員建立開發者帳號 dev，dev 登入 | 只能改密碼或登出，其他端點回 403 `password_change_required`；改完重新登入後可用 |
+| 37.3 | dev 與 admin 各自建連線、偏好、歷史、常用語句 | 互相看不到；直接用對方的識別碼存取回 404 |
+| 37.4 | 用沒有權限的帳號逐條呼叫權限表列出的端點 | 全部 403；權限表涵蓋每一條路由 |
+| 37.5 | 自訂角色只給備份 | 可以備份，不能開終端機；有帳號使用時不能刪除 |
+| 37.6 | 換 dev 的角色、修改 dev 所用角色的權限 | dev 的登入狀態立刻失效 |
+| 37.7 | 停用、降級最後一個管理員；停用或刪除自己 | 409 |
+| 37.8 | 刪除 dev 並把連線轉給 admin；另一次選一起刪除 | 轉移後 admin 看得到且已存密碼可用；一起刪除時連線消失 |
+| 37.9 | 看稽核紀錄並依帳號篩選 | 每筆都有帳號名稱；沒有 `audit.view` 的帳號回 403 |
+| 37.10 | 還有其他帳號時執行 `pgmote reset-admin` | 只重設 `admin`；其他帳號與連線保留；其他帳號登入後 `admin` 再登入，已存密碼恢復可用 |
+| 37.11 | 帳號名稱重複（大小寫不同）、含空白、33 個字元 | 409、422、422；32 個字元成功 |
+| 37.12 | 沒有 `host.files` 的帳號用密碼檔或服務檔 | 新增、修改、測試、開啟都回 403，不讀取檔案 |
+| 37.13 | 不存在的帳號、停用的帳號、錯誤密碼登入 | 都是同樣的 401 與訊息，回應時間相近 |
+
 ### 49 對照 pgAdmin 補上的功能（P1–P3）
 
 | # | 輸入 | 預期輸出 |
@@ -3532,6 +3688,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-26 · Claude（40）（1 則）
+
+- 多人帳號與角色權限（P5）：帳號、角色、權限檢查、端點 106 到 113、驗收 37.1 到 37.13；登入改用帳號加密碼。
+  📍 [帳號與角色](#106113-帳號與角色p5)
 
 ### 2026-12-26 · Claude（39）（3 則）
 

@@ -102,6 +102,7 @@ pub async fn list(State(state): State<AppState>, Query(query): Query<AuditQuery>
                     event: row.get(2)?,
                     outcome: row.get(3)?,
                     client_ip: row.get(4)?,
+                    username: None,
                     connection_name: row.get(5)?,
                     target: row.get(6)?,
                 })
