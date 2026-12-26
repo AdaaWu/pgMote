@@ -256,7 +256,7 @@ fn validate_extra(extra: &ConnectionExtra, fields: &mut Fields) {
         fields.check(role.len() <= 63 && !role.contains('\0'), "role", "必須是 1 到 63 個位元組");
     }
     if let Some(sql) = &extra.on_connect_sql {
-        fields.check(sql.len() <= ON_CONNECT_LIMIT && !sql.contains('\0'), "on_connect_sql", "連線時執行的語句最多 4 KiB");
+        fields.check(sql.len() <= ON_CONNECT_LIMIT && !sql.contains('\0'), "on_connect_sql", "連入後執行的語句最多 4 KiB");
     }
     fields.check(extra.params.len() <= PARAM_LIMIT, "params", "參數最多 50 項");
     for param in &extra.params {

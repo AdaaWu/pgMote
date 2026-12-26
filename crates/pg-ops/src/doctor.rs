@@ -177,7 +177,7 @@ pub fn diagnose(failure: &ConnectFailure, params: &ConnParams) -> Diagnosis {
         (Stage::Setup, _) => build(
             "auth",
             "setup_failed",
-            "連得上，但設定角色、參數或執行連線時的語句失敗",
+            "連得上，但設定角色、參數或執行連入後的語句失敗",
             &steps(&["到連線設定的進階參數，檢查下方訊息提到的那一項", "切換角色需要先被授予那個角色"]),
         ),
         (Stage::Server, Cause::Server) => return from_server(failure),

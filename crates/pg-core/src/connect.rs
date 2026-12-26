@@ -425,7 +425,7 @@ async fn start(params: &ConnParams, stream: Stream, endpoint: Endpoint) -> Resul
         })?;
     }
     if let Some(sql) = &params.on_connect_sql {
-        let failed = |message: String| ConnectFailure::new(Stage::Setup, Cause::Server, format!("連線時執行的語句：{message}"));
+        let failed = |message: String| ConnectFailure::new(Stage::Setup, Cause::Server, format!("連入後執行的語句：{message}"));
         client.batch_execute(sql).await.map_err(|e| failed(classify(&e).message))?;
         if tx_state(&client).await.map_err(|e| classify(&e))? != "idle" {
             return Err(failed("不可以留下還沒結束的交易".into()));
