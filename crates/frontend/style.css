@@ -3998,3 +3998,8 @@ h2 .count,
   background: var(--surface-2);
   border-radius: 999px;
 }
+
+/* 捲到警告時，下面的「測試並確認主機」也要看得到 */
+.ssh-warning {
+  scroll-margin-bottom: 120px;
+}

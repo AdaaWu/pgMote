@@ -1,7 +1,7 @@
 //! 連線編輯視窗的 SSH 區塊，以及遠端設定檔共用的 SSH 錯誤顯示
 
 use crate::i18n::{t, tf};
-use leptos::{prelude::*, task::spawn_local};
+use leptos::{html, prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, Empty};
 use serde::{Deserialize, Serialize};
 
@@ -106,6 +106,8 @@ pub fn SshSection(
     let info = RwSignal::new(None::<SshInfo>);
     let probe = RwSignal::new(None::<Probe>);
     let tunnel = RwSignal::new(false);
+    let failed = failure.is_some();
+    let warning = NodeRef::<html::Div>::new();
     let error = RwSignal::new(failure);
     let notice = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
@@ -124,6 +126,14 @@ pub fn SshSection(
                 }
                 Err(e) if e.code == "not_found" => info.set(None),
                 Err(e) => error.set(Some(e)),
+            }
+            // 帶著錯誤打開時，等內容排好再把警告捲到畫面中
+            if failed {
+                request_animation_frame(move || {
+                    if let Some(el) = warning.try_get_untracked().flatten() {
+                        el.scroll_into_view_with_bool(false);
+                    }
+                });
             }
         });
     };
@@ -319,7 +329,7 @@ pub fn SshSection(
                         None => view! { <p class="notice warn">{t("主機金鑰尚未確認，按「測試並確認主機」。")}</p> }.into_any(),
                     })
             }}
-            <SshErrorBox error=error />
+            <div node_ref=warning class="ssh-warning"><SshErrorBox error=error /></div>
             {move || notice.get().map(|text| view! { <p class="notice ok">{text}</p> })}
             {move || {
                 probe
