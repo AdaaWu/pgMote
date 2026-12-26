@@ -7,7 +7,7 @@ use pgmote_shared::{ApiError, Items, LinkInfo, SettingChange, SettingItem, Setti
 use crate::{
     api,
     guide::{PageGuide, SERVER},
-    pages::{monitor::MonitorPanel, remote_files::RemoteFilesPanel, server_ops::ServerOpsPanel},
+    pages::{monitor::MonitorPanel, remote_files::RemoteFilesPanel, replication::ReplicationPanel, server_ops::ServerOpsPanel},
     ui::{ErrorBox, NeedLink},
     workspace::Ws,
 };
@@ -66,6 +66,7 @@ pub fn ServerView() -> impl IntoView {
             </Show>
             <nav class="subtabs" data-tour="server-tabs">
                 <button class="nav-btn" data-tour-tab="monitor" class:active=move || tab.get() == 0 on:click=move |_| tab.set(0)>{t("監控")}</button>
+                <button class="nav-btn" data-tour-tab="replication" class:active=move || tab.get() == 4 on:click=move |_| tab.set(4)>{t("複寫")}</button>
                 <button class="nav-btn" data-tour-tab="settings" class:active=move || tab.get() == 1 on:click=move |_| tab.set(1)>{t("參數")}</button>
                 <button class="nav-btn" data-tour-tab="ops" class:active=move || tab.get() == 2 on:click=move |_| tab.set(2)>{t("操作")}</button>
                 <button class="nav-btn" data-tour-tab="remote" class:active=move || tab.get() == 3 on:click=move |_| tab.set(3)>{t("遠端設定檔")}</button>
@@ -78,6 +79,7 @@ pub fn ServerView() -> impl IntoView {
                 Some(match tab.get() {
                     0 => view! { <MonitorPanel link_id=id /> }.into_any(),
                     1 => view! { <SettingsPanel link_id=id /> }.into_any(),
+                    4 => view! { <ReplicationPanel link_id=id /> }.into_any(),
                     3 => {
                         let temporary = links.with(|list| list.iter().find(|l| l.id == id).is_some_and(|l| l.connection_id.is_none()));
                         view! { <RemoteFilesPanel link_id=id temporary=temporary /> }.into_any()

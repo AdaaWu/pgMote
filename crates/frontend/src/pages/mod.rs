@@ -8,6 +8,7 @@ pub mod debugger;
 pub mod erd;
 pub mod jobs;
 pub mod monitor;
+pub mod replication;
 pub mod remote_files;
 pub mod server;
 pub mod server_ops;

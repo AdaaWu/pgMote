@@ -90,7 +90,7 @@ pub const SERVER: TourDef = TourDef {
     trigger: Trigger::Route("/server"),
     steps: &[
         Step { target: "server-link", title: "選連線", body: "先選要管理的連線，下面的內容都屬於這條連線的伺服器。沒有連線時先回工作區開啟一個。", act: Act::None },
-        Step { target: "server-tabs", title: "四個分頁", body: "「監控」看即時狀態，「參數」查與改伺服器設定，「操作」做伺服器層動作，「遠端設定檔」編輯主機上的設定檔。", act: Act::None },
+        Step { target: "server-tabs", title: "上方分頁", body: "「監控」看即時狀態，「複寫」看備援節點與落後量，「參數」查與改伺服器設定，「操作」做伺服器層動作，「遠端設定檔」編輯主機上的設定檔。", act: Act::None },
         Step { target: "", title: "改參數的流程", body: "在「參數」分頁點一列參數，按「加入變更」，再「預覽語句」確認內容，最後「確認並套用」。標示「需重啟」的參數要重啟伺服器才生效。", act: Act::None },
     ],
 };

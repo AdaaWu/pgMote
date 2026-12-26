@@ -3743,3 +3743,127 @@ table.data td.wrap {
     transition: none !important;
   }
 }
+
+/* 複寫：左邊是送出資料的一方，右邊是接收的一方 */
+.repl-map {
+  display: grid;
+  grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+  align-items: center;
+}
+
+.repl-list {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.repl-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: center;
+  padding: 7px 0;
+}
+
+.repl-list.from .repl-row {
+  grid-template-columns: minmax(260px, 340px) 64px minmax(0, 1fr);
+}
+
+.repl-node {
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+
+.repl-node.here {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.repl-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+}
+
+.repl-node p {
+  margin: 4px 0 0;
+}
+
+.repl-link {
+  position: relative;
+  height: 2px;
+  background: var(--data);
+}
+
+.repl-link::after {
+  position: absolute;
+  top: -5px;
+  right: 0;
+  border-color: transparent transparent transparent var(--data);
+  border-style: solid;
+  border-width: 6px 0 6px 9px;
+  content: "";
+}
+
+.repl-link.warn {
+  background: var(--warn);
+}
+
+.repl-link.warn::after {
+  border-left-color: var(--warn);
+}
+
+.repl-facts {
+  margin: 8px 0 0;
+}
+
+.repl-facts > div {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 3px 0;
+}
+
+.repl-facts dt {
+  color: var(--muted);
+}
+
+.repl-facts dd {
+  margin: 0;
+}
+
+.split-bar .sent,
+.swatch.sent {
+  background: var(--heat-4);
+}
+
+.split-bar .written,
+.swatch.written {
+  background: var(--heat-3);
+}
+
+.split-bar .flushed,
+.swatch.flushed {
+  background: var(--heat-2);
+}
+
+.split-bar .replayed,
+.swatch.replayed {
+  background: var(--line-strong);
+}
+
+/* 標題與頁籤旁的數量 */
+h2 .count,
+.nav-btn .count {
+  display: inline-block;
+  min-width: 26px;
+  padding: 1px 8px;
+  margin-left: 6px;
+  font-weight: 600;
+  color: var(--muted);
+  text-align: center;
+  background: var(--surface-2);
+  border-radius: 999px;
+}

@@ -170,6 +170,10 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
     let active = RwSignal::new(Vec::<f64>::new());
     let tps = RwSignal::new(Vec::<f64>::new());
     let hit = RwSignal::new(Vec::<f64>::new());
+    let rows_read = RwSignal::new(Vec::<f64>::new());
+    let rows_written = RwSignal::new(Vec::<f64>::new());
+    let from_cache = RwSignal::new(Vec::<f64>::new());
+    let from_disk = RwSignal::new(Vec::<f64>::new());
     let activity = RwSignal::new(None::<MonitorActivity>);
     let show_idle = RwSignal::new(false);
     let confirm = RwSignal::new(None::<i32>);
@@ -190,6 +194,13 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
                         let reads = (now.blks_hit - prev.blks_hit) + (now.blks_read - prev.blks_read);
                         let ratio = if reads > 0 { (now.blks_hit - prev.blks_hit) as f64 * 100.0 / reads as f64 } else { 100.0 };
                         push(hit, ratio);
+                        // 統計被重設時數字會倒退，當成 0
+                        let rate = |now: i64, prev: i64| (now - prev).max(0) as f64 / secs;
+                        let written = |s: &MonitorStats| s.tup_inserted + s.tup_updated + s.tup_deleted;
+                        push(rows_read, rate(now.tup_returned, prev.tup_returned));
+                        push(rows_written, rate(written(&now), written(&prev)));
+                        push(from_cache, rate(now.blks_hit, prev.blks_hit));
+                        push(from_disk, rate(now.blks_read, prev.blks_read));
                     }
                     push(connections, now.connections.total as f64);
                     push(active, now.connections.active as f64);
@@ -243,6 +254,10 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
                 <LiveChart title=t("執行中") series=active />
                 <LiveChart title=t("每秒交易") series=tps />
                 <LiveChart title=t("快取命中率") series=hit unit="%" fixed=100.0 />
+                <LiveChart title=t("每秒讀取的列") series=rows_read />
+                <LiveChart title=t("每秒寫入的列") series=rows_written />
+                <LiveChart title=t("每秒讀快取的區塊") series=from_cache />
+                <LiveChart title=t("每秒讀磁碟的區塊") series=from_disk />
             </div>
             {move || {
                 last.get().map(|s| {
