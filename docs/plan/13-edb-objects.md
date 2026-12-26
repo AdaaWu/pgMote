@@ -9,6 +9,12 @@
 - 不新增 Rust 相依套件。
 - 🔴 最大風險：沒有 EPAS 測試環境；EPAS 映像要 EDB 帳號的 repo token，第 1 步先向 Sunny 取得。
 
+## 做法調整（D91，2026-12-27）
+
+- 不做實測，也不用準備 EDB 帳號與測試環境；查詢依官方文件與 pgAdmin 原始碼撰寫。
+- 建立、修改、刪除只產生語句，帶到 SQL 分頁由使用者執行；端點 51 不接受這三種物件。
+- 清單標「已完成，未在真的 EDB 上實測」，畫面標「實驗性」；一般 PostgreSQL 上不受影響的部分照常實測。
+
 ## 開工前要下載的東西
 
 - EDB 帳號的 repo token（Sunny 提供，放在 `~/.config/pgmote-test/edb-token`，不進 repo）。
