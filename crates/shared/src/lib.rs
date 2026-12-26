@@ -2271,21 +2271,46 @@ pub struct BackupFile {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupRequest {
-    /// database、globals、server
+    /// database、globals、roles、tablespaces、server
     pub scope: String,
     pub database: Option<String>,
     /// custom、plain、tar
     pub format: String,
-    /// all、schema、data
+    /// all、schema、data、statistics，或用逗號組合的 pre-data、data、post-data
     pub section: Option<String>,
     #[serde(default)]
     pub schemas: Vec<String>,
     #[serde(default)]
     pub tables: Vec<String>,
+    /// 資料表的選取與排除連同子資料表與分割區
+    #[serde(default)]
+    pub with_children: bool,
+    /// 整台伺服器備份時略過的資料庫
+    #[serde(default)]
+    pub exclude_databases: Vec<String>,
+    #[serde(default)]
+    pub exclude_schemas: Vec<String>,
+    #[serde(default)]
+    pub exclude_tables: Vec<String>,
+    /// 只留結構、不輸出資料的資料表
+    #[serde(default)]
+    pub exclude_table_data: Vec<String>,
     #[serde(default)]
     pub no_owner: bool,
     #[serde(default)]
     pub no_privileges: bool,
+    /// 其他開關，名稱同 pg_dump 的長選項，例如 no-comments
+    #[serde(default)]
+    pub flags: Vec<String>,
+    /// 用這個角色的權限執行
+    pub role: Option<String>,
+    pub encoding: Option<String>,
+    /// 0 到 9
+    pub compress: Option<i64>,
+    pub rows_per_insert: Option<i64>,
+    /// 等鎖最多幾秒
+    pub lock_wait: Option<i64>,
+    pub extra_float_digits: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2298,7 +2323,28 @@ pub struct RestoreRequest {
     pub no_owner: bool,
     #[serde(default)]
     pub single_transaction: bool,
+    /// all、schema、data、statistics，或用逗號組合的 pre-data、data、post-data
     pub section: Option<String>,
+    #[serde(default)]
+    pub schemas: Vec<String>,
+    #[serde(default)]
+    pub exclude_schemas: Vec<String>,
+    #[serde(default)]
+    pub tables: Vec<String>,
+    #[serde(default)]
+    pub indexes: Vec<String>,
+    /// 名稱要帶參數型別，例如 add(integer, integer)
+    #[serde(default)]
+    pub functions: Vec<String>,
+    #[serde(default)]
+    pub triggers: Vec<String>,
+    /// 其他開關，名稱同 pg_restore 的長選項，例如 no-comments
+    #[serde(default)]
+    pub flags: Vec<String>,
+    /// 用這個角色的權限執行
+    pub role: Option<String>,
+    /// 同時執行幾個工作，不能和單一交易一起用
+    pub jobs: Option<i64>,
 }
 
 /// 背景程序：維護、匯入、匯出

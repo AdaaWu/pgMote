@@ -2395,10 +2395,13 @@ table.data td.file-name {
     white-space: normal;
 }
 table.data td.row-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
     white-space: nowrap;
+}
+table.data td.row-actions > * {
+    vertical-align: middle;
+}
+table.data td.row-actions > * + * {
+    margin-left: 6px;
 }
 
 /* 伺服器頁 */
@@ -4011,4 +4014,16 @@ h2 .count,
 /* 捲到警告時，下面的「測試並確認主機」也要看得到 */
 .ssh-warning {
   scroll-margin-bottom: 120px;
+}
+
+/* 備份與還原的開關清單 */
+.flag-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px 16px;
+  align-items: start;
+  margin: 12px 0;
+}
+.flag-list label {
+  margin: 0;
 }

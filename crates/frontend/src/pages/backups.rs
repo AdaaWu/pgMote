@@ -4,7 +4,7 @@ use crate::i18n::{t, tf, server_text};
 use gloo_net::http::Request;
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{
-    ApiError, BackupFile, BackupRequest, DatabaseItem, Empty, Items, JobInfo, LinkInfo, RestoreRequest, ToolInfo,
+    ApiError, BackupFile, BackupRequest, DatabaseItem, Empty, FieldError, Items, JobInfo, LinkInfo, RestoreRequest, ToolInfo,
 };
 
 use crate::{
@@ -22,6 +22,130 @@ fn csv(text: &str) -> Vec<String> {
 
 fn local(code: &str, message: &str) -> ApiError {
     ApiError { code: code.into(), message: message.into(), ..ApiError::default() }
+}
+
+/// 備份時不輸出的內容
+const SKIP_FLAGS: &[(&str, &str)] = &[
+    ("no-comments", "註解"),
+    ("no-tablespaces", "表空間"),
+    ("no-publications", "發布"),
+    ("no-subscriptions", "訂閱"),
+    ("no-security-labels", "安全標籤"),
+    ("no-toast-compression", "欄位壓縮方式"),
+    ("no-table-access-method", "資料表存取方法"),
+    ("no-unlogged-table-data", "UNLOGGED 資料表的資料"),
+    ("no-policies", "列層級安全原則（工具 18 起）"),
+    ("no-statistics", "規劃器統計（工具 18 起）"),
+    ("no-data", "資料（工具 18 起）"),
+    ("no-schema", "結構（工具 18 起）"),
+];
+/// 備份檔裡的語句寫法
+const STYLE_FLAGS: &[(&str, &str)] = &[
+    ("inserts", "資料用 INSERT（還原較慢，可搬到其他資料庫）"),
+    ("column-inserts", "INSERT 寫出欄位名稱"),
+    ("on-conflict-do-nothing", "INSERT 遇到重複就略過（要搭配 INSERT）"),
+    ("clean", "建立前先刪除同名物件（純文字與整台伺服器）"),
+    ("if-exists", "刪除時不存在也不報錯（要搭配先刪除）"),
+    ("quote-all-identifiers", "所有名稱都加引號"),
+    ("disable-dollar-quoting", "函式本體改用一般引號"),
+    ("disable-triggers", "載入資料時停用觸發器（只有資料時）"),
+    ("load-via-partition-root", "分割表的資料從最上層資料表載入"),
+    ("use-set-session-authorization", "用 SET SESSION AUTHORIZATION 設定擁有者"),
+    ("statistics", "包含規劃器統計，還原後不必重新分析（工具 18 起）"),
+    ("sequence-data", "只有結構時也輸出序列的目前值（工具 18 起）"),
+];
+/// 只有整台伺服器與全域物件的備份能用
+const SERVER_FLAGS: &[(&str, &str)] = &[("no-role-passwords", "不含角色密碼（不是超級使用者時要勾）")];
+/// 只有單一資料庫的備份能用
+const DATABASE_FLAGS: &[(&str, &str)] = &[
+    ("create", "包含建立資料庫的語句（純文字）"),
+    ("blobs", "包含大型物件"),
+    ("no-blobs", "不含大型物件"),
+    ("enable-row-security", "遵守列層級安全，只備份看得到的列"),
+];
+const RESTORE_SKIP_FLAGS: &[(&str, &str)] = &[
+    ("no-privileges", "權限"),
+    ("no-comments", "註解"),
+    ("no-tablespaces", "表空間"),
+    ("no-publications", "發布"),
+    ("no-subscriptions", "訂閱"),
+    ("no-security-labels", "安全標籤"),
+    ("no-table-access-method", "資料表存取方法"),
+    ("no-data-for-failed-tables", "建立失敗的資料表的資料"),
+    ("no-policies", "列層級安全原則（工具 18 起）"),
+    ("no-statistics", "規劃器統計（工具 18 起）"),
+    ("no-data", "資料（工具 18 起）"),
+    ("no-schema", "結構（工具 18 起）"),
+];
+const RESTORE_STYLE_FLAGS: &[(&str, &str)] = &[
+    ("create", "先建立備份檔裡的資料庫，再還原到那裡"),
+    ("exit-on-error", "遇到第一個錯誤就停止"),
+    ("disable-triggers", "載入資料時停用觸發器（只有資料時）"),
+    ("enable-row-security", "載入資料時遵守列層級安全"),
+    ("use-set-session-authorization", "用 SET SESSION AUTHORIZATION 設定擁有者"),
+];
+const SECTIONS: &[(&str, &str)] = &[
+    ("all", "結構與資料"),
+    ("schema", "只有結構"),
+    ("data", "只有資料"),
+    ("pre-data", "結構的前段：資料表、型別、函式"),
+    ("pre-data,data", "結構的前段與資料"),
+    ("post-data", "結構的後段：索引、約束、觸發器"),
+    ("statistics", "只有規劃器統計（工具 18 起）"),
+];
+
+#[component]
+fn Flags(list: &'static [(&'static str, &'static str)], chosen: RwSignal<Vec<String>>) -> impl IntoView {
+    view! {
+        <div class="flag-list">
+            {list
+                .iter()
+                .map(|(flag, label)| {
+                    view! {
+                        <label class="check">
+                            <input
+                                type="checkbox"
+                                prop:checked=move || chosen.with(|c| c.iter().any(|f| f == flag))
+                                on:change=move |e| {
+                                    let on = event_target_checked(&e);
+                                    chosen.update(|c| {
+                                        c.retain(|f| f != flag);
+                                        if on {
+                                            c.push((*flag).to_owned());
+                                        }
+                                    });
+                                }
+                            />
+                            {t(label)}
+                        </label>
+                    }
+                })
+                .collect_view()}
+        </div>
+    }
+}
+
+fn sections() -> impl IntoView {
+    SECTIONS.iter().map(|(value, label)| view! { <option value=*value>{t(label)}</option> }).collect_view()
+}
+
+/// 選填的整數；不是整數就指出欄位
+fn whole(field: &str, value: RwSignal<String>) -> Result<Option<i64>, ApiError> {
+    let text = value.get_untracked();
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    text.parse().map(Some).map_err(|_| ApiError {
+        code: "validation_failed".into(),
+        message: t("欄位格式不正確").into(),
+        fields: vec![FieldError { field: field.into(), message: t("必須是整數").into() }],
+        ..ApiError::default()
+    })
+}
+
+fn filled(value: RwSignal<String>) -> Option<String> {
+    Some(value.get_untracked().trim().to_owned()).filter(|v| !v.is_empty())
 }
 
 #[component]
@@ -45,6 +169,13 @@ pub fn BackupsView() -> impl IntoView {
     let tables = RwSignal::new(String::new());
     let no_owner = RwSignal::new(false);
     let no_privileges = RwSignal::new(false);
+    let flags = RwSignal::new(Vec::<String>::new());
+    let field = || RwSignal::new(String::new());
+    let (exclude_schemas, exclude_tables, exclude_table_data) = (field(), field(), field());
+    let (role, encoding, compress) = (field(), field(), field());
+    let exclude_databases = field();
+    let with_children = RwSignal::new(false);
+    let (rows_per_insert, lock_wait, float_digits) = (field(), field(), field());
 
     // 還原表單
     let restoring = RwSignal::new(None::<String>);
@@ -52,6 +183,11 @@ pub fn BackupsView() -> impl IntoView {
     let clean = RwSignal::new(false);
     let restore_no_owner = RwSignal::new(false);
     let single = RwSignal::new(true);
+    let restore_flags = RwSignal::new(Vec::<String>::new());
+    let restore_section = RwSignal::new("all".to_owned());
+    let (restore_schemas, restore_exclude, restore_tables) = (field(), field(), field());
+    let (restore_indexes, restore_functions, restore_triggers) = (field(), field(), field());
+    let (restore_role, restore_jobs) = (field(), field());
     let deleting = RwSignal::new(None::<String>);
     let file_input = NodeRef::<leptos::html::Input>::new();
     let uploading = RwSignal::new(false);
@@ -105,6 +241,22 @@ pub fn BackupsView() -> impl IntoView {
     let do_backup = move |_| {
         error.set(None);
         notice.set(None);
+        let numbers = (|| {
+            Ok::<_, ApiError>((
+                whole("compress", compress)?,
+                whole("rows_per_insert", rows_per_insert)?,
+                whole("lock_wait", lock_wait)?,
+                whole("extra_float_digits", float_digits)?,
+            ))
+        })();
+        let (level, rows, wait, digits) = match numbers {
+            Ok(numbers) => numbers,
+            Err(e) => return error.set(Some(e)),
+        };
+        let one = scope.get_untracked() == "database";
+        // 換範圍後，只有單一資料庫能用的選項不送出
+        let other = if one { SERVER_FLAGS } else { DATABASE_FLAGS };
+        let usable = |flag: &String| !other.iter().any(|(name, _)| name == flag);
         let request = BackupRequest {
             scope: scope.get_untracked(),
             database: Some(database.get_untracked()).filter(|d| !d.is_empty()),
@@ -114,6 +266,18 @@ pub fn BackupsView() -> impl IntoView {
             tables: csv(&tables.get_untracked()),
             no_owner: no_owner.get_untracked(),
             no_privileges: no_privileges.get_untracked(),
+            with_children: with_children.get_untracked(),
+            exclude_databases: csv(&exclude_databases.get_untracked()),
+            exclude_schemas: csv(&exclude_schemas.get_untracked()),
+            exclude_tables: csv(&exclude_tables.get_untracked()),
+            exclude_table_data: csv(&exclude_table_data.get_untracked()),
+            flags: flags.get_untracked().into_iter().filter(usable).collect(),
+            role: filled(role),
+            encoding: filled(encoding),
+            compress: level,
+            rows_per_insert: rows,
+            lock_wait: wait,
+            extra_float_digits: digits,
         };
         let url = format!("/api/links/{}/backup", api::enc(&link.get_untracked()));
         spawn_local(async move {
@@ -128,13 +292,33 @@ pub fn BackupsView() -> impl IntoView {
         error.set(None);
         notice.set(None);
         let Some(name) = restoring.get_untracked() else { return };
+        let jobs = match whole("jobs", restore_jobs) {
+            Ok(jobs) => jobs,
+            Err(e) => return error.set(Some(e)),
+        };
         let request = RestoreRequest {
             name,
             database: target_db.get_untracked(),
             clean: clean.get_untracked(),
             no_owner: restore_no_owner.get_untracked(),
             single_transaction: single.get_untracked(),
-            section: None,
+            section: Some(restore_section.get_untracked()),
+            schemas: csv(&restore_schemas.get_untracked()),
+            exclude_schemas: csv(&restore_exclude.get_untracked()),
+            tables: csv(&restore_tables.get_untracked()),
+            indexes: csv(&restore_indexes.get_untracked()),
+            // 函式的參數裡有逗號，所以一行一個
+            functions: restore_functions
+                .get_untracked()
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            triggers: csv(&restore_triggers.get_untracked()),
+            flags: restore_flags.get_untracked(),
+            role: filled(restore_role),
+            jobs,
         };
         let url = format!("/api/links/{}/restore", api::enc(&link.get_untracked()));
         spawn_local(async move {
@@ -234,6 +418,8 @@ pub fn BackupsView() -> impl IntoView {
                     }>
                         <option value="database">{t("單一資料庫")}</option>
                         <option value="globals">{t("全域物件（角色、表空間）")}</option>
+                        <option value="roles">{t("只有角色")}</option>
+                        <option value="tablespaces">{t("只有表空間")}</option>
                         <option value="server">{t("整台伺服器")}</option>
                     </select>
                 </label>
@@ -254,19 +440,51 @@ pub fn BackupsView() -> impl IntoView {
                 <label class="field">
                     <span>{t("內容")}</span>
                     <select prop:value=move || section.get() on:change=move |e| section.set(event_target_value(&e))>
-                        <option value="all">{t("結構與資料")}</option>
-                        <option value="schema">{t("只有結構")}</option>
-                        <option value="data">{t("只有資料")}</option>
+                        {sections()}
                     </select>
                 </label>
             </div>
             <details class="advanced">
-                <summary>{t("只備份一部分、不含擁有者或權限")}</summary>
-                {text_field(t("只含這些 schema（逗號分隔）"), schemas)}
-                {text_field(t("只含這些資料表（逗號分隔）"), tables)}
-                {check(t("不輸出擁有者"), no_owner)}
-                " "
-                {check(t("不輸出權限"), no_privileges)}
+                <summary>{t("只備份一部分")}</summary>
+                <Show when=move || scope.get() == "database">
+                    <div class="stack-form">
+                        {text_field(t("只含這些 schema（逗號分隔）"), schemas)}
+                        {text_field(t("只含這些資料表（逗號分隔）"), tables)}
+                        {text_field(t("排除這些 schema（逗號分隔）"), exclude_schemas)}
+                        {text_field(t("排除這些資料表（逗號分隔）"), exclude_tables)}
+                        {text_field(t("這些資料表只留結構（逗號分隔）"), exclude_table_data)}
+                    </div>
+                    {check(t("資料表連同子資料表與分割區（工具 16 起）"), with_children)}
+                </Show>
+                <Show when=move || scope.get() == "server">
+                    {text_field(t("略過這些資料庫（逗號分隔）"), exclude_databases)}
+                </Show>
+                <Show when=move || !matches!(scope.get().as_str(), "database" | "server")>
+                    <p class="muted">{t("這個範圍沒有可以再縮小的項目")}</p>
+                </Show>
+            </details>
+            <details class="advanced">
+                <summary>{t("不輸出這些內容")}</summary>
+                <div class="flag-list">
+                    {check(t("擁有者"), no_owner)}
+                    {check(t("權限"), no_privileges)}
+                </div>
+                <Flags list=SKIP_FLAGS chosen=flags />
+            </details>
+            <details class="advanced">
+                <summary>{t("語句寫法與執行方式")}</summary>
+                <Show when=move || scope.get() == "database" fallback=move || view! { <Flags list=SERVER_FLAGS chosen=flags /> }>
+                    <Flags list=DATABASE_FLAGS chosen=flags />
+                </Show>
+                <Flags list=STYLE_FLAGS chosen=flags />
+                <div class="stack-form">
+                    {text_field(t("每個 INSERT 幾列（要搭配 INSERT）"), rows_per_insert)}
+                    <Show when=move || format.get() == "custom">{text_field(t("壓縮程度（0 不壓縮到 9 最小）"), compress)}</Show>
+                    {text_field(t("編碼，例如 UTF8（留空沿用資料庫）"), encoding)}
+                    {text_field(t("用這個角色的權限執行（留空為連線的使用者）"), role)}
+                    {text_field(t("等鎖最多幾秒（留空一直等）"), lock_wait)}
+                    {text_field(t("浮點數多輸出幾位（-15 到 3）"), float_digits)}
+                </div>
             </details>
             <div class="actions">
                 <button class="btn primary" data-tour="backups-start" disabled=move || link.get().is_empty() on:click=do_backup>{t("開始備份")}</button>
@@ -378,7 +596,39 @@ pub fn BackupsView() -> impl IntoView {
                                     {check(t("不還原擁有者"), restore_no_owner)}
                                     {check(t("先刪除同名物件（危險）"), clean)}
                                 </div>
-                                <p class="muted small">{t("純文字 SQL 備份會整份執行，不支援先刪除與不還原擁有者。")}</p>
+                                <details class="advanced">
+                                    <summary>{t("只還原一部分")}</summary>
+                                    <div class="stack-form">
+                                        <label class="field">
+                                            <span>{t("內容")}</span>
+                                            <select prop:value=move || restore_section.get() on:change=move |e| restore_section.set(event_target_value(&e))>
+                                                {sections()}
+                                            </select>
+                                        </label>
+                                        {text_field(t("只含這些 schema（逗號分隔）"), restore_schemas)}
+                                        {text_field(t("排除這些 schema（逗號分隔）"), restore_exclude)}
+                                        {text_field(t("只含這些資料表（逗號分隔）"), restore_tables)}
+                                        {text_field(t("只含這些索引（逗號分隔）"), restore_indexes)}
+                                        {text_field(t("只含這些觸發器（逗號分隔）"), restore_triggers)}
+                                        <label class="field wide">
+                                            <span>{t("只含這些函式（每行一個，要寫參數型別，例如 add(integer, integer)）")}</span>
+                                            <textarea class="mono" rows="2" prop:value=move || restore_functions.get() on:input=move |e| restore_functions.set(event_target_value(&e))></textarea>
+                                        </label>
+                                    </div>
+                                </details>
+                                <details class="advanced">
+                                    <summary>{t("不還原這些內容")}</summary>
+                                    <Flags list=RESTORE_SKIP_FLAGS chosen=restore_flags />
+                                </details>
+                                <details class="advanced">
+                                    <summary>{t("執行方式")}</summary>
+                                    <Flags list=RESTORE_STYLE_FLAGS chosen=restore_flags />
+                                    <div class="stack-form">
+                                        {text_field(t("同時執行幾個工作（不能包在單一交易）"), restore_jobs)}
+                                        {text_field(t("用這個角色的權限執行（留空為連線的使用者）"), restore_role)}
+                                    </div>
+                                </details>
+                                <p class="muted small">{t("純文字 SQL 備份會整份執行，只能選要不要包在單一交易；整台伺服器的備份含建立資料庫，請不要勾單一交易。")}</p>
                                 <ErrorBox error=error />
                             <div class="actions">
                                     <button class="btn" on:click=move |_| restoring.set(None)>{t("取消")}</button>
