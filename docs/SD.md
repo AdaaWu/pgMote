@@ -412,6 +412,10 @@ flowchart TD
 | ssl_root_cert | TEXT | 可空；根憑證 PEM 內容 |
 | ssl_client_cert | TEXT | 可空；用戶端憑證 PEM 內容 |
 | ssl_client_key_enc | BLOB | 可空；用戶端私鑰 PEM 的密文 |
+| service_file、service_name | TEXT | 可空；連線服務檔的絕對路徑與服務名稱，兩者同時有值或同時沒有 |
+| connect_timeout | INTEGER | 可空；連線逾時秒數，1 到 300 |
+| role | TEXT | 可空；連入後切換的角色 |
+| params | TEXT | 可空；連入後設定的伺服器參數，JSON 字串陣列，每項 `名稱=值` |
 | created_at | TEXT | 建立時間 |
 | updated_at | TEXT | 最近修改時間 |
 
@@ -419,6 +423,7 @@ flowchart TD
 - 關聯資料：`pgmote:conn:<id>:password` 與 `pgmote:conn:<id>:client_key`，密文搬到別列就解不開。
 - 新增流程：同一個交易內先寫入不含密文的列取得 id，再加密並更新。
 - 不儲存的臨時連線不進這張表，只存在 link 的記憶體。
+- 有服務名稱時，host、database、username 可以是空字串、port 可以是 0，代表由服務檔補上。
 
 ### audit_log
 
@@ -652,8 +657,13 @@ flowchart TD
 | 175 | GET | `/api/links/{lid}/db/{db}/overview` | 資料庫總覽：大小、物件數量、各表大小、需要留意（P4） | 48.4–48.7 |
 | 176 | GET | `/api/links/{lid}/db/{db}/counts?schema={oid}` | 各種物件的數量，不帶 schema 時算整個資料庫（P4） | 48.3 |
 | 177 | GET | `/api/links/{lid}/db/{db}/tables/{oid}/profile` | 資料表結構頁：欄位、索引、外鍵、大小（P4） | 48.8 |
+| 178 | GET | `/api/links/{lid}/db/{db}/objects/{kind}/{oid}/stats` | 物件統計（P2） | 49.6 |
+| 179 | GET | `/api/links/{lid}/monitor/replication` | 複寫狀態：備援節點、複寫槽、接收端、訂閱（P3） | 49.15、49.16 |
+| 180 | GET | `/api/links/{lid}/db/{db}/objects/{kind}/{oid}/script?action={action}` | 依物件產生查詢、新增、更新、刪除、執行的語句樣板（P1、P2） | 49.7 |
+| 181 | POST | `/api/links/{lid}/db/{db}/tables/{oid}/count` | 計算實際列數（P1） | 49.8 |
+| 182 | GET | `/api/tabs/{id}/notifications?after={seq}` | 讀取這個分頁收到的 NOTIFY 通知，沒有新通知時等待（P2） | 49.18 |
 
-路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`。
+路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`、`aggregate`、`operator`。
 
 ### 詳細設計
 
@@ -2005,6 +2015,11 @@ POST /api/links/{lid}/db/{db}/ddl/preview
 操作分三類：
 
 - 通用：`drop`（可選 `cascade`）、`rename`、`owner`、`set_schema`、`comment`。
+- 資料庫（P2）：`create_database`（對象 `null`）、`alter_database`、`set_tablespace`、`drop`（可選 `force`，先中斷其他連線）；對象是資料庫時改連到別的資料庫執行，目前連著的資料庫不能刪除與改名。
+- 欄位（P2）：`add_column`、`alter_column`（型別、轉換運算式、NOT NULL、預設值、自動編號、統計取樣、儲存方式）、`rename_column`、`drop_column`、`comment_column`；對象資料表、外部資料表，檢視與具體化檢視只支援改名與註解。
+- 索引與檢視（P2）：`create_index`（欄位或運算式、附帶欄位、條件、填充率、表空間、不鎖表）、`create_view`（可取代、安全屏障、以呼叫者身分執行、檢查選項）。
+- 進階屬性（P2）：`set_config`（資料庫、角色、函式的執行期參數）、`set_storage`（資料表、索引、具體化檢視、表空間的儲存參數）、`set_tablespace`、`set_logged`、`inherit`、`alter_function`、`security_label`；`grant_privileges` 可指定欄位。
+- 彙總、運算子、基本型別（P2）：`create_aggregate`、`create_operator`、`create_base_type`（沒給輸入輸出函式就是殼型別）；對象 schema。
 - 建立：`create_sequence`、`create_enum`、`create_composite`、`create_range`、`create_domain`、`create_extension`、`create_matview`、`create_partition`、`add_constraint`、`create_rule`、`create_tablespace`、`create_collation`、`create_cast`、`create_statistics`。
 - 修改：`alter_sequence`、`add_enum_value`、`rename_enum_value`、`add_attribute`、`drop_attribute`、`domain_default`、`domain_not_null`、`add_domain_check`、`drop_constraint`、`validate_constraint`、`update_extension`、`refresh`、`attach_partition`、`detach_partition`。
 - 程式類（P2）：`create_function`、`create_procedure`、`create_trigger_function`（對象 schema）、`create_trigger`（對象資料表或檢視）、`enable_trigger`、`create_event_trigger`、`enable_event_trigger`、`create_language`（對象 `null`）。函式本體用不與內容衝突的錢號引號包住。
@@ -2267,7 +2282,8 @@ POST /api/links/{lid}/db/{db}/ddl/job
 | passphrase、password | 同樣加密儲存，讀取時不回傳 |
 | fingerprint | 已確認的主機金鑰 SHA256 指紋；只能經端點 85 寫入 |
 
-- 資料表 `ssh_profiles`（connection_id 主鍵並隨連線刪除、host、port、username、auth、secret_enc、fingerprint、updated_at）。
+- 資料表 `ssh_profiles`（connection_id 主鍵並隨連線刪除、host、port、username、auth、secret_enc、fingerprint、tunnel、updated_at）。
+- `tunnel`：資料庫連線是否走 SSH 通道，端點 81、82 都有這個欄位，預設 `false`。
 - 改了 host 或 port 時清掉已確認的指紋，要重新確認。
 
 **主機金鑰驗證**
@@ -2564,6 +2580,49 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 | 422 | 不是 PL/pgSQL、參數數量不對、超過 2 個階段、擴充套件沒建立或沒預載、改值失敗 |
 
 **畫面**：物件分頁的函式與程序加「除錯」按鈕，不能用時旁邊寫原因；按下後填參數（每個 IN 參數一格，可勾 NULL，有預設值的可留空）並選模式，開到頂列「除錯器」頁。除錯頁左邊原始碼（點行號切換中斷點、目前行反白），上方按鈕「逐步進入」F11、「逐步跳過」F10、「繼續」F5、「停止」，右邊變數（點兩下改值）與堆疊（點一層切換），下方結果與通知。
+
+#### 178–182 物件統計、複寫狀態、語句樣板、計算列數、通知（P1–P3 補做）
+
+**用途**：對照 pgAdmin 補上的功能（D78–D81）。178 到 180 都是唯讀，等鎖最多 1.5 秒、執行最多 15 秒。
+
+**178 Response (200)**：`{ "values": [ { "key": "seq_scan", "number": 12, "text": null } ], "columns": [ { "name": "id", "null_fraction": 0, "width": 8, "distinct": -1, "correlation": 0.99 } ] }`
+
+- `kind` 支援 `table`、`matview`、`index`、`function`、`sequence`、`database`、`tablespace`；其餘回 404。
+- `key` 沿用 PostgreSQL 統計檢視的欄位名；數字放 `number`，時間（RFC 3339）與文字放 `text`，沒有資料時兩者皆空。
+- `columns` 只有資料表與具體化檢視有值，來自最近一次 ANALYZE；`distinct` 是估計的不同值數量。
+
+**179 Response (200)**：`in_recovery`、`wal_level`、`lsn`、`replicas`（備援節點與各階段落後位元組）、`slots`（複寫槽與保留的 WAL）、`receiver`（這台是備援節點時的來源與落後）、`subscriptions`。角色沒有監控權限時，看不到的欄位是 `null`。
+
+**180**：`action` 為 `select`、`insert`、`update`、`delete`（資料表、檢視、具體化檢視、外部資料表）或 `call`（函式、程序）。Response `{ "sql": "…" }`；名稱一律加引號，值的位置是 `$1` 形式的參數與型別註解，不直接執行。
+
+**181**：沒有請求內容。Response `{ "rows": 18000, "elapsed_ms": 12 }`；在唯讀交易裡計數，最多 60 秒，超過回 422 並建議看估計列數。
+
+**182 Response (200)**：`{ "items": [ { "seq": 1, "at": "…", "channel": "jobs", "payload": "done", "pid": 123 } ], "channels": ["jobs"] }`；最多等 25 秒，每個分頁保留最近 500 則。
+
+**既有端點的變更**
+
+| 端點 | 變更 |
+| --- | --- |
+| 連線設定的新增、修改、讀取 | 多 `service_file`、`service_name`、`connect_timeout`、`role`、`params`；讀取另有 `ssh_tunnel` |
+| 測試連線 | `connection_id` 與 `params` 可以同時給：測試 `params`，並沿用該連線已儲存的密碼、私鑰與 SSH 通道 |
+| 開啟連線 | 走 SSH 通道失敗時回 SSH 的錯誤碼（31.2 到 31.4 同一組）；`link` 多 `ssh_tunnel` |
+| SQL 分頁執行 | 多 `rollback_on_error`；語句失敗且分頁關閉自動提交時立刻復原，事件多一種 `rolled_back` |
+| SQL 分頁執行計畫 | 多 `options`：`costs`、`buffers`、`timing`、`verbose`、`settings`、`wal` |
+
+**連線參數的規則**
+
+- 服務檔只讀 `host`、`port`、`dbname`、`user`、`password`、`sslmode`、`connect_timeout`；畫面上有填的優先，TLS 模式取較嚴格的一個，檔內的密碼只在密碼模式為 `passfile` 時使用。
+- 參數名稱只能是英數、底線、句點，最多 50 項；角色與參數在連線成功後才設定，外部工具用環境變數帶同一組值。
+- 走 SSH 通道時主機與埠號是從 SSH 主機看出去的位置，主機不能是 socket 目錄；TLS 仍以這個主機名稱驗證憑證。
+
+**錯誤**
+
+| 狀態 | 情況 |
+| --- | --- |
+| 404 | link、分頁不屬於這個登入狀態；種類不支援；oid 不存在 |
+| 409 | SSH 主機金鑰沒確認過或已變更 |
+| 422 | 參數格式不對、樣板種類不適用、計數逾時 |
+| 502 | SSH 連不上或登入失敗；資料庫連線失敗 |
 
 #### 175–177 總覽、數量、資料表結構（P4）
 
@@ -3350,6 +3409,36 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 48.18 | 連續快速換頁、查詢執行中關分頁、監控更新中登出 | 畫面照常可用，主控台沒有錯誤 |
 | 48.19 | SQL 分頁按 Ctrl+Enter，macOS 另按 ⌘Enter | 都執行游標所在語句 |
 
+### 49 對照 pgAdmin 補上的功能（P1–P3）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 49.1 | 展開含彙總函式與運算子的 schema | 各自一類並標數量；看得到屬性、SQL 定義、相依；定義可以重放 |
+| 49.2 | 建立、改名、刪除彙總函式；建立、刪除運算子 | 先預覽再執行；運算子沒有改名 |
+| 49.3 | 對資料表新增欄位、改型別（附轉換運算式）、改預設值、NOT NULL、註解、改名、刪除 | 每項先預覽再執行；結構頁立刻看到變化 |
+| 49.4 | 建立資料庫、改連線上限、設定參數、改名、刪除；刪除目前連著的資料庫 | 前五項成功；最後一項被擋並說明原因 |
+| 49.5 | 建立檢視（取代、安全屏障）、運算式索引（條件、附帶欄位、填充率） | 建立成功，SQL 定義包含這些設定 |
+| 49.6 | 資料表、索引、函式、序列、資料庫、表空間的「統計」分頁 | 數字與統計檢視一致；資料表另列每個欄位的空值比例與不同值數量 |
+| 49.7 | 對資料表產生查詢、新增、更新、刪除樣板；對函式產生執行樣板 | 開新的 SQL 分頁並帶入語句，不自動執行；特殊字元的名稱有加引號 |
+| 49.8 | 計算列數 | 顯示實際列數與耗時；超過 60 秒停止並說明 |
+| 49.9 | 連線填服務檔與服務名稱，主機留空 | 連得上，連入的位置與服務檔一致；服務名稱不存在時指出是哪個欄位 |
+| 49.10 | 連線設定角色與參數（例如 `statement_timeout=5s`） | SQL 分頁、背景查詢、終端機、備份都用同一個角色與參數 |
+| 49.11 | 連線逾時設 2 秒，連到不回應的主機 | 約 2 秒後回報逾時 |
+| 49.12 | 開啟 SSH 通道的連線 | 連得上；查詢、取消查詢、終端機、備份都正常；連線旁標示 SSH |
+| 49.13 | SSH 主機金鑰沒確認過、已變更 | 不送出任何憑證，畫面引導到確認指紋或警告 |
+| 49.14 | SSH 連線中斷後再執行查詢 | 自動重新登入 SSH，查詢成功 |
+| 49.15 | 主機端看複寫頁 | 流向圖畫出備援節點與落後量；下方表格列複寫槽 |
+| 49.16 | 備援節點看複寫頁 | 標示這台是備援節點、來源主機、落後秒數、是否暫停重播 |
+| 49.17 | 執行計畫勾選時間、成本、WAL、設定、詳細 | 計畫多出對應內容；選擇下次維持 |
+| 49.18 | 分頁執行 `LISTEN`，另一條連線送 `NOTIFY` | 「通知」頁不必重新查詢就出現頻道、內容、時間 |
+| 49.19 | 關閉自動提交並勾選失敗自動復原，執行會失敗的語句 | 錯誤照常顯示，交易狀態回到閒置並註明已復原 |
+| 49.20 | SQL 分頁切換到另一個資料庫或連線 | 文字保留，改用新連線執行；有未提交的交易時先詢問 |
+| 49.21 | 開幾個物件與 SQL 分頁後重新整理 | 分頁、目前分頁、還沒存檔的文字都還原；登出後清掉 |
+| 49.22 | 設定頁按「重設版面」 | 側欄寬度、收合、分頁回到預設 |
+| 49.23 | 種類底下超過 15 個物件時輸入篩選文字 | 只留名稱符合的項目，清掉文字就全部顯示 |
+| 49.24 | 草稿區輸入文字、把選取的 SQL 送進草稿區 | 切換分頁仍在，登出後清掉 |
+| 49.25 | 新增欄位、角色、檢視等名稱含引號與分號 | 語句正確跳脫，只執行一個語句 |
+
 ## ⚡ 效能與風險評估
 
 ### 效能指標
@@ -3402,6 +3491,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-26 · Claude（38）（1 則）
+
+- 對照 pgAdmin 補做 P1 到 P3 漏掉的功能；新增端點 178 到 182、物件操作、連線參數、SSH 通道與驗收條件 49。
+  📍 [物件統計、複寫狀態、語句樣板、計算列數、通知](#178182-物件統計複寫狀態語句樣板計算列數通知p1p3-補做)
 
 ### 2026-12-26 · Claude（37）（1 則）
 
