@@ -16,6 +16,7 @@ use super::{
     SqlRef, Ws,
     chart_view::ChartView,
     data_view::{DataEditor, EdColumn},
+    geometry_view::GeometryView,
     layout,
     library::{Library, load_snippets},
     plan_view::PlanView,
@@ -36,6 +37,7 @@ use crate::{
     ctx::can,
     editor::Editor,
     files::{self, FilePicker, Pick, Picked},
+    geometry::geometry_columns,
     grid::{CellStyle, Grid},
     prefs::{load_flag, load_json, save_flag, save_json},
     ui::{Menu, Popover, download, download_url, local_time},
@@ -52,6 +54,16 @@ struct ResultSet {
     columns: Arc<Vec<String>>,
     rows: Arc<Vec<Row>>,
     discarded: u64,
+    /// 幾何欄位的序號
+    shapes: Arc<Vec<usize>>,
+}
+
+/// 結果的呈現方式
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Table,
+    Chart,
+    Map,
 }
 
 #[derive(Clone)]
@@ -229,7 +241,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
     let snippets = RwSignal::new(Vec::<Snippet>::new());
     load_snippets(snippets);
     let edit = RwSignal::new(None::<Editable>);
-    let charting = RwSignal::new(false);
+    let look = RwSignal::new(Look::Table);
     let sql = StoredValue::new(sql);
     let editor = StoredValue::new_local(None::<Editor>);
     let abort = StoredValue::new_local(None::<web_sys::AbortController>);
@@ -356,7 +368,9 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                         }
                         ExecEvent::Done { affected, shown: count, discarded } => match columns.take() {
                             Some(names) => {
+                                let cells = rows.iter().map(|row| (row.values.as_slice(), row.cut.as_slice()));
                                 let set = ResultSet {
+                                    shapes: Arc::new(geometry_columns(names.len(), cells)),
                                     columns: Arc::new(names),
                                     rows: Arc::new(std::mem::take(&mut rows)),
                                     discarded,
@@ -1089,12 +1103,24 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                     <Show when=move || shown.get().is_some_and(|i| i < INBOX)>
                         <button
                             class="btn small ghost"
-                            class:active=move || charting.get()
+                            class:active=move || look.get() == Look::Chart
                             title=t("把結果畫成長條圖或折線圖")
-                            on:click=move |_| charting.update(|c| *c = !*c)
+                            on:click=move |_| look.update(|l| *l = if *l == Look::Chart { Look::Table } else { Look::Chart })
                         >
-                            {move || if charting.get() { t("表格") } else { t("圖表") }}
+                            {move || if look.get() == Look::Chart { t("表格") } else { t("圖表") }}
                         </button>
+                        <Show when=move || {
+                            shown.get().is_some_and(|i| results.with(|list| list.get(i).is_some_and(|set| !set.shapes.is_empty())))
+                        }>
+                            <button
+                                class="btn small ghost"
+                                class:active=move || look.get() == Look::Map
+                                title=t("畫出幾何欄位的形狀")
+                                on:click=move |_| look.update(|l| *l = if *l == Look::Map { Look::Table } else { Look::Map })
+                            >
+                                {move || if look.get() == Look::Map { t("表格") } else { t("幾何") }}
+                            </button>
+                        </Show>
                         <Menu
                             label=t("匯出")
                             icon="download"
@@ -1182,7 +1208,14 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                                 .into_any()
                         }
                         _ => match shown.get().and_then(|i| results.with(|list| list.get(i).cloned())) {
-                        Some(set) if charting.get() => {
+                        Some(set) if look.get() == Look::Map && !set.shapes.is_empty() => {
+                            let rows = set.rows.iter().map(|r| DataRow { v: r.values.clone(), cut: r.cut.clone() }).collect();
+                            view! {
+                                <GeometryView columns=(*set.columns).clone() rows shapes=(*set.shapes).clone() />
+                            }
+                                .into_any()
+                        }
+                        Some(set) if look.get() == Look::Chart => {
                             let rows = set.rows.iter().map(|r| r.values.clone()).collect();
                             view! { <ChartView columns=(*set.columns).clone() rows /> }.into_any()
                         }

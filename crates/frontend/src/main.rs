@@ -6,6 +6,7 @@ mod ctx;
 mod diagram;
 mod editor;
 mod files;
+mod geometry;
 mod grid;
 mod guide;
 mod i18n;

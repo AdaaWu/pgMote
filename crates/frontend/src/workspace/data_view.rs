@@ -6,7 +6,8 @@ use pgmote_shared::{
     ApiError, DataRow, EditsDone, EditsRequest, RowChange, RowFilter, RowsRequest, SortKey, TableRows,
 };
 
-use crate::{api, ui::ErrorBox};
+use super::geometry_view::GeometryView;
+use crate::{api, geometry::geometry_columns, ui::ErrorBox};
 
 const PAGE: i64 = 500;
 
@@ -456,6 +457,14 @@ pub fn DataView(link_id: String, db: String, oid: u32) -> impl IntoView {
     let pending = RwSignal::new(0_usize);
     let saved = RwSignal::new(None::<EditsDone>);
     let loading = RwSignal::new(false);
+    let mapping = RwSignal::new(false);
+    let shapes = Memo::new(move |_| {
+        data.with(|d| {
+            d.as_ref()
+                .map(|d| geometry_columns(d.columns.len(), d.rows.iter().map(|r| (r.v.as_slice(), r.cut.as_slice()))))
+                .unwrap_or_default()
+        })
+    });
 
     let filter_column = RwSignal::new(String::new());
     let filter_op = RwSignal::new("eq".to_owned());
@@ -580,6 +589,17 @@ pub fn DataView(link_id: String, db: String, oid: u32) -> impl IntoView {
                 <Show when=locked>
                     <span class="muted small">{t("有未儲存的變更，翻頁與過濾暫停")}</span>
                 </Show>
+                <Show when=move || shapes.with(|list| !list.is_empty())>
+                    <button
+                        class="btn small ghost"
+                        class:active=move || mapping.get()
+                        title=t("畫出幾何欄位的形狀")
+                        disabled=locked
+                        on:click=move |_| mapping.update(|m| *m = !*m)
+                    >
+                        {move || if mapping.get() { t("表格") } else { t("幾何") }}
+                    </button>
+                </Show>
                 <div class="pager">
                 <button class="btn small ghost" disabled=move || locked() || offset.get() == 0 on:click=move |_| offset.update(|o| *o = (*o - PAGE).max(0))>
                     {t("上一頁")}
@@ -621,6 +641,10 @@ pub fn DataView(link_id: String, db: String, oid: u32) -> impl IntoView {
             {move || {
                 data.get()
                     .map(|found| {
+                        if mapping.get() && shapes.with(|list| !list.is_empty()) {
+                            let columns = found.columns.into_iter().map(|c| c.name).collect();
+                            return view! { <GeometryView columns rows=found.rows shapes=shapes.get() /> }.into_any();
+                        }
                         let columns = found
                             .columns
                             .iter()
@@ -642,6 +666,7 @@ pub fn DataView(link_id: String, db: String, oid: u32) -> impl IntoView {
                                 }
                             />
                         }
+                            .into_any()
                     })
             }}
         </div>

@@ -104,7 +104,7 @@ const SQL: TourDef = TourDef {
         Step { target: "sql-tx", title: "交易控制", body: "取消勾選「自動提交」後，每次執行自動開始交易，要按「提交」或「復原」才算數；勾「失敗自動復原」就不必自己收拾失敗的交易。", act: Act::None },
         Step { target: "sql-plan", title: "執行計畫", body: "「計畫」看執行計畫但不執行；「實際計畫」會真的執行再復原；旁邊的滑桿圖示可選要列出成本、緩衝區、WAL 用量等內容。", act: Act::None },
         Step { target: "sql-history", title: "歷史、常用與草稿", body: "「歷史」列出跑過的查詢，「常用」存目前內容並可綁快捷鍵，「草稿」是所有 SQL 分頁共用的暫存區。重新整理頁面後，分頁與沒存檔的 SQL 都會接回來。", act: Act::None },
-        Step { target: "sql-results", title: "結果、複製與匯出", body: "拖曳選取儲存格後按 Ctrl+C 可貼到試算表；「圖表」畫長條圖或折線圖；「匯出」可存畫面上的列，或重新執行查詢存下全部的列。執行 LISTEN 後，收到的 NOTIFY 會出現在「通知」。", act: Act::None },
+        Step { target: "sql-results", title: "結果、複製與匯出", body: "拖曳選取儲存格後按 Ctrl+C 可貼到試算表；「圖表」畫長條圖或折線圖；有 PostGIS 幾何欄位時，「幾何」會畫出形狀；「匯出」可存畫面上的列，或重新執行查詢存下全部的列。執行 LISTEN 後，收到的 NOTIFY 會出現在「通知」。", act: Act::None },
     ],
 };
 
