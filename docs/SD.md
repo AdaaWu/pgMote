@@ -567,7 +567,9 @@ flowchart TD
 ### 索引規劃
 
 - `users`、`roles`：名稱唯一，不分大小寫
-- `connections`：`UNIQUE (owner_user_id, name)`
+- `connections`：`UNIQUE (owner_user_id, name)`；`connection_groups`：`UNIQUE (user_id, name)`
+- `connection_shares`：每筆恰好對到一個帳號或一個角色；連線、帳號、角色刪除時一起刪除
+- `shared_credentials`：每人每條共用連線一筆，密碼用 DEK 加密並綁定連線與帳號
 - `query_history`：`INDEX (user_id, id)`
 - `snippets`：`UNIQUE (user_id, shortcut)`
 - `audit_log`：`INDEX (occurred_at)`、`INDEX (event, id)`
@@ -751,6 +753,13 @@ flowchart TD
 | 111 | GET | `/api/roles` | 角色與權限清單（P5） | 37.5 |
 | 112 | POST、PUT | `/api/roles`、`/api/roles/{id}` | 新增、修改自訂角色（P5） | 37.5、37.6 |
 | 113 | DELETE | `/api/roles/{id}` | 刪除自訂角色（P5） | 37.5 |
+| 128 | GET、POST | `/api/groups` | 連線分組清單、新增（P5） | 40.1 |
+| 129 | PUT、DELETE | `/api/groups/{id}` | 分組改名、刪除（P5） | 40.1 |
+| 130 | PUT | `/api/connections/{id}/meta` | 換分組、標籤、顏色（P5） | 40.1、40.2 |
+| 131 | GET、PUT | `/api/connections/{id}/shares` | 讀取與設定共用對象（P5） | 40.4、40.10 |
+| 132 | PUT | `/api/connections/{id}/my-credentials` | 被共用的人記住自己的資料庫帳密（P5） | 40.4 |
+| 133 | GET、POST | `/api/connections/export`、`/api/connections/import` | 連線清單匯出、匯入（P5） | 40.6、40.7 |
+| 134 | POST | `/api/batch` | 對多條連線測試或執行同一個唯讀查詢（P5） | 40.8、40.9 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`、`aggregate`、`operator`。
 
@@ -2820,6 +2829,72 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 | 422 | 欄位格式；角色或轉移對象不存在 |
 | 423 | 記憶體中沒有 DEK |
 
+#### 128–134 分組、共用、匯入匯出、批次（P5）
+
+**用途**：連線多的時候分得清楚、能和同事共用、能從 pgAdmin 搬過來、能一次檢查多台。
+
+**128 Response (200)**：`{ "items": [ { "id": 3, "name": "正式環境" } ] }`，依名稱排序；**POST Request**：`{ "name": "正式環境" }`；**Response (201)**：單筆分組。
+
+**129 PUT Request**：`{ "name": "測試環境" }`；**Response (200)**：單筆分組。**DELETE Response (200)**：`{ "id": 3 }`，組內連線改為未分組。
+
+**130 Request**：`{ "group_id": 3, "tags": ["訂單", "主庫"], "color": "red" }`；**Response (200)**：單筆連線，形狀同 7。
+
+**131 GET Response (200)**：
+
+```json
+{ "items": [ { "kind": "user", "id": 2, "name": "開發" } ],
+  "choices": [ { "kind": "role", "id": 2, "name": "開發者" }, { "kind": "user", "id": 2, "name": "開發" } ] }
+```
+
+**131 PUT Request**：`{ "items": [ { "kind": "user", "id": 2 } ] }`；**Response (200)**：形狀同 GET。
+
+**132 Request**：`{ "username": "dev_ro", "password": "…" }`；`password` 為 `null` 時只記住帳號，並清掉已存的密碼。**Response (200)**：`{ "id": 5 }`。
+
+**133 GET**：`?format=pgadmin|pgmote&ids=1,2`，沒給 `ids` 就是自己的全部連線；回應是下載檔。**POST Request**：匯出檔的內容，格式由內容判斷；**Response (200)**：
+
+```json
+{ "created": ["訂單主庫"], "skipped": [ { "name": "舊庫", "reason": "已經有同名的連線設定" } ],
+  "ignored": [ { "name": "訂單主庫", "reason": "Comment, TunnelHost" } ] }
+```
+
+**134 Request**：`{ "connection_ids": [1, 2], "database": null, "action": "query", "sql": "select now()" }`；**Response (200)**：`application/x-ndjson`，每條連線完成就送一行：
+
+```json
+{ "connection_id": 1, "name": "訂單主庫", "ok": true, "elapsed_ms": 12, "server_version": "18.1", "columns": ["now"], "rows": [["…"]], "truncated": false, "error": null }
+```
+
+**既有端點的變更**
+
+- 7 到 9 的連線多了 `meta`（分組、標籤、顏色）、`on_connect_sql`、`owner`、`shared`；清單包含別人共用給我或我的角色的連線。
+- 14 開啟連線多了 `username`，只用在共用的連線。
+- `on_connect_sql` 在每條新連線的角色與參數設定好之後執行；失敗或留下未結束的交易，就不使用這條連線並回報原因。網頁版 psql 與備份還原工具不執行它。
+
+**共用的規則**
+
+- 被共用的人只用得到連線的位置：主機、埠號、資料庫、TLS 模式、根憑證、逾時、SSH 通道。
+- 擁有者的帳號、密碼、用戶端憑證與私鑰、密碼檔、切換角色、參數、`on_connect_sql` 都不套用，也不回傳。
+- 擁有者改了主機、埠號、TLS 模式、根憑證或 SSH 設定時，清掉別人記住的密碼，下次要重新輸入。
+- 用服務檔的連線不能共用。
+- 從共用連線開的 link 不能讀寫存取規則檔與遠端設定檔。
+- 取消共用時，先寫資料庫，再關閉失去使用權的人從這條連線開的 link、終端機、除錯與背景程序。開啟連線完成後會再確認一次使用權。
+- 刪除帳號並轉移連線時，分組清掉；新擁有者原本是被共用的人，就移除那筆共用。
+
+**批次的規則**
+
+- 每條連線開一條短暫連線，用完關閉；同時最多 5 條。
+- 查詢在唯讀交易中執行，只收一個語句，逾時 30 秒，最多列出 100 列，每格最多 4 KiB。
+- 沒有存密碼的連線直接回報要先輸入密碼，不中斷其他連線。瀏覽器離開就取消還在跑的查詢。
+
+**錯誤**
+
+| 狀態 | 情況 |
+| --- | --- |
+| 403 | 沒有 `connections.manage` 或 `connections.share`；修改、刪除、共用別人共用的連線（`owner_only`） |
+| 404 | 分組或連線不存在、看不到 |
+| 409 | 分組名稱重複 |
+| 422 | 欄位格式；分組不是自己的；共用對象不存在或是自己；共用用服務檔的連線；匯入內容不是支援的格式 |
+| 423 | 記憶體中沒有 DEK |
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -2838,6 +2913,12 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 | `password`（連線） | `stored` 模式新增時必填；最多 1024 字元；`passfile` 模式必須為 `null` | 4.3 |
 | `passfile_path` | `passfile` 模式必填；絕對路徑；其他模式必須為 `null`；使用密碼檔或服務檔需要 `host.files` 權限 | 4.3、37.12 |
 | `ssl_mode` | 必填；五個允許值之一 | 4.3 |
+| `on_connect_sql` | 可空；最多 4 KiB；不含 NUL | 40.3 |
+| `tags` | 最多 10 個；每個 1 到 30 字元，不重複 | 40.2 |
+| `color` | 可空；八個允許值之一 | 40.2 |
+| `name`（分組） | 必填；1 到 64 字元；同一個帳號內不重複，不分大小寫 | 40.1 |
+| `connection_ids`（批次） | 1 到 50 個 | 40.8 |
+| `sql`（批次） | 查詢時必填；只能一個語句 | 40.9 |
 | `ssl_root_cert`、`ssl_client_cert` | 可空；可解析的 PEM 憑證；最多 64 KiB | 4.3 |
 | `ssl_client_key` | 可空；可解析的 PEM 私鑰；與 `ssl_client_cert` 必須同時有或同時沒有 | 4.3 |
 | `connection_id` 與 `params`／`temporary` | 恰好提供其中一個 | 5.6 |
@@ -3603,6 +3684,23 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 37.12 | 沒有 `host.files` 的帳號用密碼檔或服務檔 | 新增、修改、測試、開啟都回 403，不讀取檔案 |
 | 37.13 | 不存在的帳號、停用的帳號、錯誤密碼登入 | 都是同樣的 401 與訊息，回應時間相近 |
 
+### 40 伺服器分組、共用、匯入匯出、批次（P5）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 40.1 | 建分組、把連線拖進去、改名、刪除分組 | 側邊欄跟著變；刪除後連線回到未分組 |
+| 40.2 | 設定顏色與標籤，再用標籤篩選 | 側邊欄與分頁標題顯示顏色；只列有這個標籤的連線 |
+| 40.3 | `on_connect_sql` 設 `SET search_path TO app`；改成會失敗的語句；改成只有 `BEGIN` | SQL 分頁 `show search_path` 為 app；後兩者開啟失敗並說明原因 |
+| 40.4 | 把連線共用給 dev | dev 看得到，要輸入自己的資料庫帳密；回應裡沒有擁有者的帳號、密碼、憑證與執行語句 |
+| 40.5 | dev 修改、刪除、再共用這條連線，或讀它的 SSH 設定與遠端設定檔 | 403 |
+| 40.6 | 匯出 pgAdmin 格式 | 欄位和 pgAdmin 文件一致；檔案裡沒有密碼與私鑰 |
+| 40.7 | 匯入 pgAdmin 文件的範例檔 | 建立連線與分組；沒帶進來的欄位、略過的連線都列在報告 |
+| 40.8 | 批次測試三條連線，其中一條的主機沒開 | 兩條成功、一條失敗，結果逐條出現 |
+| 40.9 | 批次執行 `delete from t`；執行兩個語句 | 都失敗，資料沒有變 |
+| 40.10 | 取消共用 | dev 開著的 link、分頁、終端機立刻關閉，連線從清單消失 |
+| 40.11 | 擁有者改主機後，dev 再開啟 | 要重新輸入密碼，不會把記住的密碼送到新主機 |
+| 40.12 | 沒有 `connections.share` 的帳號設定共用 | 403 |
+
 ### 49 對照 pgAdmin 補上的功能（P1–P3）
 
 | # | 輸入 | 預期輸出 |
@@ -3688,6 +3786,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-26 · Claude（41）（1 則）
+
+- 伺服器分組、標籤、顏色、共用、匯入匯出、批次（P5）：端點 128 到 134、連線時執行的語句、驗收 40.1 到 40.12。
+  📍 [分組、共用、匯入匯出、批次](#128134-分組共用匯入匯出批次p5)
 
 ### 2026-12-26 · Claude（40）（1 則）
 
