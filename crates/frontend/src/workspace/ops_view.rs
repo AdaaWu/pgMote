@@ -284,6 +284,17 @@ const ALTER_COLUMN: Op = op(
                 ("main", "MAIN：壓縮，盡量不搬移"),
             ]),
         ),
+        m(
+            "compression",
+            "壓縮方式（可變長度的型別，之後寫入的資料才套用）",
+            Ty::Pick(&[
+                ("", "不變"),
+                ("default", "跟著伺服器設定"),
+                ("pglz", "pglz"),
+                ("lz4", "lz4：較快，伺服器編譯時要支援"),
+            ]),
+        ),
+        m("options", "每行一個 名稱=值：n_distinct（不同值數量）、n_distinct_inherited；值留空還原成預設", Ty::Lines),
     ],
 );
 const RENAME_COLUMN: Op = op("rename_column", "欄位改名", &[COLUMN, f("name", "新名稱", Ty::Text)]);

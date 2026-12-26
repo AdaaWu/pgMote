@@ -2239,6 +2239,8 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             identity,
             statistics,
             storage,
+            compression,
+            options,
         } => {
             let t = need(target, &[Kind::Table, Kind::ForeignTable])?;
             let quoted = columns_ok(client, "column", t.oid, std::slice::from_ref(column)).await?;
@@ -2298,6 +2300,28 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                     return invalid("storage", "必須是 plain、external、extended、main 之一");
                 }
                 parts.push(format!("SET STORAGE {}", storage.to_ascii_uppercase()));
+            }
+            if let Some(compression) = compression.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+                if !["default", "pglz", "lz4"].contains(&compression) {
+                    return invalid("compression", "必須是 default、pglz、lz4 之一");
+                }
+                parts.push(format!("SET COMPRESSION {compression}"));
+            }
+            if options.iter().any(|o| !o.trim().is_empty()) {
+                let known = |line: &String| {
+                    let name = line.split('=').next().unwrap_or_default().trim();
+                    name.is_empty() || ["n_distinct", "n_distinct_inherited"].contains(&name)
+                };
+                if !options.iter().all(known) {
+                    return invalid("options", "欄位只能設定 n_distinct 與 n_distinct_inherited");
+                }
+                let (set, reset) = storage_ok(options)?;
+                if !set.is_empty() {
+                    parts.push(format!("SET ({})", set.join(", ")));
+                }
+                if !reset.is_empty() {
+                    parts.push(format!("RESET ({})", reset.join(", ")));
+                }
             }
             if parts.is_empty() {
                 return invalid("action", "至少要修改一個設定");

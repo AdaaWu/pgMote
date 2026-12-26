@@ -558,10 +558,15 @@ async fn table(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
         .query(
             "SELECT pg_catalog.quote_ident(a.attname), NULLIF(a.attstattarget, -1)::int4,
                     CASE WHEN a.attstorage <> t.typstorage
-                         THEN CASE a.attstorage WHEN 'p' THEN 'PLAIN' WHEN 'e' THEN 'EXTERNAL' WHEN 'x' THEN 'EXTENDED' ELSE 'MAIN' END END
+                         THEN CASE a.attstorage WHEN 'p' THEN 'PLAIN' WHEN 'e' THEN 'EXTERNAL' WHEN 'x' THEN 'EXTENDED' ELSE 'MAIN' END END,
+                    CASE pg_catalog.to_jsonb(a) ->> 'attcompression' WHEN 'p' THEN 'pglz' WHEN 'l' THEN 'lz4' END,
+                    -- 伺服器自己維護的選項不輸出
+                    (SELECT pg_catalog.string_agg(o, ', ') FROM pg_catalog.unnest(a.attoptions) o WHERE o LIKE 'n\\_distinct%')
              FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
              WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped
-               AND (COALESCE(a.attstattarget, -1) <> -1 OR a.attstorage <> t.typstorage)
+               AND (COALESCE(a.attstattarget, -1) <> -1 OR a.attstorage <> t.typstorage
+                    OR pg_catalog.array_to_string(a.attoptions, ',') LIKE '%n\\_distinct%'
+                    OR COALESCE(pg_catalog.to_jsonb(a) ->> 'attcompression', '') <> '')
              ORDER BY a.attnum",
             &[&oid],
         )
@@ -576,6 +581,12 @@ async fn table(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
         }
         if let Some(storage) = column.get::<_, Option<String>>(2) {
             sql.push_str(&format!("ALTER TABLE {name} ALTER COLUMN {column_name} SET STORAGE {storage};\n"));
+        }
+        if let Some(compression) = column.get::<_, Option<String>>(3) {
+            sql.push_str(&format!("ALTER TABLE {name} ALTER COLUMN {column_name} SET COMPRESSION {compression};\n"));
+        }
+        if let Some(options) = column.get::<_, Option<String>>(4) {
+            sql.push_str(&format!("ALTER TABLE {name} ALTER COLUMN {column_name} SET ({options});\n"));
         }
     }
     let security = client

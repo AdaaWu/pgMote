@@ -1279,6 +1279,11 @@ pub enum DdlAction {
         statistics: Option<i64>,
         /// plain、external、extended、main
         storage: Option<String>,
+        /// default、pglz、lz4（PostgreSQL 14 起）
+        compression: Option<String>,
+        /// n_distinct、n_distinct_inherited，每項寫成 名稱=值；值為空時還原成預設
+        #[serde(default)]
+        options: Vec<String>,
     },
     RenameColumn {
         column: String,
