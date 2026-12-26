@@ -521,15 +521,15 @@ impl Debuggers {
         map.remove(id)
     }
 
-    /// 登入狀態結束時結束它的全部除錯階段
-    pub fn remove_owners(&self, ended: &[SessionId]) {
+    /// 結束符合條件的除錯階段；條件收登入狀態與連線名稱
+    pub fn remove_where(&self, matches: impl Fn(&SessionId, &str) -> bool, reason: &'static str) {
         let removed: Vec<Arc<Session>> = {
             let mut map = self.lock();
-            let ids: Vec<String> = map.values().filter(|s| ended.contains(&s.owner)).map(|s| s.id.clone()).collect();
+            let ids: Vec<String> = map.values().filter(|s| matches(&s.owner, &s.link_name)).map(|s| s.id.clone()).collect();
             ids.iter().filter_map(|id| map.remove(id)).collect()
         };
         for session in removed {
-            tokio::spawn(async move { session.shutdown("登入狀態已結束").await });
+            tokio::spawn(async move { session.shutdown(reason).await });
         }
     }
 }

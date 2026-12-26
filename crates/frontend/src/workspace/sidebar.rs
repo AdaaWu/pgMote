@@ -34,7 +34,7 @@ enum Dialog {
 
 /// 開啟已儲存的連線；失敗時顯示診斷
 fn open_link(ws: Ws, dialog: RwSignal<Dialog>, connection: ConnectionInfo, password: Option<String>) {
-    let request = OpenLinkRequest { connection_id: Some(connection.id), password, temporary: None };
+    let request = OpenLinkRequest { connection_id: Some(connection.id), password, ..OpenLinkRequest::default() };
     spawn_local(async move {
         match api::post::<_, LinkInfo>("/api/links", &request).await {
             Ok(link) => {

@@ -22,9 +22,10 @@ use zeroize::Zeroize;
 use crate::{
     audit,
     auth::{Account, Actor},
-    clock,
+    clock, connections,
     crypto::{self, Key},
     error::{ApiErr, ApiJson, ApiResult, Fields},
+    shares,
     state::AppState,
 };
 
@@ -179,18 +180,9 @@ fn info(profile: &Profile) -> SshInfo {
     }
 }
 
-/// 自己的連線的名稱與資料庫主機，別人的當作不存在
-async fn connection_row(state: &AppState, owner: i64, id: i64) -> ApiResult<(String, String)> {
-    state
-        .store
-        .call(move |conn| {
-            conn.query_row("SELECT name, host FROM connections WHERE id = ?1 AND owner_user_id = ?2", [id, owner], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .optional()
-        })
-        .await?
-        .ok_or_else(ApiErr::not_found)
+/// 連線的名稱與資料庫主機；SSH 設定只有擁有者能看與修改
+async fn connection_row(state: &AppState, account: &Account, id: i64) -> ApiResult<(String, String)> {
+    connections::owned(state, account, id).await.map(|row| (row.info.name, row.info.host))
 }
 
 impl Profile {
@@ -205,7 +197,7 @@ pub async fn get(
     Extension(account): Extension<Account>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<SshInfo>> {
-    connection_row(&state, account.id, id).await?;
+    connection_row(&state, &account, id).await?;
     let profile = load(&state, id).await?.ok_or_else(ApiErr::not_found)?;
     Ok(Json(info(&profile)))
 }
@@ -221,7 +213,7 @@ pub async fn put(
     Path(id): Path<i64>,
     ApiJson(input): ApiJson<SshInput>,
 ) -> ApiResult<Json<SshInfo>> {
-    let (conn_name, db_host) = connection_row(&state, account.id, id).await?;
+    let (conn_name, db_host) = connection_row(&state, &account, id).await?;
     let existing = load(&state, id).await?;
     let host = input.host.trim().to_owned();
     let username = input.username.trim().to_owned();
@@ -287,9 +279,14 @@ pub async fn put(
     };
     let keep_fingerprint = existing.as_ref().filter(|p| p.host == host && i64::from(p.port) == port).is_some();
     let (auth, tunnel) = (input.auth.clone(), input.tunnel);
+    let moved = !keep_fingerprint || existing.as_ref().is_some_and(|p| p.tunnel != tunnel);
     state
         .store
         .call(move |conn| {
+            // 通道換了出口，別人記住的密碼不可以再送過去
+            if moved {
+                shares::forget_passwords(conn, id)?;
+            }
             conn.execute(
                 "INSERT INTO ssh_profiles (connection_id, host, port, username, auth, secret_enc, fingerprint, updated_at, tunnel)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?9)
@@ -312,8 +309,14 @@ pub async fn delete(
     Extension(account): Extension<Account>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Done>> {
-    let (conn_name, _) = connection_row(&state, account.id, id).await?;
-    let removed = state.store.call(move |conn| conn.execute("DELETE FROM ssh_profiles WHERE connection_id = ?1", [id])).await?;
+    let (conn_name, _) = connection_row(&state, &account, id).await?;
+    let removed = state
+        .store
+        .call(move |conn| {
+            shares::forget_passwords(conn, id)?;
+            conn.execute("DELETE FROM ssh_profiles WHERE connection_id = ?1", [id])
+        })
+        .await?;
     if removed == 0 {
         return Err(ApiErr::not_found());
     }
@@ -496,7 +499,7 @@ pub async fn probe(
     Extension(account): Extension<Account>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Probe>> {
-    let (name, db_host) = connection_row(&state, account.id, id).await?;
+    let (name, db_host) = connection_row(&state, &account, id).await?;
     let profile = load(&state, id).await?.ok_or_else(ApiErr::not_found)?;
     let (fingerprint, key_type) = match probe_host(profile.target_host(&db_host), profile.port).await {
         Ok(seen) => seen,
@@ -520,7 +523,7 @@ pub async fn trust(
         "指紋格式不正確",
     );
     fields.finish()?;
-    let (name, db_host) = connection_row(&state, account.id, id).await?;
+    let (name, db_host) = connection_row(&state, &account, id).await?;
     let profile = load(&state, id).await?.ok_or_else(ApiErr::not_found)?;
     // 重新取得主機目前的金鑰，必須等於使用者看到並確認的指紋
     let (fingerprint, _) = match probe_host(profile.target_host(&db_host), profile.port).await {

@@ -15,6 +15,7 @@ use crate::{
     clock,
     crypto::Key,
     error::{ApiErr, ApiJson, ApiResult, Fields},
+    shares,
     state::AppState,
 };
 
@@ -249,14 +250,19 @@ fn free_name(conn: &Connection, owner: i64, name: &str, from: &str) -> rusqlite:
     Ok(candidate)
 }
 
-fn transfer(conn: &Connection, from: &UserInfo, to: i64) -> rusqlite::Result<()> {
+fn owned(conn: &Connection, user: i64) -> rusqlite::Result<Vec<(i64, String)>> {
     let mut statement = conn.prepare("SELECT id, name FROM connections WHERE owner_user_id = ?1 ORDER BY id")?;
-    let owned = statement
-        .query_map([from.id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (id, name) in owned {
+    statement.query_map([user], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+}
+
+fn transfer(conn: &Connection, from: &UserInfo, to: i64) -> rusqlite::Result<()> {
+    for (id, name) in owned(conn, from.id)? {
         let name = free_name(conn, to, &name, &from.username)?;
-        conn.execute("UPDATE connections SET owner_user_id = ?1, name = ?2 WHERE id = ?3", params![to, name, id])?;
+        conn.execute(
+            "UPDATE connections SET owner_user_id = ?1, name = ?2, group_id = NULL WHERE id = ?3",
+            params![to, name, id],
+        )?;
+        shares::moved(conn, id, to)?;
     }
     Ok(())
 }
@@ -271,7 +277,7 @@ pub async fn delete(
     if id == account.id {
         return Err(ApiErr::conflict("不能刪除自己"));
     }
-    let target = state
+    let (target, gone) = state
         .store
         .call(move |conn| {
             let tx = conn.transaction()?;
@@ -286,20 +292,26 @@ pub async fn delete(
             if let Some(user) = &heir {
                 transfer(&tx, &old, user.id)?;
             }
+            let gone = owned(&tx, id)?;
             // 留在這個帳號底下的連線、偏好、歷史、常用語句由外鍵一起刪除
             tx.execute("DELETE FROM users WHERE id = ?1", [id])?;
             if !admin_remains(&tx)? {
                 return Ok(Err(last_admin()));
             }
             tx.commit()?;
-            Ok(Ok(match heir {
+            let target = match heir {
                 Some(user) => format!("{} → {}", old.username, user.username),
                 None => old.username,
-            }))
+            };
+            Ok(Ok((target, gone)))
         })
         .await??;
 
     end_sessions(&state, id);
+    // 一起刪掉的連線可能正被別人共用
+    for (connection, name) in gone {
+        state.revoke_connection(connection, &name, |_| false);
+    }
     audit::record(&state, "user.deleted", true, who, None, Some(target)).await;
     Ok(Json(IdResponse { id }))
 }

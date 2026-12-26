@@ -39,6 +39,11 @@ fn rule(method: &Method, route: &str) -> Option<Rule> {
             Needs(ConnectionsManage)
         }
         ("PUT" | "DELETE", "/connections/{id}") => Needs(ConnectionsManage),
+        ("PUT", "/connections/{id}/meta") => Needs(ConnectionsManage),
+        ("GET" | "POST", "/groups") => Needs(ConnectionsManage),
+        ("PUT" | "DELETE", "/groups/{id}") => Needs(ConnectionsManage),
+        ("GET" | "PUT", "/connections/{id}/shares") => Needs(ConnectionsShare),
+        ("PUT", "/connections/{id}/my-credentials") => Login,
         ("GET" | "PUT" | "DELETE", "/connections/{id}/ssh") => Needs(ConnectionsManage),
 
         // 開臨時連線時另外檢查

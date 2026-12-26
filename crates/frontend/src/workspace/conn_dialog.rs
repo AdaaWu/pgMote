@@ -2,7 +2,7 @@
 
 use crate::i18n::{t, tf};
 use leptos::{ev, prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, ConnectionExtra, ConnectionInfo, ConnectionInput, LinkInfo, OpenLinkRequest, Permission, TestRequest, TestResult};
+use pgmote_shared::{ApiError, ConnectionExtra, ConnectionInfo, ConnectionInput, ConnectionMeta, LinkInfo, OpenLinkRequest, Permission, TestRequest, TestResult};
 
 use super::ssh_section::{SshErrorBox, SshSection};
 use crate::{
@@ -116,7 +116,9 @@ pub fn ConnectionDialog(
             params: params.with_untracked(|text| {
                 text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect()
             }),
+            on_connect_sql: None,
         },
+        meta: ConnectionMeta::default(),
     };
 
     let run_test = move |_| {
@@ -152,7 +154,7 @@ pub fn ConnectionDialog(
         let input = build();
         spawn_local(async move {
             let result = if is_temp {
-                let request = OpenLinkRequest { connection_id: None, password: None, temporary: Some(input) };
+                let request = OpenLinkRequest { temporary: Some(input), ..OpenLinkRequest::default() };
                 api::post::<_, LinkInfo>("/api/links", &request).await.map(Some)
             } else if let Some(id) = edit_id {
                 api::put::<_, ConnectionInfo>(&format!("/api/connections/{id}"), &input).await.map(|_| None)

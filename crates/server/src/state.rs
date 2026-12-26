@@ -73,10 +73,10 @@ impl AppState {
     /// 登入狀態結束後的收尾
     pub fn sessions_ended(&self, ended: &[SessionId]) {
         if !ended.is_empty() {
-            self.jobs.remove_owners(ended);
+            self.jobs.remove_where(|owner, _| ended.contains(owner));
             #[cfg(unix)]
-            self.terminals.remove_owners(ended);
-            self.debuggers.remove_owners(ended);
+            self.terminals.remove_where(|owner, _| ended.contains(owner));
+            self.debuggers.remove_where(|owner, _| ended.contains(owner), "登入狀態已結束");
             self.query_exports.remove_owners(ended);
             self.close_links(|link| ended.contains(&link.owner));
         }
@@ -88,6 +88,17 @@ impl AppState {
         if !closed.is_empty() {
             self.tabs.remove_where(|tab| closed.contains(&tab.link_id));
         }
+    }
+
+    /// 關閉失去使用權的人從這條連線開的 link、終端機、除錯與背景程序
+    pub fn revoke_connection(&self, connection_id: i64, name: &str, allowed: impl Fn(i64) -> bool) {
+        self.close_links(|link| link.info.connection_id == Some(connection_id) && !allowed(link.user));
+        let sessions = self.auth().sessions_where(|user| !allowed(user));
+        let lost = |owner: &SessionId, link_name: &str| link_name == name && sessions.contains(owner);
+        self.jobs.remove_where(lost);
+        #[cfg(unix)]
+        self.terminals.remove_where(lost);
+        self.debuggers.remove_where(lost, "這條連線已取消共用");
     }
 
     pub fn close_links_of_connection(&self, connection_id: i64) {

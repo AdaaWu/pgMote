@@ -148,12 +148,12 @@ mod table {
             entry.inspect(|entry| entry.close()).is_some()
         }
 
-        /// 登入狀態結束時關閉它的全部終端機
-        pub fn remove_owners(&self, ended: &[SessionId]) {
+        /// 關閉符合條件的終端機；條件收登入狀態與連線名稱
+        pub fn remove_where(&self, matches: impl Fn(&SessionId, &str) -> bool) {
             let removed: Vec<Arc<Entry>> = {
                 let mut map = self.lock();
                 let ids: Vec<String> =
-                    map.values().filter(|entry| ended.contains(&entry.owner)).map(|entry| entry.id.clone()).collect();
+                    map.values().filter(|entry| matches(&entry.owner, &entry.link_name)).map(|entry| entry.id.clone()).collect();
                 ids.iter().filter_map(|id| map.remove(id)).collect()
             };
             for entry in removed {

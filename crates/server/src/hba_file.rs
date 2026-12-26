@@ -44,6 +44,9 @@ enum Located {
 
 /// 伺服器回報的規則檔位置與內容，和本機同一路徑的檔案比對
 async fn locate(link: &Link) -> ApiResult<Located> {
+    if link.info.shared {
+        return Ok(Located::SqlOnly { path: None, reason: "shared" });
+    }
     let client = link.default_client().await?;
     let row = client
         .query_opt("SELECT setting FROM pg_catalog.pg_settings WHERE name = 'hba_file'", &[])

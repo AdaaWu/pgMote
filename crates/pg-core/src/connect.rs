@@ -21,7 +21,7 @@ use tokio_postgres::{
 use tokio_postgres_rustls::MakeRustlsConnect;
 use zeroize::Zeroizing;
 
-use crate::tls;
+use crate::{query::tx_state, tls};
 
 const TCP_TIMEOUT: Duration = Duration::from_secs(5);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -114,6 +114,8 @@ pub struct ConnParams {
     /// 連入後依序設定的參數，最後才切換角色
     pub settings: Vec<(String, String)>,
     pub role: Option<String>,
+    /// 參數與角色都設定好之後執行一次
+    pub on_connect_sql: Option<String>,
     /// 有值時主機與埠號是從通道另一頭看出去的位置
     pub dialer: Option<Arc<dyn Dialer>>,
 }
@@ -421,6 +423,13 @@ async fn start(params: &ConnParams, stream: Stream, endpoint: Endpoint) -> Resul
             let failure = classify(&e);
             ConnectFailure { stage: Stage::Setup, message: format!("{name}: {}", failure.message), ..failure }
         })?;
+    }
+    if let Some(sql) = &params.on_connect_sql {
+        let failed = |message: String| ConnectFailure::new(Stage::Setup, Cause::Server, format!("連線時執行的語句：{message}"));
+        client.batch_execute(sql).await.map_err(|e| failed(classify(&e).message))?;
+        if tx_state(&client).await.map_err(|e| classify(&e))? != "idle" {
+            return Err(failed("不可以留下還沒結束的交易".into()));
+        }
     }
     let canceller = Canceller {
         token: client.cancel_token(),

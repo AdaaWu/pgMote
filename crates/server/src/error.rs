@@ -37,6 +37,11 @@ impl ApiErr {
         Self::new(StatusCode::FORBIDDEN, "permission_denied", "這個功能還沒有設定權限，已拒絕")
     }
 
+    /// 看得到但不是自己的連線
+    pub fn owner_only() -> Self {
+        Self::new(StatusCode::FORBIDDEN, "owner_only", "這條連線是別人共用給你的，只有擁有者能做這個動作")
+    }
+
     pub fn password_change_required() -> Self {
         Self::new(StatusCode::FORBIDDEN, "password_change_required", "請先變更密碼")
     }

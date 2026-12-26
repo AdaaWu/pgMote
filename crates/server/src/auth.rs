@@ -235,6 +235,11 @@ impl Auth {
         }
     }
 
+    /// 符合條件的帳號目前的登入狀態
+    pub fn sessions_where(&self, matches: impl Fn(i64) -> bool) -> Vec<SessionId> {
+        self.sessions.iter().filter(|(_, s)| matches(s.account.id)).map(|(id, _)| *id).collect()
+    }
+
     /// 結束符合條件的帳號的所有登入狀態
     pub fn end_sessions(&mut self, matches: impl Fn(&CurrentUser) -> bool) -> Vec<SessionId> {
         let ended =

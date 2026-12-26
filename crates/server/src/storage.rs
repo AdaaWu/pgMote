@@ -224,6 +224,36 @@ ALTER TABLE snippets_new RENAME TO snippets;
 
 ALTER TABLE audit_log ADD COLUMN username TEXT;
 ",
+    // 分組、標籤、顏色、連線時執行的語句，以及把連線共用給帳號或角色
+    "
+CREATE TABLE connection_groups (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    name TEXT NOT NULL COLLATE NOCASE,
+    UNIQUE (user_id, name)
+);
+ALTER TABLE connections ADD COLUMN group_id INTEGER REFERENCES connection_groups (id) ON DELETE SET NULL;
+ALTER TABLE connections ADD COLUMN tags TEXT;
+ALTER TABLE connections ADD COLUMN color TEXT;
+ALTER TABLE connections ADD COLUMN on_connect_sql TEXT;
+
+CREATE TABLE connection_shares (
+    connection_id INTEGER NOT NULL REFERENCES connections (id) ON DELETE CASCADE,
+    user_id INTEGER REFERENCES users (id) ON DELETE CASCADE,
+    role_id INTEGER REFERENCES roles (id) ON DELETE CASCADE,
+    CHECK ((user_id IS NULL) <> (role_id IS NULL)),
+    UNIQUE (connection_id, user_id),
+    UNIQUE (connection_id, role_id)
+);
+CREATE TABLE shared_credentials (
+    connection_id INTEGER NOT NULL REFERENCES connections (id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    username TEXT NOT NULL,
+    password_enc BLOB,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (connection_id, user_id)
+);
+",
 ];
 
 /// 單一連線加互斥鎖，在阻塞執行緒池執行

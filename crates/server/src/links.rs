@@ -21,7 +21,7 @@ use crate::{
     audit,
     auth::{Account, Actor, Owner, SessionId},
     clock,
-    connections::{prepare_tunnel, resolve_input, resolve_stored},
+    connections::{Given, borrowed, prepare_tunnel, resolve_input, resolve_stored},
     crypto,
     error::{ApiErr, ApiJson, ApiResult},
     state::AppState,
@@ -32,6 +32,8 @@ const MAX_LINKS_PER_SESSION: usize = 10;
 pub struct Link {
     pub info: LinkInfo,
     pub owner: SessionId,
+    /// 開啟這條連線的帳號
+    pub user: i64,
     pub params: ConnParams,
     pools: Mutex<HashMap<String, Arc<Pool>>>,
 }
@@ -106,7 +108,10 @@ pub async fn open(
     ApiJson(request): ApiJson<OpenLinkRequest>,
 ) -> ApiResult<(StatusCode, Json<LinkInfo>)> {
     let resolved = match (request.connection_id, request.temporary) {
-        (Some(id), None) => resolve_stored(&state, &account, id, request.password).await?,
+        (Some(id), None) => {
+            let given = Given { username: request.username, password: request.password };
+            resolve_stored(&state, &account, id, given).await?
+        }
         (None, Some(mut temporary)) => {
             temporary.password_mode = "prompt".into();
             temporary.passfile_path = None;
@@ -149,11 +154,19 @@ pub async fn open(
         // 走通道時主機是從 SSH 主機看出去的位置，兩台之間由 SSH 加密
         ssl_downgraded: params.ssl_mode < SslMode::VerifyFull && !params.is_local(),
         ssh_tunnel: params.dialer.is_some(),
+        shared: resolved.shared,
         opened_at: clock::now(),
     };
-    let link = Link { info: info.clone(), owner, pools: Mutex::new(HashMap::new()), params };
+    let link = Link { info: info.clone(), owner, user: account.id, pools: Mutex::new(HashMap::new()), params };
     link.pool(&link.params.database).seed(connected.client, connected.server_version_num);
     state.links.lock().insert(info.id.clone(), Arc::new(link));
+    // 連線途中可能剛好被刪除或取消共用，放進清單後再確認一次
+    if let Some(id) = info.connection_id
+        && let Err(error) = borrowed(&state, &account, id).await
+    {
+        state.close_links(|link| link.info.id == info.id);
+        return Err(error);
+    }
 
     audit::record(&state, "link.opened", true, who, Some(info.name.clone()), None).await;
     Ok((StatusCode::CREATED, Json(info)))

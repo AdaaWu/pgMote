@@ -195,11 +195,11 @@ impl Jobs {
         self.lock().values().filter(|job| job.running()).map(|job| job.owner).collect()
     }
 
-    /// 登入狀態結束時取消並清除它的程序
-    pub fn remove_owners(&self, ended: &[SessionId]) {
+    /// 取消並清除符合條件的程序；條件收登入狀態與連線名稱
+    pub fn remove_where(&self, matches: impl Fn(&SessionId, &str) -> bool) {
         let removed: Vec<Arc<Job>> = {
             let mut map = self.lock();
-            let ids: Vec<String> = map.values().filter(|job| ended.contains(&job.owner)).map(|job| job.id.clone()).collect();
+            let ids: Vec<String> = map.values().filter(|job| matches(&job.owner, &job.link_name)).map(|job| job.id.clone()).collect();
             ids.iter().filter_map(|id| map.remove(id)).collect()
         };
         for job in removed.into_iter().filter(|job| job.running()) {

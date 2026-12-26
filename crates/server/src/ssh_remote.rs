@@ -102,6 +102,9 @@ struct Target {
 
 async fn target(state: &AppState, owner: &crate::auth::SessionId, lid: &str, kind: Kind) -> ApiResult<Target> {
     let link = state.links.get(owner, lid)?;
+    if link.info.shared {
+        return Err(ApiErr::owner_only());
+    }
     let not_configured = || ApiErr::new(StatusCode::CONFLICT, "ssh_not_configured", "這個連線沒有 SSH 設定，或是臨時連線");
     let id = link.info.connection_id.ok_or_else(not_configured)?;
     let profile = ssh::load(state, id).await?.ok_or_else(not_configured)?;

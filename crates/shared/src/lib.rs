@@ -90,6 +90,8 @@ pub enum Permission {
     AuditView,
     #[serde(rename = "connections.manage")]
     ConnectionsManage,
+    #[serde(rename = "connections.share")]
+    ConnectionsShare,
     #[serde(rename = "host.files")]
     HostFiles,
     #[serde(rename = "hba.apply")]
@@ -105,10 +107,11 @@ pub enum Permission {
 }
 
 impl Permission {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::UsersManage,
         Self::AuditView,
         Self::ConnectionsManage,
+        Self::ConnectionsShare,
         Self::HostFiles,
         Self::HbaApply,
         Self::ServerOps,
@@ -123,6 +126,7 @@ impl Permission {
             Self::UsersManage => "管理帳號與角色",
             Self::AuditView => "看稽核紀錄",
             Self::ConnectionsManage => "新增、修改、刪除自己的連線",
+            Self::ConnectionsShare => "把自己的連線共用給別人",
             Self::HostFiles => "使用 pgMote 主機上的密碼檔與服務檔",
             Self::HbaApply => "修改存取規則檔與遠端設定檔",
             Self::ServerOps => "修改伺服器參數、重載、終止 session",
@@ -292,6 +296,8 @@ pub struct ConnectionInput {
     pub ssl_client_key: Option<String>,
     #[serde(flatten)]
     pub extra: ConnectionExtra,
+    #[serde(default)]
+    pub meta: ConnectionMeta,
 }
 
 /// 進階連線參數，新增、編輯、回傳共用
@@ -307,6 +313,121 @@ pub struct ConnectionExtra {
     /// 連入後設定的伺服器參數，每項寫成 名稱=值
     #[serde(default)]
     pub params: Vec<String>,
+    /// 每條新連線建立後執行一次的語句
+    #[serde(default)]
+    pub on_connect_sql: Option<String>,
+}
+
+/// 連線可以選的顏色：名稱與匯出用的色碼
+pub const CONNECTION_COLORS: [(&str, &str); 8] = [
+    ("red", "#d64545"),
+    ("orange", "#dd7a1f"),
+    ("yellow", "#c9a500"),
+    ("green", "#2f9e54"),
+    ("teal", "#0f8f8c"),
+    ("blue", "#2f73d8"),
+    ("pink", "#cf4a94"),
+    ("gray", "#7a7a86"),
+];
+
+/// 連線在清單上的整理方式
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionMeta {
+    pub group_id: Option<i64>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// `CONNECTION_COLORS` 的名稱
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupInfo {
+    pub id: i64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GroupWrite {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShareKind {
+    User,
+    Role,
+}
+
+/// 共用的對象
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareTarget {
+    pub kind: ShareKind,
+    pub id: i64,
+    /// 送出時可以省略
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareList {
+    pub items: Vec<ShareTarget>,
+    /// 可以選的帳號與角色，送出時可以省略
+    #[serde(default)]
+    pub choices: Vec<ShareTarget>,
+}
+
+/// 被共用的人在這條連線上用的資料庫帳密；沒給密碼就只記住帳號
+#[derive(Clone, Serialize, Deserialize)]
+pub struct MyCredentials {
+    pub username: String,
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportNote {
+    pub name: String,
+    pub reason: String,
+}
+
+/// 匯入連線清單的結果
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportReport {
+    pub created: Vec<String>,
+    pub skipped: Vec<ImportNote>,
+    /// 已建立的連線裡沒有帶進來的設定，`reason` 是欄位名稱
+    pub ignored: Vec<ImportNote>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BatchAction {
+    Test,
+    Query,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchRequest {
+    pub connection_ids: Vec<i64>,
+    /// None 表示用每條連線預設的資料庫
+    pub database: Option<String>,
+    pub action: BatchAction,
+    #[serde(default)]
+    pub sql: String,
+}
+
+/// 批次執行的一行結果，每條連線一行
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchLine {
+    pub connection_id: i64,
+    pub name: String,
+    pub ok: bool,
+    pub elapsed_ms: u64,
+    pub server_version: Option<String>,
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Option<String>>>,
+    /// 還有更多列沒有列出
+    pub truncated: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -330,6 +451,14 @@ pub struct ConnectionInfo {
     /// 經由 SSH 通道連線
     #[serde(default)]
     pub ssh_tunnel: bool,
+    #[serde(default)]
+    pub meta: ConnectionMeta,
+    /// 別人共用給我時是擁有者的顯示名稱；帳號與密碼模式換成我自己的
+    #[serde(default)]
+    pub owner: Option<String>,
+    /// 自己的連線有共用給別人
+    #[serde(default)]
+    pub shared: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -353,6 +482,9 @@ pub struct TestResult {
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct OpenLinkRequest {
     pub connection_id: Option<i64>,
+    /// 只用在別人共用的連線，沒給就用記住的帳號
+    #[serde(default)]
+    pub username: Option<String>,
     pub password: Option<String>,
     pub temporary: Option<ConnectionInput>,
 }
@@ -373,6 +505,9 @@ pub struct LinkInfo {
     /// 經由 SSH 通道連線
     #[serde(default)]
     pub ssh_tunnel: bool,
+    /// 由別人共用的連線開啟，不能動主機上的設定檔
+    #[serde(default)]
+    pub shared: bool,
     pub opened_at: String,
 }
 

@@ -13,7 +13,8 @@ use pgmote_core::{
 };
 use pgmote_ops::doctor;
 use pgmote_shared::{
-    ConnectionExtra, ConnectionInfo, ConnectionInput, IdResponse, Items, Permission, TestRequest, TestResult,
+    CONNECTION_COLORS, ConnectionExtra, ConnectionInfo, ConnectionInput, ConnectionMeta, IdResponse, Items, Permission,
+    TestRequest, TestResult,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::io::AsyncReadExt;
@@ -25,6 +26,7 @@ use crate::{
     clock,
     crypto::{self, Key},
     error::{ApiErr, ApiJson, ApiResult, Fields},
+    groups, shares,
     ssh::{self, Profile},
     state::AppState,
     tunnel::Tunnel,
@@ -34,10 +36,14 @@ const PEM_LIMIT: usize = 64 * 1024;
 /// 密碼檔與服務檔的大小上限
 const FILE_LIMIT: u64 = 1024 * 1024;
 const PARAM_LIMIT: usize = 50;
+const TAG_LIMIT: usize = 10;
+/// 連線時執行的語句的大小上限
+const ON_CONNECT_LIMIT: usize = 4096;
 
 /// 本地儲存中的一筆連線設定
-struct Row {
-    info: ConnectionInfo,
+pub struct Row {
+    pub info: ConnectionInfo,
+    owner_id: i64,
     password_enc: Option<Vec<u8>>,
     root_cert: Option<String>,
     client_cert: Option<String>,
@@ -47,7 +53,17 @@ struct Row {
 const COLUMNS: &str = "id, name, host, port, database, username, password_mode, passfile_path, ssl_mode,
     ssl_root_cert, ssl_client_cert, created_at, updated_at, password_enc, ssl_client_key_enc,
     service_file, service_name, connect_timeout, role, params,
-    COALESCE((SELECT s.tunnel FROM ssh_profiles s WHERE s.connection_id = connections.id), 0)";
+    COALESCE((SELECT s.tunnel FROM ssh_profiles s WHERE s.connection_id = connections.id), 0),
+    group_id, tags, color, on_connect_sql,
+    EXISTS (SELECT 1 FROM connection_shares s WHERE s.connection_id = connections.id), owner_user_id";
+
+/// 自己的，或共用給自己與自己角色的；?1 是帳號編號
+const VISIBLE: &str = "(owner_user_id = ?1 OR id IN (SELECT connection_id FROM connection_shares
+    WHERE user_id = ?1 OR role_id = (SELECT role_id FROM users WHERE id = ?1)))";
+
+fn json_list(text: Option<String>) -> Vec<String> {
+    text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+}
 
 fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     let root_cert: Option<String> = row.get(9)?;
@@ -72,15 +88,17 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
                 service_name: row.get(16)?,
                 connect_timeout: row.get(17)?,
                 role: row.get(18)?,
-                params: row
-                    .get::<_, Option<String>>(19)?
-                    .and_then(|text| serde_json::from_str(&text).ok())
-                    .unwrap_or_default(),
+                params: json_list(row.get(19)?),
+                on_connect_sql: row.get(24)?,
             },
             ssh_tunnel: row.get(20)?,
+            meta: ConnectionMeta { group_id: row.get(21)?, tags: json_list(row.get(22)?), color: row.get(23)? },
+            owner: None,
+            shared: row.get(25)?,
             created_at: row.get(11)?,
             updated_at: row.get(12)?,
         },
+        owner_id: row.get(26)?,
         password_enc: row.get(13)?,
         root_cert,
         client_cert,
@@ -88,10 +106,40 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     })
 }
 
-/// 只找得到自己的連線，別人的當作不存在
-fn find(conn: &Connection, owner: i64, id: i64) -> rusqlite::Result<Option<Row>> {
-    let sql = format!("SELECT {COLUMNS} FROM connections WHERE id = ?1 AND owner_user_id = ?2");
-    conn.query_row(&sql, [id, owner], read_row).optional()
+/// 找自己的連線與共用給自己的連線，其他的當作不存在
+fn find(conn: &Connection, user: i64, id: i64) -> rusqlite::Result<Option<Row>> {
+    let sql = format!("SELECT {COLUMNS} FROM connections WHERE id = ?2 AND {VISIBLE}");
+    conn.query_row(&sql, [user, id], read_row).optional()
+}
+
+/// 只有擁有者能做的動作用這個取得連線
+pub async fn owned(state: &AppState, account: &Account, id: i64) -> ApiResult<Row> {
+    let user = account.id;
+    let row = state.store.call(move |conn| find(conn, user, id)).await?.ok_or_else(ApiErr::not_found)?;
+    if row.owner_id == user { Ok(row) } else { Err(ApiErr::owner_only()) }
+}
+
+/// 是不是別人共用給我的；看不到的連線回 404
+pub async fn borrowed(state: &AppState, account: &Account, id: i64) -> ApiResult<bool> {
+    let user = account.id;
+    let row = state.store.call(move |conn| find(conn, user, id)).await?.ok_or_else(ApiErr::not_found)?;
+    Ok(row.owner_id != user)
+}
+
+/// 被共用的人看到的樣子：只留連線的位置，帳號換成自己記住的
+fn lent(info: ConnectionInfo, owner: String, mine: Option<&shares::Saved>) -> ConnectionInfo {
+    ConnectionInfo {
+        username: mine.map(|saved| saved.username.clone()).unwrap_or_default(),
+        password_mode: if mine.is_some_and(shares::Saved::has_password) { "stored" } else { "prompt" }.into(),
+        passfile_path: None,
+        has_client_cert: false,
+        ssl_client_cert: None,
+        extra: ConnectionExtra { connect_timeout: info.extra.connect_timeout, ..ConnectionExtra::default() },
+        meta: ConnectionMeta { group_id: None, ..info.meta },
+        owner: Some(owner),
+        shared: false,
+        ..info
+    }
 }
 
 /// 密碼檔與服務檔在 pgMote 主機上，可能含別人的密碼，要另外授權才能用
@@ -129,7 +177,38 @@ fn normalize(mut input: ConnectionInput) -> ConnectionInput {
     extra.service_name = trimmed(extra.service_name.take());
     extra.role = trimmed(extra.role.take());
     extra.params = extra.params.iter().map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()).collect();
+    extra.on_connect_sql = trimmed(extra.on_connect_sql.take());
+    input.meta = normalize_meta(input.meta);
     input
+}
+
+/// 去掉空白與重複的標籤
+fn normalize_meta(mut meta: ConnectionMeta) -> ConnectionMeta {
+    let mut tags = Vec::new();
+    for tag in meta.tags.iter().map(|tag| tag.trim()).filter(|tag| !tag.is_empty()) {
+        if !tags.iter().any(|known| known == tag) {
+            tags.push(tag.to_owned());
+        }
+    }
+    meta.tags = tags;
+    meta.color = none_if_blank(meta.color);
+    meta
+}
+
+fn validate_meta(meta: &ConnectionMeta, fields: &mut Fields) {
+    fields.check(meta.tags.len() <= TAG_LIMIT, "tags", "標籤最多 10 個");
+    let ok = |tag: &String| tag.chars().count() <= 30 && !tag.chars().any(char::is_control);
+    fields.check(meta.tags.iter().all(ok), "tags", "每個標籤最多 30 個字元");
+    let known = |color: &String| CONNECTION_COLORS.iter().any(|(name, _)| name == color);
+    fields.check(meta.color.as_ref().is_none_or(known), "color", "沒有這個顏色");
+}
+
+fn unknown_group() -> ApiErr {
+    ApiErr::field("group_id", "沒有這個分組")
+}
+
+fn group_ok(conn: &Connection, user: i64, meta: &ConnectionMeta) -> rusqlite::Result<bool> {
+    meta.group_id.map_or(Ok(true), |id| groups::is_mine(conn, user, id))
 }
 
 /// 驗證的情境
@@ -159,8 +238,8 @@ impl Check {
     }
 }
 
-fn params_json(params: &[String]) -> Option<String> {
-    if params.is_empty() { None } else { serde_json::to_string(params).ok() }
+fn list_json(items: &[String]) -> Option<String> {
+    if items.is_empty() { None } else { serde_json::to_string(items).ok() }
 }
 
 fn validate_extra(extra: &ConnectionExtra, fields: &mut Fields) {
@@ -175,6 +254,9 @@ fn validate_extra(extra: &ConnectionExtra, fields: &mut Fields) {
     }
     if let Some(role) = &extra.role {
         fields.check(role.len() <= 63 && !role.contains('\0'), "role", "必須是 1 到 63 個位元組");
+    }
+    if let Some(sql) = &extra.on_connect_sql {
+        fields.check(sql.len() <= ON_CONNECT_LIMIT && !sql.contains('\0'), "on_connect_sql", "連線時執行的語句最多 4 KiB");
     }
     fields.check(extra.params.len() <= PARAM_LIMIT, "params", "參數最多 50 項");
     for param in &extra.params {
@@ -253,6 +335,7 @@ fn validate(input: &ConnectionInput, check: &Check) -> ApiResult<()> {
     }
 
     validate_extra(&input.extra, &mut fields);
+    validate_meta(&input.meta, &mut fields);
     fields.finish()
 }
 
@@ -272,13 +355,72 @@ pub async fn list(
         .store
         .call(move |conn| {
             let mut statement = conn.prepare(&format!(
-                "SELECT {COLUMNS} FROM connections WHERE owner_user_id = ?1 ORDER BY name COLLATE NOCASE"
+                "SELECT {COLUMNS}, (SELECT display_name FROM users u WHERE u.id = owner_user_id)
+                 FROM connections WHERE {VISIBLE} ORDER BY name COLLATE NOCASE"
             ))?;
-            let rows = statement.query_map([account.id], |row| read_row(row).map(|row| row.info))?;
+            let mine = shares::saved_by(conn, account.id)?;
+            let rows = statement.query_map([account.id], |row| {
+                let owner: String = row.get(27)?;
+                let row = read_row(row)?;
+                let saved = mine.get(&row.info.id);
+                Ok(if row.owner_id == account.id { row.info } else { lent(row.info, owner, saved) })
+            })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
         })
         .await?;
     Ok(Json(Items { items }))
+}
+
+/// 整理並檢查要新增的連線
+pub fn prepare_new(account: &Account, input: ConnectionInput) -> ApiResult<ConnectionInput> {
+    let input = normalize(input);
+    check_host_files(account, &input.password_mode, &input.extra)?;
+    validate(&input, &Check::fresh(true))?;
+    Ok(input)
+}
+
+/// 寫入一筆檢查過的連線，回傳編號
+pub fn insert(conn: &Connection, key: &Key, owner: i64, input: &ConnectionInput) -> rusqlite::Result<i64> {
+    conn.execute(
+        "INSERT INTO connections (owner_user_id, name, host, port, database, username, password_mode, passfile_path,
+            ssl_mode, ssl_root_cert, ssl_client_cert, created_at, updated_at,
+            service_file, service_name, connect_timeout, role, params, on_connect_sql, group_id, tags, color)
+         VALUES (?17, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14, ?15, ?16, ?18, ?19, ?20, ?21)",
+        params![
+            input.name,
+            input.host,
+            input.port,
+            input.database,
+            input.username,
+            input.password_mode,
+            input.passfile_path,
+            input.ssl_mode,
+            input.ssl_root_cert,
+            input.ssl_client_cert,
+            clock::now(),
+            input.extra.service_file,
+            input.extra.service_name,
+            input.extra.connect_timeout,
+            input.extra.role,
+            list_json(&input.extra.params),
+            owner,
+            input.extra.on_connect_sql,
+            input.meta.group_id,
+            list_json(&input.meta.tags),
+            input.meta.color
+        ],
+    )?;
+    let id = conn.last_insert_rowid();
+    let password_enc = match (input.password_mode.as_str(), &input.password) {
+        ("stored", Some(password)) => Some(crypto::seal(key, &aad(id, "password"), password.as_bytes())),
+        _ => None,
+    };
+    let key_enc = input.ssl_client_key.as_ref().map(|pem| crypto::seal(key, &aad(id, "client_key"), pem.as_bytes()));
+    conn.execute(
+        "UPDATE connections SET password_enc = ?1, ssl_client_key_enc = ?2 WHERE id = ?3",
+        params![password_enc, key_enc, id],
+    )?;
+    Ok(id)
 }
 
 pub async fn create(
@@ -287,9 +429,7 @@ pub async fn create(
     Extension(account): Extension<Account>,
     ApiJson(input): ApiJson<ConnectionInput>,
 ) -> ApiResult<(StatusCode, Json<ConnectionInfo>)> {
-    let input = normalize(input);
-    check_host_files(&account, &input.password_mode, &input.extra)?;
-    validate(&input, &Check::fresh(true))?;
+    let input = prepare_new(&account, input)?;
     let key = dek(&state)?;
 
     let owner = account.id;
@@ -298,49 +438,16 @@ pub async fn create(
         .store
         .call(move |conn| {
             let tx = conn.transaction()?;
-            let now = clock::now();
-            tx.execute(
-                "INSERT INTO connections (owner_user_id, name, host, port, database, username, password_mode, passfile_path,
-                    ssl_mode, ssl_root_cert, ssl_client_cert, created_at, updated_at,
-                    service_file, service_name, connect_timeout, role, params)
-                 VALUES (?17, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14, ?15, ?16)",
-                params![
-                    input.name,
-                    input.host,
-                    input.port,
-                    input.database,
-                    input.username,
-                    input.password_mode,
-                    input.passfile_path,
-                    input.ssl_mode,
-                    input.ssl_root_cert,
-                    input.ssl_client_cert,
-                    now,
-                    input.extra.service_file,
-                    input.extra.service_name,
-                    input.extra.connect_timeout,
-                    input.extra.role,
-                    params_json(&input.extra.params),
-                    owner
-                ],
-            )?;
-            let id = tx.last_insert_rowid();
-            let password_enc = match (input.password_mode.as_str(), &input.password) {
-                ("stored", Some(password)) => Some(crypto::seal(&key, &aad(id, "password"), password.as_bytes())),
-                _ => None,
-            };
-            let key_enc =
-                input.ssl_client_key.as_ref().map(|pem| crypto::seal(&key, &aad(id, "client_key"), pem.as_bytes()));
-            tx.execute(
-                "UPDATE connections SET password_enc = ?1, ssl_client_key_enc = ?2 WHERE id = ?3",
-                params![password_enc, key_enc, id],
-            )?;
+            if !group_ok(&tx, owner, &input.meta)? {
+                return Ok(Err(unknown_group()));
+            }
+            let id = insert(&tx, &key, owner, &input)?;
             let row = find(&tx, owner, id)?.expect("剛寫入的列一定存在");
             tx.commit()?;
-            Ok(row.info)
+            Ok(Ok(row.info))
         })
         .await
-        .map_err(name_conflict)?;
+        .map_err(name_conflict)??;
 
     audit::record(&state, "connection.created", true, who, Some(name), None).await;
     Ok((StatusCode::CREATED, Json(info)))
@@ -355,7 +462,7 @@ pub async fn update(
 ) -> ApiResult<Json<ConnectionInfo>> {
     let input = normalize(input);
     let owner = account.id;
-    let existing = state.store.call(move |conn| find(conn, owner, id)).await?.ok_or_else(ApiErr::not_found)?;
+    let existing = owned(&state, &account, id).await?;
     check_host_files(&account, &input.password_mode, &input.extra)?;
     validate(&input, &Check::existing(true, &existing))?;
     let key = dek(&state)?;
@@ -384,6 +491,11 @@ pub async fn update(
     note("connect_timeout", old.extra.connect_timeout != input.extra.connect_timeout);
     note("role", old.extra.role != input.extra.role);
     note("params", old.extra.params != input.extra.params);
+    note("on_connect_sql", old.extra.on_connect_sql != input.extra.on_connect_sql);
+    note("group", old.meta.group_id != input.meta.group_id);
+    note("tags", old.meta.tags != input.meta.tags);
+    note("color", old.meta.color != input.meta.color);
+    let moved = ["host", "port", "ssl_mode", "ssl_root_cert"].iter().any(|field| changed.contains(field));
 
     let password_enc = match (input.password_mode.as_str(), &input.password) {
         ("stored", Some(password)) => Some(crypto::seal(&key, &aad(id, "password"), password.as_bytes())),
@@ -400,12 +512,20 @@ pub async fn update(
     let info = state
         .store
         .call(move |conn| {
-            conn.execute(
+            let tx = conn.transaction()?;
+            if !group_ok(&tx, owner, &input.meta)? {
+                return Ok(Err(unknown_group()));
+            }
+            if input.extra.service_name.is_some() && shares::is_shared(&tx, id)? {
+                return Ok(Err(ApiErr::field("service_name", "已共用的連線不能改用服務檔，請先取消共用")));
+            }
+            tx.execute(
                 "UPDATE connections
                  SET name = ?1, host = ?2, port = ?3, database = ?4, username = ?5, password_mode = ?6,
                      password_enc = ?7, passfile_path = ?8, ssl_mode = ?9, ssl_root_cert = ?10,
                      ssl_client_cert = ?11, ssl_client_key_enc = ?12, updated_at = ?13,
-                     service_file = ?15, service_name = ?16, connect_timeout = ?17, role = ?18, params = ?19
+                     service_file = ?15, service_name = ?16, connect_timeout = ?17, role = ?18, params = ?19,
+                     on_connect_sql = ?20, group_id = ?21, tags = ?22, color = ?23
                  WHERE id = ?14",
                 params![
                     input.name,
@@ -426,16 +546,52 @@ pub async fn update(
                     input.extra.service_name,
                     input.extra.connect_timeout,
                     input.extra.role,
-                    params_json(&input.extra.params)
+                    list_json(&input.extra.params),
+                    input.extra.on_connect_sql,
+                    input.meta.group_id,
+                    list_json(&input.meta.tags),
+                    input.meta.color
                 ],
             )?;
-            Ok(find(conn, owner, id)?.map(|row| row.info))
+            if moved {
+                shares::forget_passwords(&tx, id)?;
+            }
+            let info = find(&tx, owner, id)?.map(|row| row.info);
+            tx.commit()?;
+            Ok(info.ok_or_else(ApiErr::not_found))
         })
         .await
-        .map_err(name_conflict)?
-        .ok_or_else(ApiErr::not_found)?;
+        .map_err(name_conflict)??;
 
     audit::record(&state, "connection.updated", true, who, Some(name), Some(changed.join(","))).await;
+    Ok(Json(info))
+}
+
+/// 只改分組、標籤、顏色，拖曳換組時用
+pub async fn set_meta(
+    State(state): State<AppState>,
+    Extension(account): Extension<Account>,
+    Path(id): Path<i64>,
+    ApiJson(meta): ApiJson<ConnectionMeta>,
+) -> ApiResult<Json<ConnectionInfo>> {
+    let meta = normalize_meta(meta);
+    let mut fields = Fields::default();
+    validate_meta(&meta, &mut fields);
+    fields.finish()?;
+    owned(&state, &account, id).await?;
+    let info = state
+        .store
+        .call(move |conn| {
+            if !group_ok(conn, account.id, &meta)? {
+                return Ok(Err(unknown_group()));
+            }
+            conn.execute(
+                "UPDATE connections SET group_id = ?1, tags = ?2, color = ?3 WHERE id = ?4",
+                params![meta.group_id, list_json(&meta.tags), meta.color, id],
+            )?;
+            Ok(find(conn, account.id, id)?.map(|row| row.info).ok_or_else(ApiErr::not_found))
+        })
+        .await??;
     Ok(Json(info))
 }
 
@@ -445,17 +601,15 @@ pub async fn delete(
     Extension(account): Extension<Account>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<IdResponse<i64>>> {
-    let name = state
+    let name = owned(&state, &account, id).await?.info.name;
+    let owner = account.id;
+    state
         .store
-        .call(move |conn| {
-            let name = find(conn, account.id, id)?.map(|row| row.info.name);
-            conn.execute("DELETE FROM connections WHERE id = ?1 AND owner_user_id = ?2", [id, account.id])?;
-            Ok(name)
-        })
-        .await?
-        .ok_or_else(ApiErr::not_found)?;
+        .call(move |conn| conn.execute("DELETE FROM connections WHERE id = ?1 AND owner_user_id = ?2", [id, owner]))
+        .await?;
 
     state.close_links_of_connection(id);
+    state.revoke_connection(id, &name, |user| user == owner);
     audit::record(&state, "connection.deleted", true, who, Some(name), None).await;
     Ok(Json(IdResponse { id }))
 }
@@ -529,6 +683,16 @@ pub struct Resolved {
     pub name: String,
     pub connection_id: Option<i64>,
     pub tunnel: Option<Arc<Tunnel>>,
+    /// 別人共用的連線
+    pub shared: bool,
+}
+
+/// 開啟連線時才輸入的帳密
+#[derive(Default)]
+pub struct Given {
+    /// 只用在別人共用的連線
+    pub username: Option<String>,
+    pub password: Option<String>,
 }
 
 /// 把輸入內容、密碼、私鑰、SSH 設定組成連線參數
@@ -573,11 +737,13 @@ async fn assemble(
             connect_timeout: input.extra.connect_timeout.map(|s| Duration::from_secs(s.unsigned_abs())),
             settings,
             role: input.extra.role,
+            on_connect_sql: input.extra.on_connect_sql,
             dialer: tunnel.clone().map(|tunnel| tunnel as _),
         },
         name: input.name,
         connection_id,
         tunnel,
+        shared: false,
     })
 }
 
@@ -606,8 +772,7 @@ async fn tunnel_profile(state: &AppState, id: i64) -> ApiResult<Option<Profile>>
 async fn resolve_edited(state: &AppState, account: &Account, id: i64, input: ConnectionInput) -> ApiResult<Resolved> {
     account.require(Permission::ConnectionsManage)?;
     let mut input = normalize(input);
-    let owner = account.id;
-    let row = state.store.call(move |conn| find(conn, owner, id)).await?.ok_or_else(ApiErr::not_found)?;
+    let row = owned(state, account, id).await?;
     check_host_files(account, &input.password_mode, &input.extra)?;
     validate(&input, &Check::existing(false, &row))?;
     let password = match (input.password.take(), &row.password_enc) {
@@ -624,11 +789,53 @@ async fn resolve_edited(state: &AppState, account: &Account, id: i64, input: Con
     assemble(input, password, client_key, profile, Some(id)).await
 }
 
+/// 別人共用的連線：只用它的位置，帳密用自己的，其他設定都不套用
+async fn resolve_borrowed(state: &AppState, account: &Account, row: Row, given: Given) -> ApiResult<Resolved> {
+    let (id, user) = (row.info.id, account.id);
+    if row.info.extra.service_name.is_some() {
+        return Err(ApiErr::conflict("這條連線改用服務檔，不能共用，請聯絡擁有者"));
+    }
+    let saved = state.store.call(move |conn| shares::saved(conn, id, user)).await?;
+    let typed = given.username.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty());
+    let username = typed
+        .or_else(|| saved.as_ref().map(|saved| saved.username.clone()))
+        .ok_or_else(|| ApiErr::field("username", "請輸入你在這個資料庫的帳號"))?;
+    let mut fields = Fields::default();
+    shares::check_username(&username, &mut fields);
+    fields.finish()?;
+    // 記住的密碼只配記住的帳號
+    let password = match (given.password.filter(|text| !text.is_empty()), saved) {
+        (Some(password), _) => Some(Zeroizing::new(password)),
+        (None, Some(saved)) if saved.username == username => saved.password(&dek(state)?, id, user)?,
+        _ => None,
+    };
+    let password = password.ok_or_else(|| ApiErr::field("password", "這個連線每次都要輸入密碼"))?;
+    let profile = tunnel_profile(state, id).await?;
+    let info = row.info;
+    let input = ConnectionInput {
+        name: info.name,
+        host: info.host,
+        port: i64::from(info.port),
+        database: info.database,
+        username,
+        password_mode: "prompt".into(),
+        ssl_mode: info.ssl_mode,
+        ssl_root_cert: row.root_cert,
+        extra: ConnectionExtra { connect_timeout: info.extra.connect_timeout, ..ConnectionExtra::default() },
+        ..ConnectionInput::default()
+    };
+    let resolved = assemble(input, Some(password), None, profile, Some(id)).await?;
+    Ok(Resolved { shared: true, ..resolved })
+}
+
 /// 由已儲存的連線設定組出連線參數
-pub async fn resolve_stored(state: &AppState, account: &Account, id: i64, given: Option<String>) -> ApiResult<Resolved> {
-    let given = given.filter(|text| !text.is_empty()).map(Zeroizing::new);
-    let owner = account.id;
-    let row = state.store.call(move |conn| find(conn, owner, id)).await?.ok_or_else(ApiErr::not_found)?;
+pub async fn resolve_stored(state: &AppState, account: &Account, id: i64, given: Given) -> ApiResult<Resolved> {
+    let user = account.id;
+    let row = state.store.call(move |conn| find(conn, user, id)).await?.ok_or_else(ApiErr::not_found)?;
+    if row.owner_id != user {
+        return resolve_borrowed(state, account, row, given).await;
+    }
+    let given = given.password.filter(|text| !text.is_empty()).map(Zeroizing::new);
     check_host_files(account, &row.info.password_mode, &row.info.extra)?;
     let password = match (row.info.password_mode.as_str(), &row.password_enc) {
         ("stored", Some(sealed)) => Some(decrypt(&dek(state)?, id, "password", sealed)?),
@@ -674,7 +881,9 @@ pub async fn test(
     ApiJson(request): ApiJson<TestRequest>,
 ) -> ApiResult<Json<TestResult>> {
     let resolved = match (request.connection_id, request.params) {
-        (Some(id), None) => resolve_stored(&state, &account, id, request.password).await?,
+        (Some(id), None) => {
+            resolve_stored(&state, &account, id, Given { username: None, password: request.password }).await?
+        }
         (Some(id), Some(params)) => resolve_edited(&state, &account, id, params).await?,
         (None, Some(params)) => resolve_input(&account, params, false).await?,
         (None, None) => return Err(ApiErr::field("connection_id", "connection_id 與 params 至少要提供一個")),
@@ -701,12 +910,20 @@ pub async fn test(
 /// 連線設定是「儲存密碼」且帳號相同時，換成新密碼；回傳是否有更新
 pub async fn store_new_password(
     state: &AppState,
-    owner: i64,
+    user: i64,
     id: i64,
     username: &str,
     password: &str,
 ) -> ApiResult<bool> {
-    let existing = state.store.call(move |conn| find(conn, owner, id)).await?.ok_or_else(ApiErr::not_found)?;
+    let existing = state.store.call(move |conn| find(conn, user, id)).await?.ok_or_else(ApiErr::not_found)?;
+    if existing.owner_id != user {
+        let saved = state.store.call(move |conn| shares::saved(conn, id, user)).await?;
+        let same = saved.is_some_and(|saved| saved.has_password() && saved.username == username);
+        if same {
+            shares::remember(state, id, user, username.to_owned(), Some(Zeroizing::new(password.to_owned()))).await?;
+        }
+        return Ok(same);
+    }
     if existing.info.password_mode != "stored" || existing.info.username != username {
         return Ok(false);
     }

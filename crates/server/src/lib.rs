@@ -16,6 +16,7 @@ mod data;
 mod ddl_ops;
 mod erd;
 mod error;
+mod groups;
 mod guard;
 mod hba_file;
 mod hba_view;
@@ -30,6 +31,7 @@ mod preferences;
 mod roles;
 mod server_ops;
 mod settings;
+mod shares;
 mod ssh;
 mod ssh_remote;
 mod state;
@@ -85,6 +87,11 @@ fn app(state: AppState) -> Router {
         .route("/connections", get(connections::list).post(connections::create))
         .route("/connections/test", post(connections::test))
         .route("/connections/{id}", put(connections::update).delete(connections::delete))
+        .route("/connections/{id}/meta", put(connections::set_meta))
+        .route("/connections/{id}/shares", get(shares::list).put(shares::put))
+        .route("/connections/{id}/my-credentials", put(shares::my_credentials))
+        .route("/groups", get(groups::list).post(groups::create))
+        .route("/groups/{id}", put(groups::update).delete(groups::delete))
         .route("/connections/{id}/ssh", get(ssh::get).put(ssh::put).delete(ssh::delete))
         .route("/connections/{id}/ssh/probe", post(ssh::probe))
         .route("/connections/{id}/ssh/trust", post(ssh::trust))
