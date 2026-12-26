@@ -1,8 +1,10 @@
-//! 設定碼、密碼雜湊、登入狀態、失敗節流、金鑰包裝
+//! 設定碼、帳號登入、登入狀態、失敗節流、金鑰包裝
 
 use std::{
     collections::{HashMap, VecDeque},
     net::IpAddr,
+    ops::Deref,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -12,13 +14,15 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header::SET_COOKIE},
     response::{IntoResponse, Response},
 };
-use pgmote_shared::{AuthStage, AuthState, Empty, LoginRequest, PasswordChangeRequest, SetupRequest};
-use rusqlite::{OptionalExtension, params};
+use pgmote_shared::{
+    AuthStage, AuthState, CurrentUser, Empty, LoginRequest, PasswordChangeRequest, Permission, SetupRequest,
+};
+use rusqlite::params;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use crate::{
-    audit, clock,
+    accounts, audit, clock,
     config::Config,
     crypto::{self, Key},
     error::{ApiErr, ApiJson, ApiResult},
@@ -27,7 +31,10 @@ use crate::{
 
 pub const COOKIE_NAME: &str = "pgmote_session";
 const DEK_AAD: &[u8] = b"pgmote:dek";
-const MAX_SESSIONS: usize = 5;
+const MAX_SESSIONS_PER_USER: usize = 5;
+/// 帳號不存在時拿來比對的雜湊，讓回應時間和密碼錯誤一樣
+const NO_ACCOUNT_HASH: &str =
+    "$argon2id$v=19$m=65536,t=3,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 pub type SessionId = [u8; 32];
 
@@ -35,33 +42,57 @@ pub type SessionId = [u8; 32];
 #[derive(Debug, Clone, Copy)]
 pub struct Actor {
     pub ip: IpAddr,
+    /// 登入的帳號，還沒登入時為空
+    pub user: Option<i64>,
 }
 
-/// 請求對應到的登入狀態
-#[derive(Debug, Clone, Copy)]
-pub struct CurrentSession(pub Option<SessionId>);
+/// 請求所屬的帳號與它的權限
+#[derive(Debug, Clone)]
+pub struct Account(Arc<CurrentUser>);
+
+impl Deref for Account {
+    type Target = CurrentUser;
+
+    fn deref(&self) -> &CurrentUser {
+        &self.0
+    }
+}
+
+impl Account {
+    pub fn require(&self, permission: Permission) -> ApiResult<()> {
+        if self.can(permission) { Ok(()) } else { Err(ApiErr::permission_denied(permission)) }
+    }
+}
+
+/// 請求對應到的登入帳號
+#[derive(Debug, Clone)]
+pub struct CurrentSession(pub Option<Account>);
 
 /// 已通過登入檢查的請求所屬的登入狀態
 #[derive(Debug, Clone, Copy)]
 pub struct Owner(pub SessionId);
 
 struct Session {
+    account: Account,
     created: Instant,
     last_seen: Instant,
 }
 
 #[derive(Default)]
-struct IpEntry {
+struct Attempts {
     fails: u32,
     lock_secs: u64,
     locked_until: Option<Instant>,
     last_fail: Option<Instant>,
 }
 
-/// 登入與設定碼共用的失敗節流
+/// 節流以「位址＋帳號」計數；自己登入成功不會讓猜別人密碼的次數歸零
+type Subject = (IpAddr, String);
+
+/// 登入、設定碼、變更密碼共用的失敗節流
 #[derive(Default)]
 struct Throttle {
-    ips: HashMap<IpAddr, IpEntry>,
+    attempts: HashMap<Subject, Attempts>,
     recent_fails: VecDeque<Instant>,
     global_locked_until: Option<Instant>,
 }
@@ -72,11 +103,11 @@ fn remaining_secs(until: Instant, now: Instant) -> u64 {
 
 impl Throttle {
     /// 鎖定中回傳剩餘秒數，否則回傳這次嘗試要先等待的時間
-    fn check(&self, ip: IpAddr, now: Instant) -> Result<Duration, u64> {
-        if let Some(until) = self.global_locked_until.filter(|until| *until > now && !ip.is_loopback()) {
+    fn check(&self, subject: &Subject, now: Instant) -> Result<Duration, u64> {
+        if let Some(until) = self.global_locked_until.filter(|until| *until > now && !subject.0.is_loopback()) {
             return Err(remaining_secs(until, now));
         }
-        let Some(entry) = self.ips.get(&ip) else { return Ok(Duration::ZERO) };
+        let Some(entry) = self.attempts.get(subject) else { return Ok(Duration::ZERO) };
         if let Some(until) = entry.locked_until.filter(|until| *until > now) {
             return Err(remaining_secs(until, now));
         }
@@ -87,8 +118,8 @@ impl Throttle {
     }
 
     /// 記一次失敗；這次失敗造成鎖定時回傳鎖定秒數
-    fn fail(&mut self, ip: IpAddr, now: Instant) -> Option<u64> {
-        let entry = self.ips.entry(ip).or_default();
+    fn fail(&mut self, subject: Subject, now: Instant) -> Option<u64> {
+        let entry = self.attempts.entry(subject).or_default();
         entry.fails += 1;
         entry.last_fail = Some(now);
         let mut locked = None;
@@ -109,13 +140,13 @@ impl Throttle {
         locked
     }
 
-    fn success(&mut self, ip: IpAddr) {
-        self.ips.remove(&ip);
+    fn success(&mut self, subject: &Subject) {
+        self.attempts.remove(subject);
     }
 
     fn cleanup(&mut self, now: Instant) {
         let hour = Duration::from_secs(3600);
-        self.ips.retain(|_, entry| {
+        self.attempts.retain(|_, entry| {
             let locked = entry.locked_until.is_some_and(|until| until > now);
             let recent = entry.last_fail.is_some_and(|at| now.duration_since(at) < hour);
             locked || recent
@@ -128,7 +159,7 @@ impl Throttle {
 
 /// 只存在記憶體的登入相關狀態
 pub struct Auth {
-    has_admin: bool,
+    needs_setup: bool,
     setup_code: Option<String>,
     sessions: HashMap<SessionId, Session>,
     dek: Option<Key>,
@@ -136,9 +167,9 @@ pub struct Auth {
 }
 
 impl Auth {
-    pub fn new(has_admin: bool) -> Self {
-        let setup_code = (!has_admin).then(|| crypto::base32(&crypto::random_bytes::<20>()));
-        Self { has_admin, setup_code, sessions: HashMap::new(), dek: None, throttle: Throttle::default() }
+    pub fn new(needs_setup: bool) -> Self {
+        let setup_code = needs_setup.then(|| crypto::base32(&crypto::random_bytes::<20>()));
+        Self { needs_setup, setup_code, sessions: HashMap::new(), dek: None, throttle: Throttle::default() }
     }
 
     pub fn setup_code(&self) -> Option<&str> {
@@ -151,7 +182,7 @@ impl Auth {
     }
 
     /// 由 cookie 值找出未逾時的登入狀態；使用者的操作才更新最後活動時間
-    pub fn touch(&mut self, token: &str, config: &Config, active: bool) -> Option<SessionId> {
+    pub fn touch(&mut self, token: &str, config: &Config, active: bool) -> Option<(SessionId, Account)> {
         let raw = crypto::b64url_decode(token)?;
         let id = crypto::sha256(&raw);
         let now = Instant::now();
@@ -164,21 +195,24 @@ impl Auth {
         if active {
             session.last_seen = now;
         }
-        Some(id)
+        Some((id, session.account.clone()))
     }
 
-    /// 建立登入狀態；超過上限時作廢最舊的，回傳 cookie 值與被作廢的識別
-    fn create_session(&mut self) -> (String, Vec<SessionId>) {
-        let mut evicted = Vec::new();
-        while self.sessions.len() >= MAX_SESSIONS {
-            let Some(oldest) = self.sessions.iter().min_by_key(|(_, s)| s.created).map(|(id, _)| *id) else { break };
-            self.sessions.remove(&oldest);
-            evicted.push(oldest);
+    /// 建立登入狀態；同一個帳號超過上限時作廢最舊的，回傳 cookie 值、識別與被作廢的識別
+    fn create_session(&mut self, account: Account) -> (String, SessionId, Vec<SessionId>) {
+        let own = self.sessions.iter().filter(|(_, s)| s.account.id == account.id);
+        let mut own = own.map(|(id, s)| (s.created, *id)).collect::<Vec<_>>();
+        own.sort_unstable();
+        let excess = (own.len() + 1).saturating_sub(MAX_SESSIONS_PER_USER);
+        let evicted = own.into_iter().take(excess).map(|(_, id)| id).collect::<Vec<_>>();
+        for id in &evicted {
+            self.sessions.remove(id);
         }
         let raw = crypto::random_bytes::<32>();
+        let id = crypto::sha256(&raw);
         let now = Instant::now();
-        self.sessions.insert(crypto::sha256(&raw), Session { created: now, last_seen: now });
-        (crypto::b64url(&raw), evicted)
+        self.sessions.insert(id, Session { account, created: now, last_seen: now });
+        (crypto::b64url(&raw), id, evicted)
     }
 
     fn lock_if_empty(&mut self) {
@@ -193,8 +227,13 @@ impl Auth {
         removed
     }
 
-    fn remove_all(&mut self) -> Vec<SessionId> {
-        let ended = self.sessions.drain().map(|(id, _)| id).collect();
+    /// 結束符合條件的帳號的所有登入狀態
+    pub fn end_sessions(&mut self, matches: impl Fn(&CurrentUser) -> bool) -> Vec<SessionId> {
+        let ended =
+            self.sessions.iter().filter(|(_, s)| matches(&s.account)).map(|(id, _)| *id).collect::<Vec<_>>();
+        for id in &ended {
+            self.sessions.remove(id);
+        }
         self.lock_if_empty();
         ended
     }
@@ -236,12 +275,13 @@ fn session_cookie(config: &Config, value: &str, clear: bool) -> HeaderValue {
     HeaderValue::from_str(&cookie).expect("cookie 只含可見字元")
 }
 
-fn respond(status: StatusCode, stage: AuthStage, cookie: HeaderValue) -> Response {
-    (status, [(SET_COOKIE, cookie)], Json(AuthState { state: stage, user: None })).into_response()
+fn respond(status: StatusCode, user: Option<CurrentUser>, cookie: HeaderValue) -> Response {
+    let state = if user.is_some() { AuthStage::Authenticated } else { AuthStage::LoginRequired };
+    (status, [(SET_COOKIE, cookie)], Json(AuthState { state, user })).into_response()
 }
 
-/// 管理員密碼規則：12 到 128 字元，不可全為同一字元
-fn validate_password(field: &str, password: &str) -> ApiResult<()> {
+/// 帳號密碼規則：12 到 128 字元，不可全為同一字元
+pub fn validate_password(field: &str, password: &str) -> ApiResult<()> {
     let count = password.chars().count();
     if !(12..=128).contains(&count) {
         return Err(ApiErr::field(field, "密碼長度必須在 12 到 128 字元之間"));
@@ -254,45 +294,142 @@ fn validate_password(field: &str, password: &str) -> ApiResult<()> {
 }
 
 /// 鎖定中就拒絕，否則等待遞增延遲後再確認一次
-async fn throttle_gate(state: &AppState, ip: IpAddr) -> ApiResult<()> {
-    let delay = state.auth().throttle.check(ip, Instant::now()).map_err(ApiErr::locked)?;
+async fn throttle_gate(state: &AppState, subject: &Subject) -> ApiResult<()> {
+    let delay = state.auth().throttle.check(subject, Instant::now()).map_err(ApiErr::locked)?;
     if !delay.is_zero() {
         tokio::time::sleep(delay).await;
-        state.auth().throttle.check(ip, Instant::now()).map_err(ApiErr::locked)?;
+        state.auth().throttle.check(subject, Instant::now()).map_err(ApiErr::locked)?;
     }
     Ok(())
 }
 
-async fn record_failure(state: &AppState, who: Actor) {
-    let locked = state.auth().throttle.fail(who.ip, Instant::now());
+async fn record_failure(state: &AppState, who: Actor, subject: Subject) {
+    let locked = state.auth().throttle.fail(subject, Instant::now());
     if let Some(secs) = locked {
         audit::record(state, "auth.locked", true, who, None, Some(secs.to_string())).await;
     }
 }
 
 /// 在阻塞執行緒上跑 argon2，同時只跑一個
-async fn heavy<T: Send + 'static>(state: &AppState, work: impl FnOnce() -> T + Send + 'static) -> ApiResult<T> {
+pub async fn heavy<T: Send + 'static>(state: &AppState, work: impl FnOnce() -> T + Send + 'static) -> ApiResult<T> {
     let _permit = state.argon.acquire().await.map_err(ApiErr::internal)?;
     tokio::task::spawn_blocking(work).await.map_err(ApiErr::internal)
 }
 
-struct AdminRow {
-    password_hash: String,
-    kdf_salt: Vec<u8>,
-    wrapped_dek: Vec<u8>,
+/// 一組新密碼要存的內容；手上沒有資料金鑰時不包
+pub struct NewPassword {
+    pub hash: String,
+    pub salt: Vec<u8>,
+    pub wrapped_dek: Option<Vec<u8>>,
 }
 
-async fn load_admin(state: &AppState) -> ApiResult<AdminRow> {
+pub async fn hash_new_password(state: &AppState, password: Zeroizing<String>, dek: Option<Key>) -> ApiResult<NewPassword> {
+    heavy(state, move || -> Result<NewPassword, String> {
+        let salt = crypto::random_bytes::<16>();
+        let hash = crypto::hash_password(password.as_bytes())?;
+        let wrapped_dek = match dek {
+            Some(dek) => Some(crypto::seal(&crypto::derive_kek(password.as_bytes(), &salt)?, DEK_AAD, &dek[..])),
+            None => None,
+        };
+        Ok(NewPassword { hash, salt: salt.to_vec(), wrapped_dek })
+    })
+    .await?
+    .map_err(ApiErr::internal)
+}
+
+/// 密碼驗證通過的帳號
+struct Verified {
+    account: accounts::Account,
+    dek: Option<Key>,
+}
+
+/// 驗證密碼並解開資料金鑰；帳號不存在、停用、密碼錯誤一律回 None，花的時間也一樣
+async fn verify(
+    state: &AppState,
+    account: Option<accounts::Account>,
+    password: Zeroizing<String>,
+) -> ApiResult<Option<Verified>> {
+    let shared = state.auth().dek();
+    let verified = heavy(state, move || -> Result<_, String> {
+        let hash = account.as_ref().and_then(|a| a.password_hash.as_deref());
+        let matched = crypto::verify_password(password.as_bytes(), hash.unwrap_or(NO_ACCOUNT_HASH)) && hash.is_some();
+        let Some(account) = account.filter(|a| matched && !a.disabled) else { return Ok(None) };
+
+        let salt = account.kdf_salt.as_deref().ok_or("帳號資料不完整，本地儲存可能已損毀")?;
+        let kek = crypto::derive_kek(password.as_bytes(), salt)?;
+        if let Some(wrapped) = &account.wrapped_dek {
+            let dek = crypto::open(&kek, DEK_AAD, wrapped).ok_or("資料金鑰解不開，本地儲存可能已損毀")?;
+            let dek: [u8; 32] = dek[..].try_into().map_err(|_| "資料金鑰長度不符")?;
+            return Ok(Some((Verified { account, dek: Some(Zeroizing::new(dek)) }, None)));
+        }
+        Ok(Some((Verified { account, dek: shared }, Some(kek))))
+    })
+    .await?
+    .map_err(ApiErr::internal)?;
+
+    let Some((mut verified, kek)) = verified else { return Ok(None) };
+    if let Some(kek) = kek {
+        verified.dek = adopt_dek(state, verified.account.user.id, kek, verified.dek).await?;
+    }
+    Ok(Some(verified))
+}
+
+/// 重設過的帳號還沒有資料金鑰：別的帳號登入中就補包一份；已經沒有人解得開時換一把新的
+async fn adopt_dek(state: &AppState, id: i64, kek: Key, shared: Option<Key>) -> ApiResult<Option<Key>> {
     state
         .store
-        .call(|conn| {
-            conn.query_row("SELECT password_hash, kdf_salt, wrapped_dek FROM admin WHERE id = 1", [], |row| {
-                Ok(AdminRow { password_hash: row.get(0)?, kdf_salt: row.get(1)?, wrapped_dek: row.get(2)? })
-            })
-            .optional()
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            let dek = match shared {
+                Some(dek) => dek,
+                None if accounts::vault_exists(&tx)? => return Ok(None),
+                None => {
+                    accounts::clear_secrets(&tx)?;
+                    Zeroizing::new(crypto::random_bytes::<32>())
+                }
+            };
+            let wrapped = crypto::seal(&kek, DEK_AAD, &dek[..]);
+            tx.execute("UPDATE users SET wrapped_dek = ?1 WHERE id = ?2", params![wrapped, id])?;
+            tx.commit()?;
+            Ok(Some(dek))
         })
-        .await?
-        .ok_or_else(|| ApiErr::conflict("尚未設定管理員"))
+        .await
+        .map_err(ApiErr::from)
+}
+
+/// 建立登入狀態後重讀帳號；這段期間被停用、換角色、改密碼就作廢，不會留下舊權限
+async fn start_session(state: &AppState, verified: Verified) -> ApiResult<Option<(String, CurrentUser)>> {
+    let Verified { account, dek } = verified;
+    let user = account.user.clone();
+    let (token, session, evicted) = {
+        let mut auth = state.auth();
+        if let Some(dek) = dek {
+            auth.dek = Some(dek);
+        }
+        auth.create_session(Account(Arc::new(user.clone())))
+    };
+    state.sessions_ended(&evicted);
+
+    let id = user.id;
+    let fresh = state
+        .store
+        .call(move |conn| {
+            conn.execute("UPDATE users SET last_login_at = ?1 WHERE id = ?2", params![clock::now(), id])?;
+            accounts::by_id(conn, id)
+        })
+        .await;
+    let unchanged = matches!(&fresh, Ok(Some(fresh))
+        if !fresh.disabled && fresh.user == user && fresh.password_hash == account.password_hash);
+    if !unchanged {
+        state.auth().remove(&session);
+        fresh?;
+        return Ok(None);
+    }
+    Ok(Some((token, user)))
+}
+
+fn invalid_credentials(message: &str) -> ApiErr {
+    ApiErr::new(StatusCode::UNAUTHORIZED, "invalid_credentials", message)
 }
 
 /// 開發模式的密碼來源；正式版編譯時沒有這段，開發版也只在監聽本機位址時有效
@@ -310,15 +447,12 @@ async fn dev_login(state: &AppState, headers: &HeaderMap, who: Actor) -> Option<
     if !same_origin || !who.ip.is_loopback() {
         return None;
     }
-    let dek = verify_admin(state, dev_password(&state.config)?).await.ok()??;
-    let (token, evicted) = {
-        let mut auth = state.auth();
-        auth.dek = Some(dek);
-        auth.create_session()
-    };
-    state.sessions_ended(&evicted);
+    let password = dev_password(&state.config)?;
+    let account = state.store.call(|conn| accounts::by_name(conn, accounts::ADMIN)).await.ok()?;
+    let (token, user) = start_session(state, verify(state, account, password).await.ok()??).await.ok()??;
+    let who = Actor { user: Some(user.id), ..who };
     audit::record(state, "auth.login", true, who, None, Some("dev".into())).await;
-    Some(respond(StatusCode::OK, AuthStage::Authenticated, session_cookie(&state.config, &token, false)))
+    Some(respond(StatusCode::OK, Some(user), session_cookie(&state.config, &token, false)))
 }
 
 pub async fn state_handler(
@@ -327,10 +461,11 @@ pub async fn state_handler(
     Extension(current): Extension<CurrentSession>,
     headers: HeaderMap,
 ) -> Response {
-    let stage = if !state.auth().has_admin {
+    let needs_setup = state.auth().needs_setup;
+    let stage = if needs_setup {
         AuthStage::SetupRequired
-    } else if current.0.is_some() {
-        AuthStage::Authenticated
+    } else if let Some(account) = current.0 {
+        return Json(AuthState { state: AuthStage::Authenticated, user: Some((*account).clone()) }).into_response();
     } else {
         #[cfg(debug_assertions)]
         if let Some(response) = dev_login(&state, &headers, who).await {
@@ -349,10 +484,11 @@ pub async fn setup(
     ApiJson(request): ApiJson<SetupRequest>,
 ) -> ApiResult<Response> {
     let password = Zeroizing::new(request.password);
-    if state.auth().has_admin {
+    if !state.auth().needs_setup {
         return Err(ApiErr::conflict("管理員已經設定過"));
     }
-    throttle_gate(&state, who.ip).await?;
+    let subject = (who.ip, String::new());
+    throttle_gate(&state, &subject).await?;
 
     let given = request.setup_code.chars().filter(|c| !c.is_whitespace() && *c != '-').collect::<String>();
     let given = given.to_ascii_uppercase();
@@ -361,66 +497,45 @@ pub async fn setup(
         None => false,
     };
     if !matched {
-        record_failure(&state, who).await;
+        record_failure(&state, who, subject).await;
         audit::record(&state, "auth.setup", false, who, None, None).await;
         return Err(ApiErr::new(StatusCode::UNAUTHORIZED, "invalid_setup_code", "設定碼不正確"));
     }
     validate_password("password", &password)?;
 
-    let dek: Key = Zeroizing::new(crypto::random_bytes::<32>());
-    let salt = crypto::random_bytes::<16>();
-    let dek_for_wrap = dek.clone();
-    let (hash, wrapped) = heavy(&state, move || -> Result<(String, Vec<u8>), String> {
-        let hash = crypto::hash_password(password.as_bytes())?;
-        let kek = crypto::derive_kek(password.as_bytes(), &salt)?;
-        Ok((hash, crypto::seal(&kek, DEK_AAD, &dek_for_wrap[..])))
-    })
-    .await?
-    .map_err(ApiErr::internal)?;
-
-    let inserted = state
+    // 還有其他帳號時資料金鑰在他們手上，這裡不能另外產生一把
+    let dek = match state.store.call(|conn| accounts::vault_exists(conn)).await? {
+        true => None,
+        false => Some(Zeroizing::new(crypto::random_bytes::<32>())),
+    };
+    let new = hash_new_password(&state, password, dek.clone()).await?;
+    let account = state
         .store
         .call(move |conn| {
-            let now = clock::now();
             conn.execute(
-                "INSERT OR IGNORE INTO admin (id, password_hash, kdf_salt, wrapped_dek, created_at, password_changed_at)
-                 VALUES (1, ?1, ?2, ?3, ?4, ?4)",
-                params![hash, salt.to_vec(), wrapped, now],
-            )
+                "UPDATE users SET password_hash = ?1, kdf_salt = ?2, wrapped_dek = ?3, password_changed_at = ?4
+                 WHERE username = ?5 AND password_hash IS NULL",
+                params![new.hash, new.salt, new.wrapped_dek, clock::now(), accounts::ADMIN],
+            )?;
+            match conn.changes() {
+                0 => Ok(None),
+                _ => accounts::by_name(conn, accounts::ADMIN),
+            }
         })
-        .await?;
-    if inserted == 0 {
-        return Err(ApiErr::conflict("管理員已經設定過"));
-    }
+        .await?
+        .ok_or_else(|| ApiErr::conflict("管理員已經設定過"))?;
 
-    let (token, evicted) = {
+    {
         let mut auth = state.auth();
-        auth.has_admin = true;
+        auth.needs_setup = false;
         auth.setup_code = None;
-        auth.dek = Some(dek);
-        auth.throttle.success(who.ip);
-        auth.create_session()
-    };
-    state.sessions_ended(&evicted);
-    audit::record(&state, "auth.setup", true, who, None, None).await;
+        auth.throttle.success(&subject);
+    }
+    let (token, user) =
+        start_session(&state, Verified { account, dek }).await?.ok_or_else(ApiErr::unauthenticated)?;
+    audit::record(&state, "auth.setup", true, Actor { user: Some(user.id), ..who }, None, None).await;
 
-    Ok(respond(StatusCode::CREATED, AuthStage::Authenticated, session_cookie(&state.config, &token, false)))
-}
-
-/// 驗證管理員密碼，成功時回傳解開的資料金鑰
-async fn verify_admin(state: &AppState, password: Zeroizing<String>) -> ApiResult<Option<Key>> {
-    let admin = load_admin(state).await?;
-    heavy(state, move || -> Result<Option<Key>, String> {
-        if !crypto::verify_password(password.as_bytes(), &admin.password_hash) {
-            return Ok(None);
-        }
-        let kek = crypto::derive_kek(password.as_bytes(), &admin.kdf_salt)?;
-        let dek = crypto::open(&kek, DEK_AAD, &admin.wrapped_dek).ok_or("資料金鑰解不開，本地儲存可能已損毀")?;
-        let dek: [u8; 32] = dek[..].try_into().map_err(|_| "資料金鑰長度不符")?;
-        Ok(Some(Zeroizing::new(dek)))
-    })
-    .await?
-    .map_err(ApiErr::internal)
+    Ok(respond(StatusCode::CREATED, Some(user), session_cookie(&state.config, &token, false)))
 }
 
 pub async fn login(
@@ -429,27 +544,29 @@ pub async fn login(
     ApiJson(request): ApiJson<LoginRequest>,
 ) -> ApiResult<Response> {
     let password = Zeroizing::new(request.password);
-    if !state.auth().has_admin {
+    if state.auth().needs_setup {
         return Err(ApiErr::conflict("尚未設定管理員"));
     }
-    throttle_gate(&state, who.ip).await?;
+    let username = request.username.trim().chars().take(64).collect::<String>().to_ascii_lowercase();
+    let subject = (who.ip, username.clone());
+    throttle_gate(&state, &subject).await?;
 
-    let Some(dek) = verify_admin(&state, password).await? else {
-        record_failure(&state, who).await;
+    let account = state.store.call(move |conn| accounts::by_name(conn, &username)).await?;
+    // 只有帳號存在才記名稱，免得把誤填在帳號欄的密碼寫進紀錄
+    let who = Actor { user: account.as_ref().map(|a| a.user.id), ..who };
+    let started = match verify(&state, account, password).await? {
+        Some(verified) => start_session(&state, verified).await?,
+        None => None,
+    };
+    let Some((token, user)) = started else {
+        record_failure(&state, who, subject).await;
         audit::record(&state, "auth.login", false, who, None, None).await;
-        return Err(ApiErr::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "密碼不正確"));
+        return Err(invalid_credentials("帳號或密碼不正確"));
     };
-
-    let (token, evicted) = {
-        let mut auth = state.auth();
-        auth.dek = Some(dek);
-        auth.throttle.success(who.ip);
-        auth.create_session()
-    };
-    state.sessions_ended(&evicted);
+    state.auth().throttle.success(&subject);
     audit::record(&state, "auth.login", true, who, None, None).await;
 
-    Ok(respond(StatusCode::OK, AuthStage::Authenticated, session_cookie(&state.config, &token, false)))
+    Ok(respond(StatusCode::OK, Some(user), session_cookie(&state.config, &token, false)))
 }
 
 pub async fn logout(
@@ -462,52 +579,58 @@ pub async fn logout(
     state.sessions_ended(&[session]);
     audit::record(&state, "auth.logout", true, who, None, None).await;
 
-    respond(StatusCode::OK, AuthStage::LoginRequired, session_cookie(&state.config, "", true))
+    respond(StatusCode::OK, None, session_cookie(&state.config, "", true))
 }
 
 pub async fn change_password(
     State(state): State<AppState>,
     Extension(who): Extension<Actor>,
+    Extension(account): Extension<Account>,
     ApiJson(request): ApiJson<PasswordChangeRequest>,
 ) -> ApiResult<Response> {
     let current = Zeroizing::new(request.current_password);
     let new = Zeroizing::new(request.new_password);
-    throttle_gate(&state, who.ip).await?;
+    let id = account.id;
+    let subject = (who.ip, account.username.to_ascii_lowercase());
+    throttle_gate(&state, &subject).await?;
 
-    let Some(dek) = verify_admin(&state, current).await? else {
-        record_failure(&state, who).await;
+    let same = current == new;
+    let stored = state.store.call(move |conn| accounts::by_id(conn, id)).await?;
+    let Some(verified) = verify(&state, stored, current).await? else {
+        record_failure(&state, who, subject).await;
         audit::record(&state, "auth.password_changed", false, who, None, None).await;
-        return Err(ApiErr::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "目前的密碼不正確"));
+        return Err(invalid_credentials("目前的密碼不正確"));
     };
     validate_password("new_password", &new)?;
+    if same {
+        return Err(ApiErr::field("new_password", "新密碼不可以和目前的密碼相同"));
+    }
 
-    let salt = crypto::random_bytes::<16>();
-    let (hash, wrapped) = heavy(&state, move || -> Result<(String, Vec<u8>), String> {
-        let hash = crypto::hash_password(new.as_bytes())?;
-        let kek = crypto::derive_kek(new.as_bytes(), &salt)?;
-        Ok((hash, crypto::seal(&kek, DEK_AAD, &dek[..])))
-    })
-    .await?
-    .map_err(ApiErr::internal)?;
-
-    state
+    // 驗證後到寫入前密碼又被管理員重設的話，以重設的為準
+    let old_hash = verified.account.password_hash;
+    let new = hash_new_password(&state, new, verified.dek).await?;
+    let changed = state
         .store
         .call(move |conn| {
             conn.execute(
-                "UPDATE admin SET password_hash = ?1, kdf_salt = ?2, wrapped_dek = ?3, password_changed_at = ?4
-                 WHERE id = 1",
-                params![hash, salt.to_vec(), wrapped, clock::now()],
+                "UPDATE users SET password_hash = ?1, kdf_salt = ?2, wrapped_dek = ?3, password_changed_at = ?4,
+                    must_change_password = 0
+                 WHERE id = ?5 AND password_hash = ?6",
+                params![new.hash, new.salt, new.wrapped_dek, clock::now(), id, old_hash],
             )
         })
         .await?;
+    if changed == 0 {
+        return Err(ApiErr::conflict("密碼剛剛被重設，請重新登入"));
+    }
 
     let ended = {
         let mut auth = state.auth();
-        auth.throttle.success(who.ip);
-        auth.remove_all()
+        auth.throttle.success(&subject);
+        auth.end_sessions(|user| user.id == id)
     };
     state.sessions_ended(&ended);
     audit::record(&state, "auth.password_changed", true, who, None, None).await;
 
-    Ok(respond(StatusCode::OK, AuthStage::LoginRequired, session_cookie(&state.config, "", true)))
+    Ok(respond(StatusCode::OK, None, session_cookie(&state.config, "", true)))
 }

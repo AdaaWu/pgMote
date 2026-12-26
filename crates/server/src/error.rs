@@ -6,7 +6,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use pgmote_shared::{ApiError, Diagnosis, FieldError};
+use pgmote_shared::{ApiError, Diagnosis, FieldError, Permission};
 use serde::de::DeserializeOwned;
 
 #[derive(Debug)]
@@ -25,6 +25,15 @@ impl ApiErr {
 
     pub fn unauthenticated() -> Self {
         Self::new(StatusCode::UNAUTHORIZED, "unauthenticated", "請先登入")
+    }
+
+    pub fn permission_denied(permission: Permission) -> Self {
+        let message = format!("你的角色沒有「{}」的權限", permission.label());
+        Self::new(StatusCode::FORBIDDEN, "permission_denied", message)
+    }
+
+    pub fn password_change_required() -> Self {
+        Self::new(StatusCode::FORBIDDEN, "password_change_required", "請先變更密碼")
     }
 
     pub fn not_found() -> Self {

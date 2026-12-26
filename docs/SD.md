@@ -449,14 +449,14 @@ flowchart TD
 | role_id | INTEGER | 角色 |
 | disabled | INTEGER | 1 表示停用 |
 | must_change_password | INTEGER | 1 表示登入後要先改密碼 |
-| password_hash | TEXT | 可空；argon2id 的 PHC 字串。空值代表以指令重設過、等待重新設定 |
+| password_hash | TEXT | 可空；argon2id 的 PHC 字串。空值代表等待首次設定：剛安裝，或以指令重設過 |
 | kdf_salt | BLOB | 可空；KEK 衍生用的鹽，16 位元組 |
 | wrapped_dek | BLOB | 可空；nonce 24 位元組接密文與驗證碼 48 位元組。空值代表還沒拿到 DEK |
 | created_at | TEXT | 建立時間 |
 | password_changed_at | TEXT | 最近一次變更密碼的時間 |
 | last_login_at | TEXT | 可空；最近一次登入成功的時間 |
 
-- 首次設定建立的帳號名稱固定是 `admin`。舊版的管理員升級成 `admin`，密碼與 DEK 原樣沿用。
+- `admin` 在建立資料檔時就有一筆，首次設定只是替它設密碼。舊版的管理員升級成 `admin`，密碼與 DEK 原樣沿用。
 
 ### connections
 
@@ -498,7 +498,7 @@ flowchart TD
 | event | TEXT | 事件碼，見下表 |
 | outcome | TEXT | `ok` 或 `fail` |
 | client_ip | TEXT | 用戶端位址 |
-| username | TEXT | 可空；操作者的帳號名稱，登入失敗時為嘗試的名稱；升級前的紀錄為空 |
+| username | TEXT | 可空；操作者的帳號名稱；登入時帳號不存在就不記，避免把誤填在帳號欄的密碼寫進紀錄；升級前的紀錄為空 |
 | connection_name | TEXT | 可空；涉及的連線名稱 |
 | target | TEXT | 可空；涉及的對象，內容依事件而定 |
 

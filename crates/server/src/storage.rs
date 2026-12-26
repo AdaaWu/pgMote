@@ -8,6 +8,8 @@ use std::{
 
 use rusqlite::Connection;
 
+use crate::clock;
+
 /// 依序套用的結構遷移，序號即 `user_version`
 const MIGRATIONS: &[&str] = &[
     "
@@ -116,6 +118,112 @@ ALTER TABLE connections ADD COLUMN role TEXT;
 ALTER TABLE connections ADD COLUMN params TEXT;
 ALTER TABLE ssh_profiles ADD COLUMN tunnel INTEGER NOT NULL DEFAULT 0;
 ",
+    // 單一管理員改成多個帳號；既有資料都歸給 admin，還沒設定過就先放一筆沒有密碼的
+    "
+CREATE TABLE roles (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    builtin TEXT UNIQUE CHECK (builtin IN ('admin', 'developer', 'member')),
+    permissions TEXT NOT NULL DEFAULT '[]'
+);
+INSERT INTO roles (id, name, builtin) VALUES (1, '管理員', 'admin'), (2, '開發者', 'developer'), (3, '一般使用者', 'member');
+
+CREATE TABLE users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    display_name TEXT NOT NULL,
+    role_id INTEGER NOT NULL REFERENCES roles (id),
+    disabled INTEGER NOT NULL DEFAULT 0,
+    must_change_password INTEGER NOT NULL DEFAULT 0,
+    password_hash TEXT,
+    kdf_salt BLOB,
+    wrapped_dek BLOB,
+    created_at TEXT NOT NULL,
+    password_changed_at TEXT NOT NULL,
+    last_login_at TEXT
+);
+INSERT INTO users (id, username, display_name, role_id, password_hash, kdf_salt, wrapped_dek, created_at, password_changed_at)
+SELECT 1, 'admin', 'admin', 1, password_hash, kdf_salt, wrapped_dek, created_at, password_changed_at FROM admin;
+INSERT INTO users (id, username, display_name, role_id, created_at, password_changed_at)
+SELECT 1, 'admin', 'admin', 1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+WHERE NOT EXISTS (SELECT 1 FROM users);
+DROP TABLE admin;
+
+CREATE TABLE connections_new (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    database TEXT NOT NULL,
+    username TEXT NOT NULL,
+    password_mode TEXT NOT NULL CHECK (password_mode IN ('stored', 'prompt', 'passfile')),
+    password_enc BLOB,
+    passfile_path TEXT,
+    ssl_mode TEXT NOT NULL,
+    ssl_root_cert TEXT,
+    ssl_client_cert TEXT,
+    ssl_client_key_enc BLOB,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    service_file TEXT,
+    service_name TEXT,
+    connect_timeout INTEGER,
+    role TEXT,
+    params TEXT,
+    UNIQUE (owner_user_id, name)
+);
+INSERT INTO connections_new
+SELECT id, 1, name, host, port, database, username, password_mode, password_enc, passfile_path, ssl_mode, ssl_root_cert,
+    ssl_client_cert, ssl_client_key_enc, created_at, updated_at, service_file, service_name, connect_timeout, role, params
+FROM connections;
+-- 密文綁定連線編號，用過的編號不可以再發出去
+DELETE FROM sqlite_sequence WHERE name = 'connections_new';
+INSERT INTO sqlite_sequence (name, seq) SELECT 'connections_new', seq FROM sqlite_sequence WHERE name = 'connections';
+DROP TABLE connections;
+ALTER TABLE connections_new RENAME TO connections;
+
+CREATE TABLE preferences_new (
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (user_id, key)
+);
+INSERT INTO preferences_new SELECT 1, key, value FROM preferences;
+DROP TABLE preferences;
+ALTER TABLE preferences_new RENAME TO preferences;
+
+CREATE TABLE query_history_new (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    executed_at TEXT NOT NULL,
+    connection_name TEXT NOT NULL,
+    database TEXT NOT NULL,
+    sql TEXT NOT NULL,
+    ok INTEGER NOT NULL,
+    elapsed_ms INTEGER NOT NULL
+);
+INSERT INTO query_history_new SELECT id, 1, executed_at, connection_name, database, sql, ok, elapsed_ms FROM query_history;
+DROP TABLE query_history;
+ALTER TABLE query_history_new RENAME TO query_history;
+CREATE INDEX query_history_user_id ON query_history (user_id, id);
+
+CREATE TABLE snippets_new (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    sql TEXT NOT NULL,
+    shortcut TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (user_id, shortcut)
+);
+INSERT INTO snippets_new SELECT id, 1, name, sql, shortcut, created_at, updated_at FROM snippets;
+DROP TABLE snippets;
+ALTER TABLE snippets_new RENAME TO snippets;
+
+ALTER TABLE audit_log ADD COLUMN username TEXT;
+",
 ];
 
 /// 單一連線加互斥鎖，在阻塞執行緒池執行
@@ -173,10 +281,12 @@ impl Store {
         }
         let mut conn = Connection::open(&path).map_err(|e| format!("無法開啟 {}：{e}", path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
-        conn.pragma_update(None, "foreign_keys", "ON").map_err(|e| e.to_string())?;
         conn.busy_timeout(std::time::Duration::from_millis(5000)).map_err(|e| e.to_string())?;
 
-        Self::migrate(&mut conn).map_err(|e| format!("本地儲存的結構升級失敗：{e}"))?;
+        // 升級會重建被參照的表，外鍵開著時會連帶刪掉子表的資料；交易裡不能切換，要先關
+        conn.pragma_update(None, "foreign_keys", "OFF").map_err(|e| e.to_string())?;
+        Self::migrate(&mut conn, data_dir).map_err(|e| format!("本地儲存的結構升級失敗：{e}"))?;
+        conn.pragma_update(None, "foreign_keys", "ON").map_err(|e| e.to_string())?;
 
         for name in ["pgmote.db", "pgmote.db-wal", "pgmote.db-shm"] {
             let file = data_dir.join(name);
@@ -188,17 +298,39 @@ impl Store {
         Ok(Self { conn: Arc::new(Mutex::new(conn)) })
     }
 
-    fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
-        let version = conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? as usize;
+    fn migrate(conn: &mut Connection, data_dir: &Path) -> Result<(), String> {
+        let sql_error = |e: rusqlite::Error| e.to_string();
+        let version =
+            conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).map_err(sql_error)? as usize;
         if version >= MIGRATIONS.len() {
             return Ok(());
         }
-        let tx = conn.transaction()?;
-        for sql in &MIGRATIONS[version..] {
-            tx.execute_batch(sql)?;
+        if version > 0 {
+            Self::back_up(conn, data_dir, version)?;
         }
-        tx.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
-        tx.commit()
+        let tx = conn.transaction().map_err(sql_error)?;
+        for sql in &MIGRATIONS[version..] {
+            tx.execute_batch(sql).map_err(sql_error)?;
+        }
+        let broken = tx
+            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row.get::<_, i64>(0))
+            .map_err(sql_error)?;
+        if broken > 0 {
+            return Err(format!("有 {broken} 筆資料的參照不完整，已放棄升級，原本的資料沒有變動"));
+        }
+        tx.pragma_update(None, "user_version", MIGRATIONS.len() as i64).map_err(sql_error)?;
+        tx.commit().map_err(sql_error)
+    }
+
+    /// 升級前先存一份完整的副本
+    fn back_up(conn: &Connection, data_dir: &Path, version: usize) -> Result<(), String> {
+        let stamp = clock::now().chars().filter(char::is_ascii_digit).collect::<String>();
+        let path = data_dir.join(format!("pgmote.db.bak-{version}-{stamp}"));
+        write_private(&path, b"")?;
+        let target = path.to_str().ok_or("資料目錄的路徑不是 UTF-8，無法備份")?;
+        conn.execute("VACUUM INTO ?1", [target]).map_err(|e| format!("無法備份到 {}：{e}", path.display()))?;
+        println!("本地儲存升級前已備份到 {}", path.display());
+        Ok(())
     }
 
     /// 在阻塞執行緒池上執行一段存取

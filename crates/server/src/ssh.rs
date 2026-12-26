@@ -21,7 +21,7 @@ use zeroize::Zeroize;
 
 use crate::{
     audit,
-    auth::Actor,
+    auth::{Account, Actor},
     clock,
     crypto::{self, Key},
     error::{ApiErr, ApiJson, ApiResult, Fields},
@@ -146,8 +146,14 @@ pub async fn load(state: &AppState, id: i64) -> ApiResult<Option<Profile>> {
     let Some(raw) = state.store.call(move |conn| find(conn, id)).await? else {
         return Ok(None);
     };
-    let plain = crypto::open(&dek(state)?, &aad(id), &raw.secret_enc).ok_or_else(|| ApiErr::internal("SSH 憑證解不開"))?;
-    let secret = serde_json::from_slice(&plain).map_err(|_| ApiErr::internal("SSH 憑證格式不正確"))?;
+    // 重設管理員後憑證是空的，要重新輸入；登入 SSH 時會回報驗證失敗
+    let secret = if raw.secret_enc.is_empty() {
+        Secret::default()
+    } else {
+        let plain =
+            crypto::open(&dek(state)?, &aad(id), &raw.secret_enc).ok_or_else(|| ApiErr::internal("SSH 憑證解不開"))?;
+        serde_json::from_slice(&plain).map_err(|_| ApiErr::internal("SSH 憑證格式不正確"))?
+    };
     Ok(Some(Profile {
         host: raw.host,
         port: raw.port,
@@ -173,13 +179,15 @@ fn info(profile: &Profile) -> SshInfo {
     }
 }
 
-/// 連線的名稱與資料庫主機
-async fn connection_row(state: &AppState, id: i64) -> ApiResult<(String, String)> {
+/// 自己的連線的名稱與資料庫主機，別人的當作不存在
+async fn connection_row(state: &AppState, owner: i64, id: i64) -> ApiResult<(String, String)> {
     state
         .store
         .call(move |conn| {
-            conn.query_row("SELECT name, host FROM connections WHERE id = ?1", [id], |row| Ok((row.get(0)?, row.get(1)?)))
-                .optional()
+            conn.query_row("SELECT name, host FROM connections WHERE id = ?1 AND owner_user_id = ?2", [id, owner], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()
         })
         .await?
         .ok_or_else(ApiErr::not_found)
@@ -192,7 +200,12 @@ impl Profile {
     }
 }
 
-pub async fn get(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<Json<SshInfo>> {
+pub async fn get(
+    State(state): State<AppState>,
+    Extension(account): Extension<Account>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<SshInfo>> {
+    connection_row(&state, account.id, id).await?;
     let profile = load(&state, id).await?.ok_or_else(ApiErr::not_found)?;
     Ok(Json(info(&profile)))
 }
@@ -204,10 +217,11 @@ fn non_empty(value: Option<String>) -> Option<String> {
 pub async fn put(
     State(state): State<AppState>,
     Extension(who): Extension<Actor>,
+    Extension(account): Extension<Account>,
     Path(id): Path<i64>,
     ApiJson(input): ApiJson<SshInput>,
 ) -> ApiResult<Json<SshInfo>> {
-    let (conn_name, db_host) = connection_row(&state, id).await?;
+    let (conn_name, db_host) = connection_row(&state, account.id, id).await?;
     let existing = load(&state, id).await?;
     let host = input.host.trim().to_owned();
     let username = input.username.trim().to_owned();
@@ -295,9 +309,10 @@ pub async fn put(
 pub async fn delete(
     State(state): State<AppState>,
     Extension(who): Extension<Actor>,
+    Extension(account): Extension<Account>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Done>> {
-    let (conn_name, _) = connection_row(&state, id).await?;
+    let (conn_name, _) = connection_row(&state, account.id, id).await?;
     let removed = state.store.call(move |conn| conn.execute("DELETE FROM ssh_profiles WHERE connection_id = ?1", [id])).await?;
     if removed == 0 {
         return Err(ApiErr::not_found());
@@ -478,9 +493,10 @@ pub async fn open(db_host: &str, profile: &Profile) -> Result<Conn, SshErr> {
 pub async fn probe(
     State(state): State<AppState>,
     Extension(who): Extension<Actor>,
+    Extension(account): Extension<Account>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Probe>> {
-    let (name, db_host) = connection_row(&state, id).await?;
+    let (name, db_host) = connection_row(&state, account.id, id).await?;
     let profile = load(&state, id).await?.ok_or_else(ApiErr::not_found)?;
     let (fingerprint, key_type) = match probe_host(profile.target_host(&db_host), profile.port).await {
         Ok(seen) => seen,
@@ -493,6 +509,7 @@ pub async fn probe(
 pub async fn trust(
     State(state): State<AppState>,
     Extension(who): Extension<Actor>,
+    Extension(account): Extension<Account>,
     Path(id): Path<i64>,
     ApiJson(request): ApiJson<TrustRequest>,
 ) -> ApiResult<Json<Done>> {
@@ -503,7 +520,7 @@ pub async fn trust(
         "指紋格式不正確",
     );
     fields.finish()?;
-    let (name, db_host) = connection_row(&state, id).await?;
+    let (name, db_host) = connection_row(&state, account.id, id).await?;
     let profile = load(&state, id).await?.ok_or_else(ApiErr::not_found)?;
     // 重新取得主機目前的金鑰，必須等於使用者看到並確認的指紋
     let (fingerprint, _) = match probe_host(profile.target_host(&db_host), profile.port).await {

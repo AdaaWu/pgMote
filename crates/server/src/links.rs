@@ -19,7 +19,7 @@ use pgmote_shared::{IdResponse, Items, LinkInfo, OpenLinkRequest};
 
 use crate::{
     audit,
-    auth::{Actor, Owner, SessionId},
+    auth::{Account, Actor, Owner, SessionId},
     clock,
     connections::{prepare_tunnel, resolve_input, resolve_stored},
     crypto,
@@ -101,18 +101,19 @@ impl Links {
 pub async fn open(
     State(state): State<AppState>,
     Extension(who): Extension<Actor>,
+    Extension(account): Extension<Account>,
     Extension(Owner(owner)): Extension<Owner>,
     ApiJson(request): ApiJson<OpenLinkRequest>,
 ) -> ApiResult<(StatusCode, Json<LinkInfo>)> {
     let resolved = match (request.connection_id, request.temporary) {
-        (Some(id), None) => resolve_stored(&state, id, request.password).await?,
+        (Some(id), None) => resolve_stored(&state, &account, id, request.password).await?,
         (None, Some(mut temporary)) => {
             temporary.password_mode = "prompt".into();
             temporary.passfile_path = None;
             if temporary.password.as_deref().unwrap_or("").is_empty() {
                 return Err(ApiErr::field("password", "臨時連線必須輸入密碼"));
             }
-            resolve_input(temporary, true).await?
+            resolve_input(&account, temporary, true).await?
         }
         _ => return Err(ApiErr::field("connection_id", "connection_id 與 temporary 必須恰好提供一個")),
     };

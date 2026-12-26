@@ -47,6 +47,12 @@ fn is_public(method: &Method, path: &str) -> bool {
     )
 }
 
+/// 必須先改密碼的帳號，只能改密碼、登出與使用公開的端點
+fn allowed_before_password_change(method: &Method, path: &str) -> bool {
+    is_public(method, path)
+        || matches!((method.as_str(), path), ("POST", "/api/auth/password") | ("POST", "/api/auth/logout"))
+}
+
 fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get_all(COOKIE).iter().filter_map(|value| value.to_str().ok()).flat_map(|line| line.split(';')).find_map(
         |pair| {
@@ -107,10 +113,17 @@ fn check(state: &AppState, req: &mut Request) -> Result<(), ApiErr> {
     // 畫面定時送的讀取不延長登入狀態，開著監控頁離開座位也會逾時
     let active = !headers.contains_key("x-pgmote-poll");
     let session = cookie_value(headers, COOKIE_NAME).and_then(|token| state.auth().touch(token, &state.config, active));
-    req.extensions_mut().insert(CurrentSession(session));
+    req.extensions_mut().insert(CurrentSession(session.as_ref().map(|(_, account)| account.clone())));
     match session {
-        Some(id) => {
+        Some((id, account)) => {
+            if account.must_change_password && !allowed_before_password_change(&method, &path) {
+                return Err(ApiErr::password_change_required());
+            }
+            if let Some(who) = req.extensions_mut().get_mut::<Actor>() {
+                who.user = Some(account.id);
+            }
             req.extensions_mut().insert(Owner(id));
+            req.extensions_mut().insert(account);
         }
         None if !is_public(&method, &path) => return Err(ApiErr::unauthenticated()),
         None => {}
@@ -133,7 +146,7 @@ fn content_security_policy(state: &AppState, nonce: Option<&str>) -> String {
 pub async fn guard(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     let is_api = req.uri().path().starts_with("/api");
     if let Some(ConnectInfo(ClientAddr(addr))) = req.extensions().get::<ConnectInfo<ClientAddr>>().copied() {
-        req.extensions_mut().insert(Actor { ip: addr.ip() });
+        req.extensions_mut().insert(Actor { ip: addr.ip(), user: None });
     }
 
     let mut response = match check(&state, &mut req) {

@@ -1,5 +1,6 @@
 //! HTTP 伺服器、登入、本地儲存與靜態資源
 
+mod accounts;
 mod assets;
 mod audit;
 mod auth;
@@ -172,11 +173,8 @@ fn app(state: AppState) -> Router {
         .with_state(state)
 }
 
-fn has_admin(store: &Store) -> Result<bool, String> {
-    store
-        .call_blocking(|conn| conn.query_row("SELECT count(*) FROM admin", [], |row| row.get::<_, i64>(0)))
-        .map(|count| count > 0)
-        .map_err(|e| format!("讀不到本地儲存：{e}"))
+fn needs_setup(store: &Store) -> Result<bool, String> {
+    store.call_blocking(|conn| accounts::needs_setup(conn)).map_err(|e| format!("讀不到本地儲存：{e}"))
 }
 
 /// 程序內的定時工作
@@ -207,7 +205,7 @@ fn spawn_background(state: AppState) {
 pub async fn run(config: Config) -> Result<(), String> {
     config::refuse_root()?;
     let store = Store::open(&config.data_dir)?;
-    let auth = Auth::new(has_admin(&store)?);
+    let auth = Auth::new(needs_setup(&store)?);
     let acceptor = net::tls_acceptor(&config)?;
 
     let listener =
@@ -235,15 +233,16 @@ pub async fn run(config: Config) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
-/// 刪除管理員資料與所有已存密文
+/// 清掉 admin 的密碼；沒有別人解得開資料金鑰時，一併清除已存密文
 pub fn reset_admin(config: &Config) -> Result<(), String> {
     config::refuse_root()?;
     let store = Store::open(&config.data_dir)?;
 
     println!("這個動作會：");
-    println!("  - 刪除管理員密碼，下次啟動重新走首次設定");
-    println!("  - 清除所有已儲存的連線密碼與用戶端私鑰，這些連線改為每次輸入密碼");
-    println!("連線設定的其他內容與稽核紀錄會保留。請先停止執行中的 pgMote。");
+    println!("  - 清掉 admin 的密碼並恢復成啟用中的管理員，下次啟動重新走首次設定");
+    println!("  - 沒有其他帳號時，清除所有已儲存的連線密碼、用戶端私鑰與 SSH 憑證，之後要重新輸入");
+    println!("  - 有其他帳號時，已儲存的密碼保留；等其他帳號登入後，admin 再登入一次就能使用");
+    println!("其他帳號、連線設定與稽核紀錄都會保留。請先停止執行中的 pgMote。");
     print!("輸入 yes 確認：");
     std::io::stdout().flush().map_err(|e| e.to_string())?;
     let mut answer = String::new();
@@ -253,23 +252,19 @@ pub fn reset_admin(config: &Config) -> Result<(), String> {
         return Ok(());
     }
 
-    store
+    let cleared = store
         .call_blocking(|conn| {
             let tx = conn.transaction()?;
-            tx.execute("DELETE FROM admin", [])?;
-            tx.execute(
-                "UPDATE connections
-                 SET password_mode = CASE password_mode WHEN 'stored' THEN 'prompt' ELSE password_mode END,
-                     password_enc = NULL,
-                     ssl_client_cert = CASE WHEN ssl_client_key_enc IS NULL THEN ssl_client_cert END,
-                     ssl_client_key_enc = NULL",
-                [],
-            )?;
-            audit::insert(&tx, "auth.reset", true, "local", None, None)?;
-            tx.commit()
+            let cleared = accounts::reset_admin(&tx)?;
+            audit::insert(&tx, "auth.reset", true, "local", None, None, None)?;
+            tx.commit()?;
+            Ok(cleared)
         })
         .map_err(|e| format!("重設失敗：{e}"))?;
 
     println!("已重設。下次啟動會顯示新的設定碼。");
+    if cleared {
+        println!("已儲存的密碼與憑證都已清除。");
+    }
     Ok(())
 }

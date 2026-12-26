@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     audit,
-    auth::{Actor, Owner},
+    auth::{Account, Actor, Owner},
     connections,
     error::{ApiErr, ApiJson, ApiResult},
     state::AppState,
@@ -146,6 +146,7 @@ pub async fn password(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
     Extension(who): Extension<Actor>,
+    Extension(account): Extension<Account>,
     Path(lid): Path<String>,
     ApiJson(request): ApiJson<PasswordRequest>,
 ) -> ApiResult<Json<PasswordChanged>> {
@@ -163,7 +164,7 @@ pub async fn password(
         .await;
     result.map_err(|e| ApiErr::pg(&e))?;
     let saved = match link.info.connection_id {
-        Some(id) => connections::store_new_password(&state, id, &role, &request.password).await?,
+        Some(id) => connections::store_new_password(&state, account.id, id, &role, &request.password).await?,
         None => false,
     };
     // 連線池裡的參數還是舊密碼，關掉這條 link 讓使用者重新開啟

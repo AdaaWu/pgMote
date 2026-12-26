@@ -12,14 +12,16 @@ use pgmote_core::{
     ident, passfile, service, tls,
 };
 use pgmote_ops::doctor;
-use pgmote_shared::{ConnectionExtra, ConnectionInfo, ConnectionInput, IdResponse, Items, TestRequest, TestResult};
+use pgmote_shared::{
+    ConnectionExtra, ConnectionInfo, ConnectionInput, IdResponse, Items, Permission, TestRequest, TestResult,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::io::AsyncReadExt;
 use zeroize::Zeroizing;
 
 use crate::{
     audit,
-    auth::Actor,
+    auth::{Account, Actor},
     clock,
     crypto::{self, Key},
     error::{ApiErr, ApiJson, ApiResult, Fields},
@@ -86,8 +88,18 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     })
 }
 
-fn find(conn: &Connection, id: i64) -> rusqlite::Result<Option<Row>> {
-    conn.query_row(&format!("SELECT {COLUMNS} FROM connections WHERE id = ?1"), [id], read_row).optional()
+/// 只找得到自己的連線，別人的當作不存在
+fn find(conn: &Connection, owner: i64, id: i64) -> rusqlite::Result<Option<Row>> {
+    let sql = format!("SELECT {COLUMNS} FROM connections WHERE id = ?1 AND owner_user_id = ?2");
+    conn.query_row(&sql, [id, owner], read_row).optional()
+}
+
+/// 密碼檔與服務檔在 pgMote 主機上，可能含別人的密碼，要另外授權才能用
+fn check_host_files(account: &Account, password_mode: &str, extra: &ConnectionExtra) -> ApiResult<()> {
+    if password_mode == "passfile" || extra.service_file.is_some() || extra.service_name.is_some() {
+        account.require(Permission::HostFiles)?;
+    }
+    Ok(())
 }
 
 fn aad(id: i64, what: &str) -> Vec<u8> {
@@ -252,13 +264,17 @@ fn name_conflict(error: rusqlite::Error) -> ApiErr {
     if is_unique_violation(&error) { ApiErr::conflict("已經有同名的連線設定") } else { error.into() }
 }
 
-pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Items<ConnectionInfo>>> {
+pub async fn list(
+    State(state): State<AppState>,
+    Extension(account): Extension<Account>,
+) -> ApiResult<Json<Items<ConnectionInfo>>> {
     let items = state
         .store
-        .call(|conn| {
-            let mut statement =
-                conn.prepare(&format!("SELECT {COLUMNS} FROM connections ORDER BY name COLLATE NOCASE"))?;
-            let rows = statement.query_map([], |row| read_row(row).map(|row| row.info))?;
+        .call(move |conn| {
+            let mut statement = conn.prepare(&format!(
+                "SELECT {COLUMNS} FROM connections WHERE owner_user_id = ?1 ORDER BY name COLLATE NOCASE"
+            ))?;
+            let rows = statement.query_map([account.id], |row| read_row(row).map(|row| row.info))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
         })
         .await?;
@@ -268,12 +284,15 @@ pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Items<Connect
 pub async fn create(
     State(state): State<AppState>,
     Extension(who): Extension<Actor>,
+    Extension(account): Extension<Account>,
     ApiJson(input): ApiJson<ConnectionInput>,
 ) -> ApiResult<(StatusCode, Json<ConnectionInfo>)> {
     let input = normalize(input);
+    check_host_files(&account, &input.password_mode, &input.extra)?;
     validate(&input, &Check::fresh(true))?;
     let key = dek(&state)?;
 
+    let owner = account.id;
     let name = input.name.clone();
     let info = state
         .store
@@ -281,10 +300,10 @@ pub async fn create(
             let tx = conn.transaction()?;
             let now = clock::now();
             tx.execute(
-                "INSERT INTO connections (name, host, port, database, username, password_mode, passfile_path,
+                "INSERT INTO connections (owner_user_id, name, host, port, database, username, password_mode, passfile_path,
                     ssl_mode, ssl_root_cert, ssl_client_cert, created_at, updated_at,
                     service_file, service_name, connect_timeout, role, params)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14, ?15, ?16)",
+                 VALUES (?17, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14, ?15, ?16)",
                 params![
                     input.name,
                     input.host,
@@ -301,7 +320,8 @@ pub async fn create(
                     input.extra.service_name,
                     input.extra.connect_timeout,
                     input.extra.role,
-                    params_json(&input.extra.params)
+                    params_json(&input.extra.params),
+                    owner
                 ],
             )?;
             let id = tx.last_insert_rowid();
@@ -315,7 +335,7 @@ pub async fn create(
                 "UPDATE connections SET password_enc = ?1, ssl_client_key_enc = ?2 WHERE id = ?3",
                 params![password_enc, key_enc, id],
             )?;
-            let row = find(&tx, id)?.expect("剛寫入的列一定存在");
+            let row = find(&tx, owner, id)?.expect("剛寫入的列一定存在");
             tx.commit()?;
             Ok(row.info)
         })
@@ -329,11 +349,14 @@ pub async fn create(
 pub async fn update(
     State(state): State<AppState>,
     Extension(who): Extension<Actor>,
+    Extension(account): Extension<Account>,
     Path(id): Path<i64>,
     ApiJson(input): ApiJson<ConnectionInput>,
 ) -> ApiResult<Json<ConnectionInfo>> {
     let input = normalize(input);
-    let existing = state.store.call(move |conn| find(conn, id)).await?.ok_or_else(ApiErr::not_found)?;
+    let owner = account.id;
+    let existing = state.store.call(move |conn| find(conn, owner, id)).await?.ok_or_else(ApiErr::not_found)?;
+    check_host_files(&account, &input.password_mode, &input.extra)?;
     validate(&input, &Check::existing(true, &existing))?;
     let key = dek(&state)?;
 
@@ -406,7 +429,7 @@ pub async fn update(
                     params_json(&input.extra.params)
                 ],
             )?;
-            Ok(find(conn, id)?.map(|row| row.info))
+            Ok(find(conn, owner, id)?.map(|row| row.info))
         })
         .await
         .map_err(name_conflict)?
@@ -419,13 +442,14 @@ pub async fn update(
 pub async fn delete(
     State(state): State<AppState>,
     Extension(who): Extension<Actor>,
+    Extension(account): Extension<Account>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<IdResponse<i64>>> {
     let name = state
         .store
         .call(move |conn| {
-            let name = find(conn, id)?.map(|row| row.info.name);
-            conn.execute("DELETE FROM connections WHERE id = ?1", [id])?;
+            let name = find(conn, account.id, id)?.map(|row| row.info.name);
+            conn.execute("DELETE FROM connections WHERE id = ?1 AND owner_user_id = ?2", [id, account.id])?;
             Ok(name)
         })
         .await?
@@ -558,8 +582,10 @@ async fn assemble(
 }
 
 /// 由未儲存的輸入內容組出連線參數
-pub async fn resolve_input(input: ConnectionInput, named: bool) -> ApiResult<Resolved> {
+pub async fn resolve_input(account: &Account, input: ConnectionInput, named: bool) -> ApiResult<Resolved> {
+    account.require(Permission::ConnectionsManage)?;
     let mut input = normalize(input);
+    check_host_files(account, &input.password_mode, &input.extra)?;
     validate(&input, &Check::fresh(named))?;
     let password = input.password.take().map(Zeroizing::new);
     let client_key = input.ssl_client_key.take().map(Zeroizing::new);
@@ -577,9 +603,12 @@ async fn tunnel_profile(state: &AppState, id: i64) -> ApiResult<Option<Profile>>
 }
 
 /// 由編輯中的內容組出連線參數，沒重填的密碼與私鑰沿用已儲存的
-async fn resolve_edited(state: &AppState, id: i64, input: ConnectionInput) -> ApiResult<Resolved> {
+async fn resolve_edited(state: &AppState, account: &Account, id: i64, input: ConnectionInput) -> ApiResult<Resolved> {
+    account.require(Permission::ConnectionsManage)?;
     let mut input = normalize(input);
-    let row = state.store.call(move |conn| find(conn, id)).await?.ok_or_else(ApiErr::not_found)?;
+    let owner = account.id;
+    let row = state.store.call(move |conn| find(conn, owner, id)).await?.ok_or_else(ApiErr::not_found)?;
+    check_host_files(account, &input.password_mode, &input.extra)?;
     validate(&input, &Check::existing(false, &row))?;
     let password = match (input.password.take(), &row.password_enc) {
         (Some(password), _) => Some(Zeroizing::new(password)),
@@ -596,9 +625,11 @@ async fn resolve_edited(state: &AppState, id: i64, input: ConnectionInput) -> Ap
 }
 
 /// 由已儲存的連線設定組出連線參數
-pub async fn resolve_stored(state: &AppState, id: i64, given: Option<String>) -> ApiResult<Resolved> {
+pub async fn resolve_stored(state: &AppState, account: &Account, id: i64, given: Option<String>) -> ApiResult<Resolved> {
     let given = given.filter(|text| !text.is_empty()).map(Zeroizing::new);
-    let row = state.store.call(move |conn| find(conn, id)).await?.ok_or_else(ApiErr::not_found)?;
+    let owner = account.id;
+    let row = state.store.call(move |conn| find(conn, owner, id)).await?.ok_or_else(ApiErr::not_found)?;
+    check_host_files(account, &row.info.password_mode, &row.info.extra)?;
     let password = match (row.info.password_mode.as_str(), &row.password_enc) {
         ("stored", Some(sealed)) => Some(decrypt(&dek(state)?, id, "password", sealed)?),
         ("prompt", _) => Some(given.ok_or_else(|| ApiErr::field("password", "這個連線每次都要輸入密碼"))?),
@@ -639,12 +670,13 @@ pub async fn prepare_tunnel(state: &AppState, resolved: &Resolved, who: Actor) -
 pub async fn test(
     State(state): State<AppState>,
     Extension(who): Extension<Actor>,
+    Extension(account): Extension<Account>,
     ApiJson(request): ApiJson<TestRequest>,
 ) -> ApiResult<Json<TestResult>> {
     let resolved = match (request.connection_id, request.params) {
-        (Some(id), None) => resolve_stored(&state, id, request.password).await?,
-        (Some(id), Some(params)) => resolve_edited(&state, id, params).await?,
-        (None, Some(params)) => resolve_input(params, false).await?,
+        (Some(id), None) => resolve_stored(&state, &account, id, request.password).await?,
+        (Some(id), Some(params)) => resolve_edited(&state, &account, id, params).await?,
+        (None, Some(params)) => resolve_input(&account, params, false).await?,
         (None, None) => return Err(ApiErr::field("connection_id", "connection_id 與 params 至少要提供一個")),
     };
     prepare_tunnel(&state, &resolved, who).await?;
@@ -667,8 +699,14 @@ pub async fn test(
 }
 
 /// 連線設定是「儲存密碼」且帳號相同時，換成新密碼；回傳是否有更新
-pub async fn store_new_password(state: &AppState, id: i64, username: &str, password: &str) -> ApiResult<bool> {
-    let existing = state.store.call(move |conn| find(conn, id)).await?.ok_or_else(ApiErr::not_found)?;
+pub async fn store_new_password(
+    state: &AppState,
+    owner: i64,
+    id: i64,
+    username: &str,
+    password: &str,
+) -> ApiResult<bool> {
+    let existing = state.store.call(move |conn| find(conn, owner, id)).await?.ok_or_else(ApiErr::not_found)?;
     if existing.info.password_mode != "stored" || existing.info.username != username {
         return Ok(false);
     }

@@ -7,7 +7,7 @@ use axum::{
     extract::{Query, State},
 };
 use pgmote_shared::{AuditEntry, AuditPage};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 
 use crate::{
@@ -29,7 +29,17 @@ pub async fn record(
 ) {
     let result = state
         .store
-        .call(move |conn| insert(conn, event, ok, &who.ip.to_string(), connection_name.as_deref(), target.as_deref()))
+        .call(move |conn| {
+            // 工作做完時帳號可能已經刪除，至少留下編號
+            let username = match who.user {
+                Some(id) => {
+                    let name = conn.query_row("SELECT username FROM users WHERE id = ?1", [id], |row| row.get(0)).optional()?;
+                    Some(name.unwrap_or_else(|| format!("#{id}")))
+                }
+                None => None,
+            };
+            insert(conn, event, ok, &who.ip.to_string(), username.as_deref(), connection_name.as_deref(), target.as_deref())
+        })
         .await;
     if let Err(error) = result {
         eprintln!("稽核紀錄寫入失敗（{event}）：{error}");
@@ -41,13 +51,14 @@ pub fn insert(
     event: &str,
     ok: bool,
     client_ip: &str,
+    username: Option<&str>,
     connection_name: Option<&str>,
     target: Option<&str>,
 ) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO audit_log (occurred_at, event, outcome, client_ip, connection_name, target)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![clock::now(), event, if ok { "ok" } else { "fail" }, client_ip, connection_name, target],
+        "INSERT INTO audit_log (occurred_at, event, outcome, client_ip, username, connection_name, target)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![clock::now(), event, if ok { "ok" } else { "fail" }, client_ip, username, connection_name, target],
     )
     .map(|_| ())
 }
@@ -67,6 +78,7 @@ pub struct AuditQuery {
     limit: Option<String>,
     before_id: Option<String>,
     event: Option<String>,
+    username: Option<String>,
 }
 
 pub async fn list(State(state): State<AppState>, Query(query): Query<AuditQuery>) -> ApiResult<Json<AuditPage>> {
@@ -82,27 +94,28 @@ pub async fn list(State(state): State<AppState>, Query(query): Query<AuditQuery>
         Some(text) => text.parse::<i64>().map_err(|_| ApiErr::field("before_id", "必須是整數"))?,
     };
     let event = query.event.filter(|e| !e.is_empty());
+    let username = query.username.filter(|name| !name.is_empty());
 
     let mut items = state
         .store
         .call(move |conn| {
             let mut statement = conn.prepare(
-                "SELECT id, occurred_at, event, outcome, client_ip, connection_name, target
+                "SELECT id, occurred_at, event, outcome, client_ip, username, connection_name, target
                  FROM audit_log
-                 WHERE id < ?1 AND (?2 IS NULL OR event = ?2)
+                 WHERE id < ?1 AND (?2 IS NULL OR event = ?2) AND (?4 IS NULL OR username = ?4 COLLATE NOCASE)
                  ORDER BY id DESC
                  LIMIT ?3",
             )?;
-            let rows = statement.query_map(params![before_id, event, limit + 1], |row| {
+            let rows = statement.query_map(params![before_id, event, limit + 1, username], |row| {
                 Ok(AuditEntry {
                     id: row.get(0)?,
                     occurred_at: row.get(1)?,
                     event: row.get(2)?,
                     outcome: row.get(3)?,
                     client_ip: row.get(4)?,
-                    username: None,
-                    connection_name: row.get(5)?,
-                    target: row.get(6)?,
+                    username: row.get(5)?,
+                    connection_name: row.get(6)?,
+                    target: row.get(7)?,
                 })
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()

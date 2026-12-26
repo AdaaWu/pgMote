@@ -1,7 +1,7 @@
 //! 查詢歷史與常用語句
 
 use axum::{
-    Json,
+    Extension, Json,
     extract::{Path, Query, State},
     http::StatusCode,
 };
@@ -10,12 +10,13 @@ use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 
 use crate::{
+    auth::Account,
     clock,
     error::{ApiErr, ApiJson, ApiResult, Fields},
     state::AppState,
 };
 
-/// 歷史最多保留的筆數，超過就刪最舊的
+/// 每個帳號最多保留的歷史筆數，超過就刪最舊的
 const HISTORY_KEEP: i64 = 1000;
 /// 單筆歷史保存的語句上限
 const HISTORY_SQL_BYTES: usize = 100_000;
@@ -39,19 +40,20 @@ fn redact(sql: &str) -> String {
 }
 
 /// 記一筆執行紀錄；寫入失敗只記在程序日誌
-pub async fn record(state: &AppState, connection_name: &str, database: &str, sql: &str, ok: bool, elapsed_ms: u64) {
+pub async fn record(state: &AppState, user: i64, connection_name: &str, database: &str, sql: &str, ok: bool, elapsed_ms: u64) {
     let (name, database, sql) = (connection_name.to_owned(), database.to_owned(), redact(sql));
     let result = state
         .store
         .call(move |conn| {
             conn.execute(
-                "INSERT INTO query_history (executed_at, connection_name, database, sql, ok, elapsed_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![clock::now(), name, database, sql, ok, elapsed_ms as i64],
+                "INSERT INTO query_history (user_id, executed_at, connection_name, database, sql, ok, elapsed_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![user, clock::now(), name, database, sql, ok, elapsed_ms as i64],
             )?;
             conn.execute(
-                "DELETE FROM query_history WHERE id <= (SELECT max(id) FROM query_history) - ?1",
-                [HISTORY_KEEP],
+                "DELETE FROM query_history WHERE user_id = ?1 AND id <=
+                    (SELECT id FROM query_history WHERE user_id = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)",
+                [user, HISTORY_KEEP],
             )
         })
         .await;
@@ -68,6 +70,7 @@ pub struct HistoryQuery {
 
 pub async fn list(
     State(state): State<AppState>,
+    Extension(account): Extension<Account>,
     Query(query): Query<HistoryQuery>,
 ) -> ApiResult<Json<Items<HistoryItem>>> {
     let limit = match query.limit.as_deref() {
@@ -84,10 +87,10 @@ pub async fn list(
         .call(move |conn| {
             let mut statement = conn.prepare(
                 "SELECT id, connection_name, database, sql, ok, elapsed_ms, executed_at FROM query_history
-                 WHERE sql LIKE ?1 ESCAPE '\\' ORDER BY id DESC LIMIT ?2",
+                 WHERE user_id = ?3 AND sql LIKE ?1 ESCAPE '\\' ORDER BY id DESC LIMIT ?2",
             )?;
             statement
-                .query_map(params![pattern, limit], |row| {
+                .query_map(params![pattern, limit, account.id], |row| {
                     Ok(HistoryItem {
                         id: row.get(0)?,
                         connection_name: row.get(1)?,
@@ -104,8 +107,12 @@ pub async fn list(
     Ok(Json(Items { items }))
 }
 
-pub async fn clear(State(state): State<AppState>) -> ApiResult<Json<IdResponse<i64>>> {
-    let removed = state.store.call(|conn| conn.execute("DELETE FROM query_history", [])).await?;
+pub async fn clear(
+    State(state): State<AppState>,
+    Extension(account): Extension<Account>,
+) -> ApiResult<Json<IdResponse<i64>>> {
+    let removed =
+        state.store.call(move |conn| conn.execute("DELETE FROM query_history WHERE user_id = ?1", [account.id])).await?;
     Ok(Json(IdResponse { id: removed as i64 }))
 }
 
@@ -128,12 +135,16 @@ fn snippet_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Snippet> {
     Ok(Snippet { id: row.get(0)?, name: row.get(1)?, sql: row.get(2)?, shortcut: row.get(3)? })
 }
 
-pub async fn snippets(State(state): State<AppState>) -> ApiResult<Json<Items<Snippet>>> {
+pub async fn snippets(
+    State(state): State<AppState>,
+    Extension(account): Extension<Account>,
+) -> ApiResult<Json<Items<Snippet>>> {
     let items = state
         .store
-        .call(|conn| {
-            let mut statement = conn.prepare("SELECT id, name, sql, shortcut FROM snippets ORDER BY name, id")?;
-            statement.query_map([], snippet_of)?.collect::<rusqlite::Result<Vec<_>>>()
+        .call(move |conn| {
+            let mut statement =
+                conn.prepare("SELECT id, name, sql, shortcut FROM snippets WHERE user_id = ?1 ORDER BY name, id")?;
+            statement.query_map([account.id], snippet_of)?.collect::<rusqlite::Result<Vec<_>>>()
         })
         .await?;
     Ok(Json(Items { items }))
@@ -149,6 +160,7 @@ fn conflict_or(error: rusqlite::Error) -> ApiErr {
 
 pub async fn create_snippet(
     State(state): State<AppState>,
+    Extension(account): Extension<Account>,
     ApiJson(input): ApiJson<SnippetInput>,
 ) -> ApiResult<Json<Snippet>> {
     check(&input)?;
@@ -157,8 +169,8 @@ pub async fn create_snippet(
         .call(move |conn| {
             let now = clock::now();
             conn.execute(
-                "INSERT INTO snippets (name, sql, shortcut, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
-                params![input.name.trim(), input.sql, input.shortcut, now],
+                "INSERT INTO snippets (user_id, name, sql, shortcut, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+                params![account.id, input.name.trim(), input.sql, input.shortcut, now],
             )?;
             conn.query_row(
                 "SELECT id, name, sql, shortcut FROM snippets WHERE id = ?1",
@@ -173,6 +185,7 @@ pub async fn create_snippet(
 
 pub async fn update_snippet(
     State(state): State<AppState>,
+    Extension(account): Extension<Account>,
     Path(id): Path<i64>,
     ApiJson(input): ApiJson<SnippetInput>,
 ) -> ApiResult<Json<Snippet>> {
@@ -181,18 +194,30 @@ pub async fn update_snippet(
         .store
         .call(move |conn| {
             conn.execute(
-                "UPDATE snippets SET name = ?1, sql = ?2, shortcut = ?3, updated_at = ?4 WHERE id = ?5",
-                params![input.name.trim(), input.sql, input.shortcut, clock::now(), id],
+                "UPDATE snippets SET name = ?1, sql = ?2, shortcut = ?3, updated_at = ?4 WHERE id = ?5 AND user_id = ?6",
+                params![input.name.trim(), input.sql, input.shortcut, clock::now(), id, account.id],
             )?;
-            conn.query_row("SELECT id, name, sql, shortcut FROM snippets WHERE id = ?1", [id], snippet_of).optional()
+            conn.query_row(
+                "SELECT id, name, sql, shortcut FROM snippets WHERE id = ?1 AND user_id = ?2",
+                [id, account.id],
+                snippet_of,
+            )
+            .optional()
         })
         .await
         .map_err(conflict_or)?;
     saved.map(Json).ok_or_else(ApiErr::not_found)
 }
 
-pub async fn delete_snippet(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<Json<IdResponse<i64>>> {
-    let removed = state.store.call(move |conn| conn.execute("DELETE FROM snippets WHERE id = ?1", [id])).await?;
+pub async fn delete_snippet(
+    State(state): State<AppState>,
+    Extension(account): Extension<Account>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<IdResponse<i64>>> {
+    let removed = state
+        .store
+        .call(move |conn| conn.execute("DELETE FROM snippets WHERE id = ?1 AND user_id = ?2", [id, account.id]))
+        .await?;
     if removed == 0 {
         return Err(ApiErr::not_found());
     }

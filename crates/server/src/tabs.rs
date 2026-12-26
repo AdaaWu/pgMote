@@ -31,16 +31,15 @@ use pgmote_shared::{
     AutocommitRequest, AutocommitResult, CancelResult, Empty, ExecEvent, ExecuteRequest, ExplainRequest, ExplainResult,
     IdResponse, Items, Notification, Notifications, OpenTabRequest, TabInfo, TxRequest, TxResult,
 };
-use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use tokio::sync::{Notify, mpsc};
 
 use crate::{
     audit,
-    auth::{Actor, Owner, SessionId},
+    auth::{Account, Actor, Owner, SessionId},
     clock, crypto,
     error::{ApiErr, ApiJson, ApiResult},
-    history,
+    history, preferences,
     state::AppState,
 };
 
@@ -209,15 +208,9 @@ impl Tabs {
     }
 }
 
-async fn row_limit(state: &AppState) -> u64 {
-    let value = state
-        .store
-        .call(|conn| {
-            conn.query_row("SELECT value FROM preferences WHERE key = 'row_limit'", [], |row| row.get::<_, String>(0))
-                .optional()
-        })
-        .await;
-    value.ok().flatten().and_then(|text| text.parse().ok()).unwrap_or(crate::preferences::DEFAULT_ROW_LIMIT as u64)
+async fn row_limit(state: &AppState, user: i64) -> u64 {
+    let stored = state.store.call(move |conn| preferences::read(conn, user)).await;
+    stored.map(|p| p.row_limit).unwrap_or(preferences::DEFAULT_ROW_LIMIT).unsigned_abs()
 }
 
 pub async fn open(
@@ -288,6 +281,7 @@ fn line(event: &ExecEvent) -> Bytes {
 pub async fn execute(
     State(state): State<AppState>,
     Extension(who): Extension<Actor>,
+    Extension(account): Extension<Account>,
     Extension(Owner(owner)): Extension<Owner>,
     Path(tid): Path<String>,
     ApiJson(request): ApiJson<ExecuteRequest>,
@@ -309,7 +303,7 @@ pub async fn execute(
         }
     }
 
-    let limits = Limits { rows: row_limit(&state).await, cell_bytes: state.config.cell_limit };
+    let limits = Limits { rows: row_limit(&state, account.id).await, cell_bytes: state.config.cell_limit };
     let (sender, mut receiver) = mpsc::channel::<ExecEvent>(64);
     let tabs_state = state.clone();
     tokio::spawn(async move {
@@ -351,6 +345,7 @@ pub async fn execute(
         let elapsed_ms = started.elapsed().as_millis() as u64;
         history::record(
             &tabs_state,
+            account.id,
             &tab.link_name,
             &tab.database,
             &request.sql,
