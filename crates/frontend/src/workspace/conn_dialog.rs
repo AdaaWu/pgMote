@@ -2,11 +2,12 @@
 
 use crate::i18n::{t, tf};
 use leptos::{ev, prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, ConnectionExtra, ConnectionInfo, ConnectionInput, LinkInfo, OpenLinkRequest, TestRequest, TestResult};
+use pgmote_shared::{ApiError, ConnectionExtra, ConnectionInfo, ConnectionInput, LinkInfo, OpenLinkRequest, Permission, TestRequest, TestResult};
 
 use super::ssh_section::{SshErrorBox, SshSection};
 use crate::{
     api,
+    ctx::can,
     ui::{DiagnosisView, Modal},
 };
 
@@ -81,6 +82,10 @@ pub fn ConnectionDialog(
     let role = init(|i| i.extra.role.clone().unwrap_or_default(), "");
     let params = init(|i| i.extra.params.join("\n"), "");
     let extra_open = existing.as_ref().is_some_and(|i| i.extra != ConnectionExtra::default());
+    // 沒有權限就不提供主機上的檔案；原本就用到的仍要顯示，才看得懂這條連線的設定
+    let host_files = can(Permission::HostFiles);
+    let show_passfile = host_files || existing.as_ref().is_some_and(|i| i.password_mode == "passfile");
+    let show_service = host_files || existing.as_ref().is_some_and(|i| i.extra.service_name.is_some());
     // 填了服務檔，主機等欄位就可以留空
     let has_service = move || !service_name.with(|name| name.trim().is_empty());
 
@@ -218,7 +223,7 @@ pub fn ConnectionDialog(
                         <select bind:value=password_mode>
                             <option value="stored">{t("加密後儲存")}</option>
                             <option value="prompt">{t("不儲存，每次連線時輸入")}</option>
-                            <option value="passfile">{t("從密碼檔讀取")}</option>
+                            {show_passfile.then(|| view! { <option value="passfile">{t("從密碼檔讀取")}</option> })}
                         </select>
                     </label>
                 </Show>
@@ -279,17 +284,19 @@ pub fn ConnectionDialog(
                 </details>
                 <details class="advanced" data-tour-node="conn-extra" open=extra_open>
                     <summary>{t("進階參數（選填）")}</summary>
-                    <div class="row">
-                        <label>
-                            {t("服務檔路徑")}
-                            <input type="text" spellcheck="false" placeholder="/home/pgmote/.pg_service.conf" bind:value=service_file />
-                        </label>
-                        <label>
-                            {t("服務名稱")}
-                            <input type="text" spellcheck="false" maxlength="200" bind:value=service_name />
-                        </label>
-                    </div>
-                    <p class="muted small">{t("服務檔是 pgMote 所在主機上的檔案，把主機、資料庫、使用者寫在同一段，多套工具共用。")}</p>
+                    {show_service.then(|| view! {
+                        <div class="row">
+                            <label>
+                                {t("服務檔路徑")}
+                                <input type="text" spellcheck="false" placeholder="/home/pgmote/.pg_service.conf" bind:value=service_file />
+                            </label>
+                            <label>
+                                {t("服務名稱")}
+                                <input type="text" spellcheck="false" maxlength="200" bind:value=service_name />
+                            </label>
+                        </div>
+                        <p class="muted small">{t("服務檔是 pgMote 所在主機上的檔案，把主機、資料庫、使用者寫在同一段，多套工具共用。")}</p>
+                    })}
                     <div class="row">
                         <label>
                             {t("連入後切換成這個角色")}

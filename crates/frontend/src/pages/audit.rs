@@ -18,6 +18,13 @@ const EVENTS: &[(&str, &str)] = &[
     ("auth.locked", "位址被鎖定"),
     ("auth.password_changed", "變更密碼"),
     ("auth.reset", "重設管理員"),
+    ("user.created", "新增帳號"),
+    ("user.updated", "修改帳號"),
+    ("user.password_reset", "重設帳號密碼"),
+    ("user.deleted", "刪除帳號"),
+    ("role.created", "新增角色"),
+    ("role.updated", "修改角色"),
+    ("role.deleted", "刪除角色"),
     ("connection.created", "新增連線設定"),
     ("connection.updated", "修改連線設定"),
     ("connection.deleted", "刪除連線設定"),
@@ -53,12 +60,17 @@ pub fn AuditView() -> impl IntoView {
     let entries = RwSignal::new(Vec::<AuditEntry>::new());
     let next = RwSignal::new(None::<i64>);
     let event = RwSignal::new(String::new());
+    let username = RwSignal::new(String::new());
     let error = RwSignal::new(None::<ApiError>);
     let busy = RwSignal::new(false);
 
     let load = move |before: Option<i64>| {
         busy.set(true);
         let mut url = format!("/api/audit?limit=100&event={}", api::enc(&event.get_untracked()));
+        let name = username.with_untracked(|name| name.trim().to_owned());
+        if !name.is_empty() {
+            url.push_str(&format!("&username={}", api::enc(&name)));
+        }
         if let Some(id) = before {
             url.push_str(&format!("&before_id={id}"));
         }
@@ -80,6 +92,7 @@ pub fn AuditView() -> impl IntoView {
     };
     Effect::new(move |_| {
         event.track();
+        username.track();
         load(None);
     });
 
@@ -87,6 +100,17 @@ pub fn AuditView() -> impl IntoView {
         <section class="page">
             <header class="page-head">
                 <div class="page-title"><h1>{t("稽核紀錄")}</h1><PageGuide guide=&AUDIT /></div>
+                <span class="spacer"></span>
+                <input
+                    class="audit-user"
+                    type="search"
+                    spellcheck="false"
+                    maxlength="32"
+                    placeholder=t("帳號")
+                    aria-label=t("帳號篩選")
+                    prop:value=username
+                    on:change=move |e| username.set(event_target_value(&e))
+                />
                 <select aria-label=t("事件篩選") data-tour="audit-filter" bind:value=event>
                     {EVENTS.iter().map(|(key, label)| view! { <option value=*key>{t(label)}</option> }).collect_view()}
                 </select>
@@ -100,6 +124,7 @@ pub fn AuditView() -> impl IntoView {
                             <th>{t("時間")}</th>
                             <th>{t("事件")}</th>
                             <th>{t("結果")}</th>
+                            <th>{t("帳號")}</th>
                             <th>{t("來源位址")}</th>
                             <th>{t("連線")}</th>
                             <th>{t("對象")}</th>
@@ -115,6 +140,7 @@ pub fn AuditView() -> impl IntoView {
                                         {if entry.outcome == "ok" { t("成功") } else { t("失敗") }}
                                     </span>
                                 </td>
+                                <td>{entry.username.clone().unwrap_or_default()}</td>
                                 <td class="mono">{entry.client_ip.clone()}</td>
                                 <td>{entry.connection_name.clone().unwrap_or_default()}</td>
                                 <td class="mono">{entry.target.clone().unwrap_or_default()}</td>

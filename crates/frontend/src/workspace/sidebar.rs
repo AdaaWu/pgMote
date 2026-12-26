@@ -2,7 +2,7 @@
 
 use crate::i18n::{t, tf};
 use leptos::{ev, prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, ConnectionInfo, Diagnosis, IdResponse, LinkInfo, OpenLinkRequest};
+use pgmote_shared::{ApiError, ConnectionInfo, Diagnosis, IdResponse, LinkInfo, OpenLinkRequest, Permission};
 
 use super::{
     SideRequest, Ws,
@@ -11,6 +11,7 @@ use super::{
 };
 use crate::{
     api,
+    ctx::can,
     icons::Icon,
     prefs::{load_flag, load_number, save_flag, save_number},
     ui::{DiagnosisView, ErrorBox, Modal},
@@ -146,6 +147,7 @@ fn DeleteConfirm(connection: ConnectionInfo, dialog: RwSignal<Dialog>) -> impl I
 #[component]
 pub fn Sidebar() -> impl IntoView {
     let ws = expect_context::<Ws>();
+    let manage = || can(Permission::ConnectionsManage);
     let dialog = RwSignal::new(Dialog::None);
     let link_of = move |connection_id: i64| {
         ws.links.with(|links| links.iter().find(|link| link.connection_id == Some(connection_id)).cloned())
@@ -215,21 +217,25 @@ pub fn Sidebar() -> impl IntoView {
           <div class="side-scroll">
             <header class="side-head">
                 <h2>{t("連線清單")}</h2>
-                <button class="btn small ghost" data-tour="sidebar-temp" title=t("不儲存的臨時連線") on:click=move |_| dialog.set(Dialog::Form(Mode::Temp))>
-                    <Icon name="clock" />
-                    <span class="temp-label">{t("臨時")}</span>
-                </button>
-                <button class="btn small primary" data-tour="sidebar-add" on:click=move |_| dialog.set(Dialog::Form(Mode::New))>
-                    <Icon name="add" />
-                    {t("新增")}
-                </button>
+                <Show when=manage>
+                    <button class="btn small ghost" data-tour="sidebar-temp" title=t("不儲存的臨時連線") on:click=move |_| dialog.set(Dialog::Form(Mode::Temp))>
+                        <Icon name="clock" />
+                        <span class="temp-label">{t("臨時")}</span>
+                    </button>
+                    <button class="btn small primary" data-tour="sidebar-add" on:click=move |_| dialog.set(Dialog::Form(Mode::New))>
+                        <Icon name="add" />
+                        {t("新增")}
+                    </button>
+                </Show>
                 <button class="icon-btn" title=t("收起連線側欄") aria-label=t("收起連線側欄") on:click=toggle>
                     <Icon name="collapse" />
                 </button>
             </header>
             <ErrorBox error=ws.error />
             <Show when=move || ws.connections.with(Vec::is_empty) && ws.links.with(Vec::is_empty)>
-                <p class="empty">{t("還沒有連線設定，按「新增」建立第一個。")}</p>
+                <p class="empty">
+                    {move || if manage() { t("還沒有連線設定，按「新增」建立第一個。") } else { t("沒有可以用的連線，請管理員處理。") }}
+                </p>
             </Show>
             <ul class="conn-list" data-tour="sidebar-conns">
                 <For each=move || ws.connections.get() key=|c| (c.id, c.updated_at.clone(), c.ssh_tunnel) let:connection>
@@ -280,20 +286,22 @@ pub fn Sidebar() -> impl IntoView {
                                             <Icon name="power" />
                                         </button>
                                     </Show>
-                                    <button
-                                        class="icon-btn"
-                                        title=t("編輯")
-                                        on:click=move |_| dialog.set(Dialog::Form(Mode::Edit(for_edit.clone())))
-                                    >
-                                        <Icon name="edit" />
-                                    </button>
-                                    <button
-                                        class="icon-btn"
-                                        title=t("刪除")
-                                        on:click=move |_| dialog.set(Dialog::Delete(for_delete.clone()))
-                                    >
-                                        <Icon name="trash" />
-                                    </button>
+                                    {manage().then(|| view! {
+                                        <button
+                                            class="icon-btn"
+                                            title=t("編輯")
+                                            on:click=move |_| dialog.set(Dialog::Form(Mode::Edit(for_edit.clone())))
+                                        >
+                                            <Icon name="edit" />
+                                        </button>
+                                        <button
+                                            class="icon-btn"
+                                            title=t("刪除")
+                                            on:click=move |_| dialog.set(Dialog::Delete(for_delete.clone()))
+                                        >
+                                            <Icon name="trash" />
+                                        </button>
+                                    })}
                                 </div>
                               </div>
                                 {move || link_of(id).map(|link| view! { <LinkTree link=link /> })}

@@ -79,7 +79,11 @@ pub async fn put<B: Serialize, T: DeserializeOwned>(url: &str, body: &B) -> ApiR
 }
 
 pub async fn delete<T: DeserializeOwned>(url: &str) -> ApiResult<T> {
-    with_body(Request::delete(url), &Empty {}).await
+    delete_with(url, &Empty {}).await
+}
+
+pub async fn delete_with<B: Serialize, T: DeserializeOwned>(url: &str, body: &B) -> ApiResult<T> {
+    with_body(Request::delete(url), body).await
 }
 
 /// 路徑片段的 URL 編碼

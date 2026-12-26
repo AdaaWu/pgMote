@@ -14,3 +14,4 @@ pub mod server;
 pub mod server_ops;
 pub mod shell;
 pub mod terminal;
+pub mod users;

@@ -3,9 +3,9 @@
 use crate::i18n::{t, tf};
 use crate::icons::Icon;
 use leptos::{prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, HbaApplied, HbaApplyRequest, HbaContent, HbaFile, HbaPreview, HbaRuleItem, Items};
+use pgmote_shared::{ApiError, HbaApplied, HbaApplyRequest, HbaContent, HbaFile, HbaPreview, HbaRuleItem, Items, Permission};
 
-use crate::{api, ui::ErrorBox};
+use crate::{api, ctx::can, ui::ErrorBox};
 
 fn reason_text(reason: &str) -> &'static str {
     match reason {
@@ -93,6 +93,9 @@ pub fn HbaView(link_id: String, link_name: String) -> impl IntoView {
                     rules.set(Some(Vec::new()));
                     error.set(Some(e));
                 }
+            }
+            if !can(Permission::HbaApply) {
+                return;
             }
             if let Ok(info) = api::get::<HbaFile>(&url("/file")).await {
                 file.set(Some(info));
@@ -200,6 +203,9 @@ pub fn HbaView(link_id: String, link_name: String) -> impl IntoView {
                         }
                     })
             }}
+            <Show when=|| !can(Permission::HbaApply)>
+                <p class="muted small">{t("你的角色只能看規則；要修改請找有權限的人。")}</p>
+            </Show>
             <ErrorBox error=error />
             {move || {
                 applied

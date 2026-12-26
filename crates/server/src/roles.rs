@@ -142,7 +142,7 @@ pub async fn delete(
                 return Ok(Err(builtin_role()));
             }
             if old.user_count > 0 {
-                return Ok(Err(ApiErr::conflict("還有帳號使用這個角色，先把他們換到別的角色")));
+                return Ok(Err(ApiErr::conflict("還有帳號使用這個角色，先把這些帳號換到別的角色")));
             }
             tx.execute("DELETE FROM roles WHERE id = ?1", [id])?;
             tx.commit()?;

@@ -114,9 +114,9 @@ def numbered(body):
 
 
 def backend(keys):
-    paths = [p for crate in ("server", "pg-core", "pg-ops") for p in glob.glob(f"{ROOT}/crates/{crate}/src/**/*.rs", recursive=True)]
+    paths = [p for crate in ("shared", "server", "pg-core", "pg-ops") for p in glob.glob(f"{ROOT}/crates/{crate}/src/**/*.rs", recursive=True)]
     for path in sorted(paths):
-        if os.path.basename(path) in CLI_ONLY:
+        if "/server/" in path and os.path.basename(path) in CLI_ONLY:
             continue
         text = read(path)
         spans, mask = scan(text)

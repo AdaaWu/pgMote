@@ -2,10 +2,11 @@
 
 use crate::i18n::{t, tf};
 use leptos::{prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, Items, LinkInfo, SettingChange, SettingItem, SettingsApplied, SettingsPlan, SettingsRequest};
+use pgmote_shared::{ApiError, Items, LinkInfo, Permission, SettingChange, SettingItem, SettingsApplied, SettingsPlan, SettingsRequest};
 
 use crate::{
     api,
+    ctx::can,
     guide::{PageGuide, SERVER},
     pages::{monitor::MonitorPanel, remote_files::RemoteFilesPanel, replication::ReplicationPanel, server_ops::ServerOpsPanel},
     ui::{ErrorBox, NeedLink},
@@ -68,8 +69,12 @@ pub fn ServerView() -> impl IntoView {
                 <button class="nav-btn" data-tour-tab="monitor" class:active=move || tab.get() == 0 on:click=move |_| tab.set(0)>{t("監控")}</button>
                 <button class="nav-btn" data-tour-tab="replication" class:active=move || tab.get() == 4 on:click=move |_| tab.set(4)>{t("複寫")}</button>
                 <button class="nav-btn" data-tour-tab="settings" class:active=move || tab.get() == 1 on:click=move |_| tab.set(1)>{t("參數")}</button>
-                <button class="nav-btn" data-tour-tab="ops" class:active=move || tab.get() == 2 on:click=move |_| tab.set(2)>{t("操作")}</button>
-                <button class="nav-btn" data-tour-tab="remote" class:active=move || tab.get() == 3 on:click=move |_| tab.set(3)>{t("遠端設定檔")}</button>
+                <Show when=|| can(Permission::ServerOps)>
+                    <button class="nav-btn" data-tour-tab="ops" class:active=move || tab.get() == 2 on:click=move |_| tab.set(2)>{t("操作")}</button>
+                </Show>
+                <Show when=|| can(Permission::HbaApply)>
+                    <button class="nav-btn" data-tour-tab="remote" class:active=move || tab.get() == 3 on:click=move |_| tab.set(3)>{t("遠端設定檔")}</button>
+                </Show>
             </nav>
             {move || {
                 let id = link.get();
@@ -302,7 +307,7 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
                         <For each=filtered key=|i| (i.name.clone(), i.setting.clone(), i.file_value.clone(), i.pending_restart) let:item>
                             {
                                 let (class, label) = apply_label(&item.apply);
-                                let readonly = item.apply == "readonly";
+                                let readonly = item.apply == "readonly" || !can(Permission::ServerOps);
                                 let pick = item.clone();
                                 view! {
                                     <tr

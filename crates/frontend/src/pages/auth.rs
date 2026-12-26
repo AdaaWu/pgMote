@@ -6,7 +6,7 @@ use pgmote_shared::{ApiError, AuthStage, AuthState, LoginRequest, PasswordChange
 
 use crate::{
     api,
-    ctx::{ctx, navigate},
+    ctx::{ctx, last_username, navigate},
     ui::{Brand, ErrorBox, Modal},
 };
 
@@ -50,7 +50,7 @@ pub fn Setup() -> impl IntoView {
                     password.set(String::new());
                     confirm.set(String::new());
                     navigate("/");
-                    ctx().stage.set(Some(state.state));
+                    ctx().signed(state);
                 }
                 Err(e) => error.set(Some(e)),
             }
@@ -76,7 +76,7 @@ pub fn Setup() -> impl IntoView {
                 <label>
                     {t("管理員密碼")}
                     <input type="password" autocomplete="new-password" minlength="12" maxlength="128" required bind:value=password />
-                    <small>{t("至少 12 個字元。連線密碼會用它衍生的金鑰加密，忘記就要重設。")}</small>
+                    <small>{t("至少 12 個字元，登入時的帳號是 admin。連線密碼會用它衍生的金鑰加密，忘記就要重設。")}</small>
                 </label>
                 <label>
                     {t("再輸入一次")}
@@ -95,6 +95,9 @@ pub fn Setup() -> impl IntoView {
 pub fn Login() -> impl IntoView {
     // 登出或登入過期後，不把上一個人寫的 SQL 留在瀏覽器
     crate::workspace::layout::forget();
+    let known = last_username();
+    let ask_name = known.is_empty();
+    let username = RwSignal::new(known);
     let password = RwSignal::new(String::new());
     let error = RwSignal::new(None::<ApiError>);
     let busy = RwSignal::new(false);
@@ -102,12 +105,12 @@ pub fn Login() -> impl IntoView {
     let submit = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
         busy.set(true);
-        let request = LoginRequest { username: "admin".into(), password: password.get_untracked() };
+        let request = LoginRequest { username: username.get_untracked(), password: password.get_untracked() };
         spawn_local(async move {
             match api::post::<_, AuthState>("/api/auth/login", &request).await {
                 Ok(state) => {
                     password.set(String::new());
-                    ctx().stage.set(Some(state.state));
+                    ctx().signed(state);
                 }
                 Err(e) => error.set(Some(e)),
             }
@@ -116,25 +119,38 @@ pub fn Login() -> impl IntoView {
     };
 
     view! {
-        <AuthCard title=t("登入") lead=t("輸入管理員密碼，解開已儲存的連線。")>
+        <AuthCard title=t("登入") lead=t("輸入帳號與密碼，解開已儲存的連線。")>
             <form on:submit=submit>
                 <label>
-                    {t("管理員密碼")}
-                    <input type="password" autocomplete="current-password" autofocus required bind:value=password />
+                    {t("帳號")}
+                    <input
+                        type="text"
+                        autocomplete="username"
+                        autocapitalize="none"
+                        spellcheck="false"
+                        maxlength="32"
+                        autofocus=ask_name
+                        required
+                        bind:value=username
+                    />
+                </label>
+                <label>
+                    {t("密碼")}
+                    <input type="password" autocomplete="current-password" autofocus=!ask_name required bind:value=password />
                 </label>
                 <ErrorBox error=error />
                 <button class="btn primary" type="submit" disabled=move || busy.get()>
                     {move || if busy.get() { t("驗證中…") } else { t("登入") }}
                 </button>
-                <p class="muted small">{t("忘記密碼：在主機上執行 pgmote reset-admin。")}</p>
+                <p class="muted small">{t("忘記密碼請找管理員重設；管理員自己忘記時，在主機上執行 pgmote reset-admin。")}</p>
             </form>
         </AuthCard>
     }
 }
 
-/// 變更管理員密碼的對話框
+/// 輸入目前與新的密碼；成功後伺服器會登出這個帳號的所有瀏覽器
 #[component]
-pub fn PasswordDialog(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
+fn PasswordForm(#[prop(into)] on_cancel: Callback<()>, cancel: &'static str) -> impl IntoView {
     let current = RwSignal::new(String::new());
     let new = RwSignal::new(String::new());
     let confirm = RwSignal::new(String::new());
@@ -152,7 +168,7 @@ pub fn PasswordDialog(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
             PasswordChangeRequest { current_password: current.get_untracked(), new_password: new.get_untracked() };
         spawn_local(async move {
             match api::post::<_, AuthState>("/api/auth/password", &request).await {
-                Ok(state) => ctx().stage.set(Some(state.state)),
+                Ok(state) => ctx().signed(state),
                 Err(e) => {
                     error.set(Some(e));
                     busy.set(false);
@@ -162,32 +178,51 @@ pub fn PasswordDialog(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
     };
 
     view! {
-        <Modal title=t("變更管理員密碼") guide=&crate::guide::PASSWORD on_close=on_close>
-            <form on:submit=submit>
-                <p class="notice warn">{t("變更後所有瀏覽器都會被登出，已開啟的資料庫連線會關閉。")}</p>
-                <label>
-                    {t("目前的密碼")}
-                    <input type="password" autocomplete="current-password" required bind:value=current />
-                </label>
-                <label>
-                    {t("新密碼")}
-                    <input type="password" autocomplete="new-password" minlength="12" maxlength="128" required bind:value=new />
-                </label>
-                <label>
-                    {t("再輸入一次新密碼")}
-                    <input type="password" autocomplete="new-password" required bind:value=confirm />
-                </label>
-                <ErrorBox error=error />
-                <div class="actions">
-                    <button class="btn" type="button" on:click=move |_| on_close.run(())>
-                        {t("取消")}
-                    </button>
-                    <button class="btn primary" type="submit" disabled=move || busy.get()>
-                        {t("變更密碼")}
-                    </button>
-                </div>
-            </form>
+        <form on:submit=submit>
+            <label>
+                {t("目前的密碼")}
+                <input type="password" autocomplete="current-password" autofocus required bind:value=current />
+            </label>
+            <label>
+                {t("新密碼")}
+                <input type="password" autocomplete="new-password" minlength="12" maxlength="128" required bind:value=new />
+                <small>{t("至少 12 個字元。")}</small>
+            </label>
+            <label>
+                {t("再輸入一次新密碼")}
+                <input type="password" autocomplete="new-password" required bind:value=confirm />
+            </label>
+            <ErrorBox error=error />
+            <div class="actions">
+                <button class="btn" type="button" on:click=move |_| on_cancel.run(())>
+                    {cancel}
+                </button>
+                <button class="btn primary" type="submit" disabled=move || busy.get()>
+                    {t("變更密碼")}
+                </button>
+            </div>
+        </form>
+    }
+}
+
+/// 變更自己密碼的對話框
+#[component]
+pub fn PasswordDialog(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
+    view! {
+        <Modal title=t("變更密碼") guide=&crate::guide::PASSWORD on_close=on_close>
+            <p class="notice warn">{t("變更後你在所有瀏覽器都會被登出，已開啟的資料庫連線會關閉。")}</p>
+            <PasswordForm on_cancel=on_close cancel=t("取消") />
         </Modal>
+    }
+}
+
+/// 第一次用管理員給的密碼登入時，先換成自己的密碼
+#[component]
+pub fn FirstPassword() -> impl IntoView {
+    view! {
+        <AuthCard title=t("設定你自己的密碼") lead=t("目前的密碼是管理員設的。換成只有你知道的密碼，再用新密碼登入就能開始使用。")>
+            <PasswordForm on_cancel=move |_| logout() cancel=t("登出") />
+        </AuthCard>
     }
 }
 
@@ -195,6 +230,6 @@ pub fn PasswordDialog(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
 pub fn logout() {
     spawn_local(async move {
         let _ = api::post::<_, AuthState>("/api/auth/logout", &pgmote_shared::Empty {}).await;
-        ctx().stage.set(Some(AuthStage::LoginRequired));
+        ctx().signed(AuthState { state: AuthStage::LoginRequired, user: None });
     });
 }

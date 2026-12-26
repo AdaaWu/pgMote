@@ -3,12 +3,14 @@
 use crate::i18n::{status_text, t, tf};
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{
-    ApiError, DatabaseItem, IndexItem, Items, KindCount, LinkInfo, ObjectItem, RoleItem, SchemaItem, SearchResult,
+    ApiError, DatabaseItem, IndexItem, Items, KindCount, LinkInfo, ObjectItem, Permission, RoleItem, SchemaItem,
+    SearchResult,
 };
 
 use super::{ObjectRef, TabKind, Ws};
 use crate::{
     api::{self, ApiResult},
+    ctx::can,
     icons::{Icon, KindIcon},
 };
 
@@ -746,14 +748,16 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
                     <Icon name="create" />
                     {t("建立")}
                 </button>
-                <button
-                    data-tour-node="link-wizard"
-                    title=t("建立使用者、授權資料庫並產生存取規則")
-                    on:click=move |_| ws.open_wizard(&stored.get_value())
-                >
-                    <Icon name="user_add" />
-                    {t("使用者")}
-                </button>
+                {can(Permission::HbaApply).then(|| view! {
+                    <button
+                        data-tour-node="link-wizard"
+                        title=t("建立使用者、授權資料庫並產生存取規則")
+                        on:click=move |_| ws.open_wizard(&stored.get_value())
+                    >
+                        <Icon name="user_add" />
+                        {t("使用者")}
+                    </button>
+                })}
                 <button
                     data-tour-node="link-hba"
                     title=t("檢視伺服器的存取規則（pg_hba.conf）")

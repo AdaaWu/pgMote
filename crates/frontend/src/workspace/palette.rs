@@ -2,10 +2,10 @@
 
 use crate::i18n::{t, tf};
 use leptos::{prelude::*, task::spawn_local};
-use pgmote_shared::{LinkInfo, SearchResult};
+use pgmote_shared::{LinkInfo, Permission, SearchResult};
 
 use super::{ObjectRef, Ws, object_view::kind_label};
-use crate::{api, ctx::navigate, icons::{Icon, KindIcon}, pages::shell::PAGES, prefs::Prefs};
+use crate::{api, ctx::{can, navigate}, icons::{Icon, KindIcon}, pages::shell::pages, prefs::Prefs};
 
 /// 選到之後要做的事
 #[derive(Clone)]
@@ -69,15 +69,17 @@ fn commands(ws: Ws) -> Vec<Item> {
     }
     for link in links {
         items.push(command("rules", tf("存取規則 @ {0}", &[&link.name]), t("唯讀檢視"), Action::Hba(link.clone())));
-        items.push(command("user_add", tf("新增使用者 @ {0}", &[&link.name]), t("新增使用者與存取規則"), Action::Wizard(link)));
+        if can(Permission::HbaApply) {
+            items.push(command("user_add", tf("新增使用者 @ {0}", &[&link.name]), t("新增使用者與存取規則"), Action::Wizard(link)));
+        }
     }
     items.push(command("moon", t("主題：深色"), t("偏好設定"), Action::Theme("dark")));
     items.push(command("sun", t("主題：淺色"), t("偏好設定"), Action::Theme("light")));
     items.push(command("auto", t("主題：跟隨系統"), t("偏好設定"), Action::Theme("system")));
     items.push(command("settings", t("偏好設定"), t("主題、查詢列數上限"), Action::Settings));
-    for (group, pages) in PAGES {
-        for (path, icon, label) in *pages {
-            items.push(command(*icon, t(label), t(group), Action::Page(path)));
+    for (group, pages) in pages() {
+        for (path, icon, label, _) in pages {
+            items.push(command(icon, t(label), t(group), Action::Page(path)));
         }
     }
     items

@@ -2,10 +2,11 @@
 
 use crate::i18n::{t, tf, server_text};
 use leptos::{prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, Empty, MonitorActivity, MonitorStats, ServerLog, SessionActionResult};
+use pgmote_shared::{ApiError, Empty, MonitorActivity, MonitorStats, Permission, ServerLog, SessionActionResult};
 
 use crate::{
     api,
+    ctx::can,
     icons::Icon,
     ui::{ErrorBox, bytes, local_time, number},
 };
@@ -338,7 +339,7 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
                                             <td class="mono small">{s.query_start.as_deref().map(local_time).unwrap_or_default()}</td>
                                             <td class="mono small query-cell" title=s.query.clone().unwrap_or_default()>{s.query.clone().unwrap_or_default()}</td>
                                             <td class="row-actions">
-                                                {(client_backend && !s.is_self).then(|| {
+                                                {(client_backend && !s.is_self && can(Permission::ServerOps)).then(|| {
                                                     view! {
                                                         <button class="btn small" on:click=move |_| signal(pid, "cancel")>{t("取消語句")}</button>
                                                         {move || {

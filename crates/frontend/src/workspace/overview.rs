@@ -2,12 +2,12 @@
 
 use crate::i18n::{t, tf};
 use leptos::{prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, DatabaseItem, DbOverview, Finding, Items, LinkInfo, TableStat};
+use pgmote_shared::{ApiError, DatabaseItem, DbOverview, Finding, Items, LinkInfo, Permission, TableStat};
 
 use super::{ObjectRef, SideRequest, Ws, object_view::kind_label};
 use crate::{
     api,
-    ctx::navigate,
+    ctx::{can, navigate},
     guide::{PageGuide, WORKSPACE},
     icons::{Icon, KindIcon},
     ui::{ErrorBox, bytes, local_time, measured, number},
@@ -436,14 +436,26 @@ fn Facts(found: DbOverview) -> impl IntoView {
 #[component]
 fn Welcome() -> impl IntoView {
     let ws = expect_context::<Ws>();
+    let manage = || can(Permission::ConnectionsManage);
+    let title = move || match (ws.connections.with(Vec::is_empty), manage()) {
+        (true, true) => t("連上你的第一個資料庫"),
+        (true, false) => t("還沒有可以用的連線"),
+        _ => t("選一條連線開始"),
+    };
     view! {
         <section class="page welcome">
             <div class="page-title">
-                <h1>{move || if ws.connections.with(Vec::is_empty) { t("連上你的第一個資料庫") } else { t("選一條連線開始") }}</h1>
+                <h1>{title}</h1>
                 <PageGuide guide=&WORKSPACE />
             </div>
             <Show when=move || ws.connections.with(Vec::is_empty)>
-                <p class="muted">{t("填主機、帳號與密碼就能連上；連不上時會告訴你卡在哪一步、怎麼修。")}</p>
+                <p class="muted">
+                    {move || if manage() {
+                        t("填主機、帳號與密碼就能連上；連不上時會告訴你卡在哪一步、怎麼修。")
+                    } else {
+                        t("你的角色不能新增連線，請管理員調整你的角色。")
+                    }}
+                </p>
             </Show>
             <div class="conn-cards">
                 <For each=move || ws.connections.get() key=|c| (c.id, c.updated_at.clone()) let:connection>
@@ -458,16 +470,18 @@ fn Welcome() -> impl IntoView {
                         }
                     }
                 </For>
-                <button class="conn-card add" on:click=move |_| ws.request.set(Some(SideRequest::New))>
-                    <Icon name="add" />
-                    <strong>{t("新增連線")}</strong>
-                    <span class="muted">{t("存起來，下次一鍵連上")}</span>
-                </button>
-                <button class="conn-card add" on:click=move |_| ws.request.set(Some(SideRequest::Temp))>
-                    <Icon name="clock" />
-                    <strong>{t("臨時連線")}</strong>
-                    <span class="muted">{t("只用這一次，不留下帳密")}</span>
-                </button>
+                <Show when=manage>
+                    <button class="conn-card add" on:click=move |_| ws.request.set(Some(SideRequest::New))>
+                        <Icon name="add" />
+                        <strong>{t("新增連線")}</strong>
+                        <span class="muted">{t("存起來，下次一鍵連上")}</span>
+                    </button>
+                    <button class="conn-card add" on:click=move |_| ws.request.set(Some(SideRequest::Temp))>
+                        <Icon name="clock" />
+                        <strong>{t("臨時連線")}</strong>
+                        <span class="muted">{t("只用這一次，不留下帳密")}</span>
+                    </button>
+                </Show>
             </div>
         </section>
     }
@@ -567,10 +581,12 @@ pub fn Overview() -> impl IntoView {
                                     <Icon name="erd" />
                                     {t("看關聯圖")}
                                 </button>
-                                <button class="btn" on:click=move |_| navigate("/backups")>
-                                    <Icon name="backup" />
-                                    {t("備份")}
-                                </button>
+                                {can(Permission::Backup).then(|| view! {
+                                    <button class="btn" on:click=move |_| navigate("/backups")>
+                                        <Icon name="backup" />
+                                        {t("備份")}
+                                    </button>
+                                })}
                                 <button class="icon-btn" title=t("重新整理") aria-label=t("重新整理") on:click=move |_| load()>
                                     <Icon name="refresh" />
                                 </button>

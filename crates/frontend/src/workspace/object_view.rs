@@ -4,8 +4,8 @@ use crate::i18n::{t, tf, sql_comments};
 use crate::icons::KindIcon;
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{
-    ApiError, DdlApplied, Definition, Dependencies, DependencyItem, Empty, ObjectScript, RowCount, RowsRequest,
-    TableProfile, TableRows,
+    ApiError, DdlApplied, Definition, Dependencies, DependencyItem, Empty, ObjectScript, Permission, RowCount,
+    RowsRequest, TableProfile, TableRows,
 };
 
 use super::{
@@ -19,6 +19,7 @@ use super::{
 };
 use crate::{
     api,
+    ctx::can,
     pages::debugger::DebugStart,
     ui::{ErrorBox, Menu, copy_text, number},
 };
@@ -123,7 +124,7 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
     let counted = RwSignal::new(None::<RowCount>);
     let jump = RwSignal::new(None::<Jump>);
     let columns = RwSignal::new(None::<Vec<String>>);
-    let can_debug = object.kind == "function";
+    let can_debug = object.kind == "function" && can(Permission::Debugger);
     let object = StoredValue::new(object);
 
     let base = move || {

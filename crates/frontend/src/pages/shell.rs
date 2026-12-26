@@ -2,11 +2,11 @@
 
 use crate::i18n::t;
 use leptos::{ev, prelude::*, task::spawn_local};
-use pgmote_shared::AuthState;
+use pgmote_shared::{AuthState, Permission};
 
 use crate::{
     api,
-    ctx::{ctx, navigate},
+    ctx::{can, ctx, navigate},
     icons::Icon,
     pages::{
         audit::AuditView,
@@ -18,6 +18,7 @@ use crate::{
         jobs::JobsView,
         server::ServerView,
         terminal::TerminalView,
+        users::{UsersView, role_label},
     },
     prefs::{Prefs, PrefsDialog, load_flag, save_flag},
     tour::{Tour, TourOverlay},
@@ -25,24 +26,43 @@ use crate::{
     workspace::{Palette, Workspace, Ws},
 };
 
-/// 一個功能頁：路徑、圖示、名稱
-type Page = (&'static str, &'static str, &'static str);
+/// 一個功能頁：路徑、圖示、名稱、需要的權限
+type Page = (&'static str, &'static str, &'static str, Option<Permission>);
 
 /// 功能列的分組：組名與組內各頁
-pub const PAGES: &[(&str, &[Page])] = &[
-    ("資料", &[("/", "workspace", "工作區")]),
-    ("設計", &[("/erd", "erd", "關聯圖"), ("/compare", "compare", "結構比對")]),
-    ("開發", &[("/terminal", "terminal", "終端機"), ("/debugger", "debugger", "除錯器")]),
+const PAGES: &[(&str, &[Page])] = &[
+    ("資料", &[("/", "workspace", "工作區", None)]),
+    ("設計", &[("/erd", "erd", "關聯圖", None), ("/compare", "compare", "結構比對", None)]),
+    (
+        "開發",
+        &[
+            ("/terminal", "terminal", "終端機", Some(Permission::Terminal)),
+            ("/debugger", "debugger", "除錯器", Some(Permission::Debugger)),
+        ],
+    ),
     (
         "維運",
         &[
-            ("/server", "server", "伺服器"),
-            ("/backups", "backup", "備份還原"),
-            ("/jobs", "jobs", "背景程序"),
-            ("/audit", "audit", "稽核紀錄"),
+            ("/server", "server", "伺服器", None),
+            ("/backups", "backup", "備份還原", Some(Permission::Backup)),
+            ("/jobs", "jobs", "背景程序", None),
+            ("/audit", "audit", "稽核紀錄", Some(Permission::AuditView)),
+            ("/users", "users", "帳號與角色", Some(Permission::UsersManage)),
         ],
     ),
 ];
+
+/// 目前帳號看得到的頁，整組都看不到就不列那一組
+pub fn pages() -> Vec<(&'static str, Vec<Page>)> {
+    let allowed = |page: &&Page| page.3.is_none_or(can);
+    let groups = PAGES.iter().map(|(group, pages)| (*group, pages.iter().filter(allowed).copied().collect::<Vec<_>>()));
+    groups.filter(|(_, pages)| !pages.is_empty()).collect()
+}
+
+/// 這個路徑是目前帳號能看的頁
+pub fn page_allowed(path: &str) -> bool {
+    pages().iter().any(|(_, pages)| pages.iter().any(|page| page.0 == path))
+}
 
 const RAIL_KEY: &str = "pgmote.rail";
 
@@ -58,15 +78,15 @@ fn Rail() -> impl IntoView {
     };
     view! {
         <nav class="rail" class:slim=move || !open.get() data-tour="topbar-nav" aria-label=t("功能頁")>
-            {PAGES
-                .iter()
+            {pages()
+                .into_iter()
                 .map(|(group, pages)| {
                     view! {
                         <p class="rail-group">{t(group)}</p>
                         {pages
-                            .iter()
-                            .map(|(path, icon, label)| {
-                                let here = move || route.get() == *path;
+                            .into_iter()
+                            .map(|(path, icon, label, _)| {
+                                let here = move || route.get() == path;
                                 view! {
                                     <button
                                         class="rail-btn"
@@ -75,7 +95,7 @@ fn Rail() -> impl IntoView {
                                         title=move || (!open.get()).then(|| t(label))
                                         on:click=move |_| navigate(path)
                                     >
-                                        <Icon name=*icon />
+                                        <Icon name=icon />
                                         <span class="rail-label">{t(label)}</span>
                                     </button>
                                 }
@@ -140,20 +160,31 @@ fn AccountMenu(changing_password: RwSignal<bool>) -> impl IntoView {
         open.set(false);
         action(prefs, changing_password);
     };
+    let user = ctx().user;
+    let name = move || user.with(|user| user.as_ref().map(|user| user.display_name.clone()).unwrap_or_default());
+    let who = move || {
+        user.with(|user| user.as_ref().map(|user| format!("{} · {}", user.username, role_label(&user.role_name))))
+    };
     view! {
         <div class="menu-anchor" on:mousedown=|event| event.stop_propagation()>
             <button
-                class="top-btn labeled"
+                class="top-btn labeled account"
                 data-tour="topbar-prefs"
+                title=t("你的帳號與設定")
                 aria-haspopup="menu"
                 aria-expanded=move || open.get().to_string()
                 on:click=move |_| open.update(|value| *value = !*value)
             >
-                <Icon name="settings" />
-                <span>{t("設定")}</span>
+                <Icon name="role" />
+                <span class="account-name">{name}</span>
             </button>
             <Show when=move || open.get()>
                 <div class="menu" role="menu">
+                    <p class="menu-head">
+                        <strong>{name}</strong>
+                        <span class="muted">{who}</span>
+                    </p>
+                    <hr />
                     <button class="menu-item" role="menuitem" on:click=move |_| pick(|prefs, _| prefs.dialog.set(true))>
                         <Icon name="settings" />
                         {t("偏好設定")}
@@ -183,7 +214,9 @@ fn report_activity() {
         }
         last.set_value(now);
         spawn_local(async {
-            let _ = api::get::<AuthState>("/api/auth/state").await;
+            if let Ok(state) = api::get::<AuthState>("/api/auth/state").await {
+                ctx().signed(state);
+            }
         });
     };
     let typed = window_event_listener(ev::keydown, move |_| active());
@@ -205,11 +238,11 @@ pub fn Shell() -> impl IntoView {
     provide_context(Debugs::new());
     report_activity();
     let tour = Tour::new();
-    let on = move |path: &'static str| move || route.get() == path;
+    let on = move |path: &'static str| move || route.get() == path && page_allowed(path);
 
     Effect::new(move |_| {
         let path = route.get();
-        if !PAGES.iter().any(|(_, pages)| pages.iter().any(|(known, ..)| *known == path)) {
+        if !page_allowed(&path) {
             navigate("/");
         }
     });
@@ -243,6 +276,11 @@ pub fn Shell() -> impl IntoView {
                     <Show when=on("/audit")>
                         <div class="shell-pane">
                             <AuditView />
+                        </div>
+                    </Show>
+                    <Show when=on("/users")>
+                        <div class="shell-pane">
+                            <UsersView />
                         </div>
                     </Show>
                     <Show when=on("/jobs")>

@@ -13,7 +13,7 @@ pub const MAIN: TourDef = TourDef {
         Step { target: "sidebar-conns", title: "開啟連線", body: "點一下連線名稱就會連上資料庫：下面出現依用途分類的物件樹，右邊出現這個資料庫的總覽。", act: Act::None },
         Step { target: "tab-overview", title: "總覽", body: "開啟連線後，這裡用地圖呈現整個資料庫：方塊越大資料越多，顏色越深讀取越多。點方塊就開啟那張表。", act: Act::None },
         Step { target: "topbar-nav", title: "切換功能頁", body: "左側功能列依用途分成「資料」「設計」「開發」「維運」。最下面的「收合」只留圖示。每頁第一次打開都有自己的教學。", act: Act::None },
-        Step { target: "topbar-prefs", title: "設定", body: "「偏好設定」可換語言與主題、設定查詢結果最多顯示幾列；變更密碼與登出也在這裡。", act: Act::None },
+        Step { target: "topbar-prefs", title: "你的帳號", body: "這裡顯示目前登入的帳號。點開後「偏好設定」可換語言與主題、設定查詢結果最多顯示幾列；變更密碼與登出也在這裡。", act: Act::None },
         Step { target: "topbar-tour", title: "教學目錄", body: "按這裡打開教學目錄：可以繼續完整導覽，或挑一章重看。每頁標題旁的 ⓘ 是說明手冊，滑過就顯示，點一下固定。", act: Act::None },
     ],
 };
@@ -51,9 +51,21 @@ pub const AUDIT: TourDef = TourDef {
     page: "/audit",
     trigger: Trigger::Route("/audit"),
     steps: &[
-        Step { target: "audit-filter", title: "挑事件種類", body: "用這個下拉選單只看一種事件，例如「登入」或「建立備份」；選「全部事件」會列出全部。", act: Act::None },
-        Step { target: "audit-list", title: "稽核清單", body: "每一列是一次操作，記錄時間、事件、成功或失敗、來源位址與連線。最新的在最上面。", act: Act::None },
+        Step { target: "audit-filter", title: "挑事件種類", body: "用這個下拉選單只看一種事件，例如「登入」或「建立備份」；左邊可以填帳號名稱，只看某個人的紀錄。", act: Act::None },
+        Step { target: "audit-list", title: "稽核清單", body: "每一列是一次操作，記錄時間、事件、成功或失敗、帳號、來源位址與連線。最新的在最上面。", act: Act::None },
         Step { target: "", title: "看更舊的紀錄", body: "清單超過一頁時，下方會出現「載入更舊的紀錄」。紀錄只能新增，不會記密碼、SQL 全文與查詢結果。", act: Act::None },
+    ],
+};
+
+pub const USERS: TourDef = TourDef {
+    key: "users",
+    title: "帳號與角色",
+    page: "/users",
+    trigger: Trigger::Route("/users"),
+    steps: &[
+        Step { target: "users-add", title: "讓別人也能登入", body: "按「新增帳號」填帳號名稱、角色與第一組密碼；對方第一次登入時會先換成自己的密碼。", act: Act::None },
+        Step { target: "users-list", title: "帳號清單", body: "每個帳號的角色、狀態、連線數與最後登入時間。右邊可以編輯、重設密碼、刪除，動作立刻生效。", act: Act::None },
+        Step { target: "users-roles", title: "角色決定能用什麼", body: "內建管理員、開發者、一般使用者三個角色；到「角色」分頁可以自己組合權限。資料能不能改由 PostgreSQL 的角色決定。", act: Act::None },
     ],
 };
 

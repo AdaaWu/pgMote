@@ -241,7 +241,7 @@ fn free_name(conn: &Connection, owner: i64, name: &str, from: &str) -> rusqlite:
     let mut candidate = name.to_owned();
     let mut number = 1;
     while statement.query_row(params![owner, candidate], |row| row.get::<_, bool>(0))? {
-        let suffix = if number == 1 { format!("（{from}）") } else { format!("（{from} {number}）") };
+        let suffix = if number == 1 { format!(" ({from})") } else { format!(" ({from} {number})") };
         let keep = NAME_LIMIT.saturating_sub(suffix.chars().count());
         candidate = name.chars().take(keep).collect::<String>() + &suffix;
         number += 1;

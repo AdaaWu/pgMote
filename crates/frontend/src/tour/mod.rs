@@ -9,10 +9,12 @@ mod workspace;
 
 use crate::i18n::{t, tf};
 use leptos::{ev, prelude::*};
+use pgmote_shared::Permission;
 use wasm_bindgen::JsCast;
 
 use crate::{
-    ctx::{ctx, navigate},
+    ctx::{can, ctx, navigate},
+    pages::shell::page_allowed,
     ui::Modal,
 };
 
@@ -51,13 +53,23 @@ pub struct TourDef {
     pub steps: &'static [Step],
 }
 
-/// 完整導覽的章節順序
+/// 教的是要有權限才看得到的分頁或按鈕時，沒有權限就不列
+fn tour_allowed(key: &str) -> bool {
+    match key {
+        "srv-ops" => can(Permission::ServerOps),
+        "srv-remote" | "ws-access" => can(Permission::HbaApply),
+        _ => true,
+    }
+}
+
+/// 完整導覽的章節順序；目前帳號看不到的頁不列
 fn chapters() -> Vec<&'static TourDef> {
     let mut all: Vec<&'static TourDef> = vec![&pages::MAIN];
     all.extend(workspace::CHAPTERS.iter().copied());
     all.extend([&pages::BACKUPS, &pages::JOBS, &pages::SERVER]);
     all.extend(server::CHAPTERS.iter().copied());
-    all.extend([&pages::ERD, &pages::COMPARE, &pages::TERMINAL, &pages::DEBUGGER, &pages::AUDIT]);
+    all.extend([&pages::ERD, &pages::COMPARE, &pages::TERMINAL, &pages::DEBUGGER, &pages::AUDIT, &pages::USERS]);
+    all.retain(|def| page_allowed(def.page) && tour_allowed(def.key));
     all
 }
 
@@ -430,8 +442,8 @@ pub fn TourOverlay(tour: Tour) -> impl IntoView {
 #[component]
 fn TourCatalog(tour: Tour) -> impl IntoView {
     let all = chapters();
-    let resume = full_progress();
     let total = all.len();
+    let resume = full_progress().filter(|chapter| *chapter < total);
     view! {
         <div class="tour-catalog">
             <p class="muted">{t("完整導覽會帶你依序走過全部功能，需要時自動切頁、開啟連線與物件；只做不改資料的動作。")}</p>

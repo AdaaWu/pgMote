@@ -21,7 +21,7 @@ use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{AuthStage, AuthState};
 
 use crate::pages::{
-    auth::{Login, Setup},
+    auth::{FirstPassword, Login, Setup},
     shell::Shell,
 };
 
@@ -47,11 +47,13 @@ fn Main() -> impl IntoView {
 
     spawn_local(async move {
         match api::get::<AuthState>("/api/auth/state").await {
-            Ok(state) => ctx.stage.set(Some(state.state)),
+            Ok(state) => ctx.signed(state),
             Err(e) => boot_error.set(Some(e.message)),
         }
     });
 
+    // 管理員設的密碼只能用來換成自己的，換好才進得去
+    let must_change = Memo::new(move |_| ctx.user.with(|user| user.as_ref().is_some_and(|user| user.must_change_password)));
     move || match ctx.stage.get() {
         None => view! {
             <main class="auth-page">
@@ -61,6 +63,7 @@ fn Main() -> impl IntoView {
         .into_any(),
         Some(AuthStage::SetupRequired) => view! { <Setup /> }.into_any(),
         Some(AuthStage::LoginRequired) => view! { <Login /> }.into_any(),
+        Some(AuthStage::Authenticated) if must_change.get() => view! { <FirstPassword /> }.into_any(),
         Some(AuthStage::Authenticated) => view! { <Shell /> }.into_any(),
     }
 }
