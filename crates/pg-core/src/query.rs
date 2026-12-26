@@ -160,6 +160,41 @@ pub async fn run(
     Outcome::Finished
 }
 
+/// 一個查詢的前幾列
+pub struct Table {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Option<String>>>,
+    /// 還有更多列沒有讀
+    pub truncated: bool,
+}
+
+/// 在唯讀交易中執行一個語句，逾時 30 秒；只讀前幾列，呼叫端用完要關閉連線
+pub async fn read_only(client: &Client, sql: &str, limits: Limits) -> Result<Table, Error> {
+    client.batch_execute("BEGIN READ ONLY; SET LOCAL statement_timeout = '30s'").await?;
+    // 準備語句只收一個語句，後面不能再接 COMMIT 之類的第二句
+    client.prepare(sql).await?;
+    let mut stream = Box::pin(client.simple_query_raw(sql).await?);
+    let mut table = Table { columns: Vec::new(), rows: Vec::new(), truncated: false };
+    while let Some(message) = stream.next().await {
+        match message? {
+            SimpleQueryMessage::RowDescription(columns) => {
+                table.columns = columns.iter().map(|column| column.name().to_owned()).collect();
+            }
+            SimpleQueryMessage::Row(_) if table.rows.len() as u64 >= limits.rows => {
+                table.truncated = true;
+                break;
+            }
+            SimpleQueryMessage::Row(row) => {
+                let value = |index| row.try_get(index).ok().flatten();
+                let short = |text: &str| cut(text, limits.cell_bytes).map_or_else(|| text.to_owned(), |text| text + "…");
+                table.rows.push((0..row.len()).map(|index| value(index).map(short)).collect());
+            }
+            _ => {}
+        }
+    }
+    Ok(table)
+}
+
 /// 探測目前的交易狀態
 pub async fn tx_state(client: &Client) -> Result<&'static str, Error> {
     match client.simple_query("SELECT now() <> statement_timestamp()").await {

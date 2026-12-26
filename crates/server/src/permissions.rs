@@ -44,6 +44,9 @@ fn rule(method: &Method, route: &str) -> Option<Rule> {
         ("PUT" | "DELETE", "/groups/{id}") => Needs(ConnectionsManage),
         ("GET" | "PUT", "/connections/{id}/shares") => Needs(ConnectionsShare),
         ("PUT", "/connections/{id}/my-credentials") => Login,
+        ("GET", "/connections/export") | ("POST", "/connections/import") => Needs(ConnectionsManage),
+        // 只用自己看得到的連線，查詢在唯讀交易中執行
+        ("POST", "/batch") => Login,
         ("GET" | "PUT" | "DELETE", "/connections/{id}/ssh") => Needs(ConnectionsManage),
 
         // 開臨時連線時另外檢查

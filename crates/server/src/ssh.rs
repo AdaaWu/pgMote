@@ -63,10 +63,10 @@ pub struct Profile {
 
 #[derive(Serialize)]
 pub struct SshInfo {
-    host: String,
-    port: u16,
-    username: String,
-    auth: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub auth: String,
     has_private_key: bool,
     has_passphrase: bool,
     has_password: bool,
@@ -166,7 +166,7 @@ pub async fn load(state: &AppState, id: i64) -> ApiResult<Option<Profile>> {
     }))
 }
 
-fn info(profile: &Profile) -> SshInfo {
+pub fn info(profile: &Profile) -> SshInfo {
     SshInfo {
         host: profile.host.clone(),
         port: profile.port,

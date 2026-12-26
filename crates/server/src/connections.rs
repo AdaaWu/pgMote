@@ -371,6 +371,18 @@ pub async fn list(
     Ok(Json(Items { items }))
 }
 
+/// 自己的全部連線
+pub fn mine(conn: &Connection, user: i64) -> rusqlite::Result<Vec<Row>> {
+    let sql = format!("SELECT {COLUMNS} FROM connections WHERE owner_user_id = ?1 ORDER BY name COLLATE NOCASE");
+    conn.prepare(&sql)?.query_map([user], read_row)?.collect()
+}
+
+/// 看得到的連線的編號與名稱
+pub fn names(conn: &Connection, user: i64) -> rusqlite::Result<Vec<(i64, String)>> {
+    let sql = format!("SELECT id, name FROM connections WHERE {VISIBLE}");
+    conn.prepare(&sql)?.query_map([user], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+}
+
 /// 整理並檢查要新增的連線
 pub fn prepare_new(account: &Account, input: ConnectionInput) -> ApiResult<ConnectionInput> {
     let input = normalize(input);

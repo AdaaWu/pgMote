@@ -5,10 +5,12 @@ mod assets;
 mod audit;
 mod auth;
 mod backup;
+mod batch;
 mod browser;
 mod clock;
 mod compare;
 pub mod config;
+mod conn_transfer;
 mod connections;
 mod create;
 mod crypto;
@@ -86,6 +88,9 @@ fn app(state: AppState) -> Router {
         .route("/snippets/{id}", put(history::update_snippet).delete(history::delete_snippet))
         .route("/connections", get(connections::list).post(connections::create))
         .route("/connections/test", post(connections::test))
+        .route("/connections/export", get(conn_transfer::export))
+        .route("/connections/import", post(conn_transfer::import))
+        .route("/batch", post(batch::run))
         .route("/connections/{id}", put(connections::update).delete(connections::delete))
         .route("/connections/{id}/meta", put(connections::set_meta))
         .route("/connections/{id}/shares", get(shares::list).put(shares::put))

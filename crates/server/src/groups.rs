@@ -34,6 +34,17 @@ pub fn is_mine(conn: &Connection, user: i64, id: i64) -> rusqlite::Result<bool> 
     })
 }
 
+/// 依名稱找分組，沒有就建立
+pub fn find_or_create(conn: &Connection, user: i64, name: &str) -> rusqlite::Result<i64> {
+    conn.execute(
+        "INSERT INTO connection_groups (user_id, name) VALUES (?1, ?2) ON CONFLICT (user_id, name) DO NOTHING",
+        params![user, name],
+    )?;
+    conn.query_row("SELECT id FROM connection_groups WHERE user_id = ?1 AND name = ?2", params![user, name], |row| {
+        row.get(0)
+    })
+}
+
 /// 自己的全部分組
 pub fn all(conn: &Connection, user: i64) -> rusqlite::Result<Vec<GroupInfo>> {
     let mut statement = conn.prepare("SELECT id, name FROM connection_groups WHERE user_id = ?1 ORDER BY name")?;
