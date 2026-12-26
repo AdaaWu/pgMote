@@ -21,7 +21,7 @@ use pgmote_core::{
     tokio_postgres::Client,
     transfer::{self, CopyOptions, Prepared},
 };
-use pgmote_shared::{QueryExportRequest, QueryExportTicket};
+use pgmote_shared::{Empty, QueryExportRequest, QueryExportTicket};
 use tokio::sync::mpsc;
 use serde::{Deserialize, Serialize};
 
@@ -44,11 +44,26 @@ pub struct CopyQuery {
     header: Option<bool>,
     delimiter: Option<String>,
     quote: Option<String>,
+    escape: Option<String>,
     null: Option<String>,
     encoding: Option<String>,
     /// 逗號分隔的欄位名稱
     columns: Option<String>,
     on_error: Option<String>,
+    default: Option<String>,
+    /// 以下三個都是逗號分隔的欄位名稱
+    force_quote: Option<String>,
+    force_not_null: Option<String>,
+    force_null: Option<String>,
+    log_verbosity: Option<String>,
+    reject_limit: Option<i64>,
+    /// 只檢查設定，不開始匯出
+    #[serde(default)]
+    check: bool,
+}
+
+fn names(list: Option<String>) -> Vec<String> {
+    list.unwrap_or_default().split(',').map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()).collect()
 }
 
 impl CopyQuery {
@@ -58,16 +73,17 @@ impl CopyQuery {
             header: self.header.unwrap_or(false),
             delimiter: self.delimiter,
             quote: self.quote,
+            escape: self.escape,
             null: self.null,
             encoding: self.encoding,
-            columns: self
-                .columns
-                .unwrap_or_default()
-                .split(',')
-                .map(|c| c.trim().to_owned())
-                .filter(|c| !c.is_empty())
-                .collect(),
+            columns: names(self.columns),
             on_error: self.on_error,
+            default: self.default,
+            force_quote: names(self.force_quote),
+            force_not_null: names(self.force_not_null),
+            force_null: names(self.force_null),
+            log_verbosity: self.log_verbosity,
+            reject_limit: self.reject_limit,
         }
     }
 }
@@ -121,9 +137,15 @@ pub async fn export(
     let canceller = connected.canceller();
     let notices = connected.notices;
     let client = connected.client;
+    let check = query.check;
     let options = query.options();
     let prepared = transfer::export(&client, oid, &options).await.map_err(op_error)?.ok_or_else(ApiErr::not_found)?;
-    let format = if options.format == "text" { "text" } else { "csv" };
+    if check {
+        // 語句先交給資料庫解析，權限與選項的錯誤在下載前就看得到
+        client.prepare(&prepared.sql).await.map_err(|e| ApiErr::pg(&e))?;
+        return Ok(Json(Empty {}).into_response());
+    }
+    let format = format_name(&options);
     download(&state, owner, ip, &link, &db, Source { client, notices, canceller }, prepared, format).await
 }
 
@@ -210,8 +232,16 @@ pub async fn query_export(
     let ticket = state.query_exports.take(&owner, &id).ok_or_else(ApiErr::not_found)?;
     let link = state.links.get(&owner, &ticket.link_id)?;
     let (source, prepared) = prepare_query(&link, &ticket.db, &ticket.sql, &ticket.options).await?;
-    let format = if ticket.options.format == "text" { "text" } else { "csv" };
+    let format = format_name(&ticket.options);
     download(&state, owner, ip, &link, &ticket.db, source, prepared, format).await
+}
+
+fn format_name(options: &CopyOptions) -> &'static str {
+    match options.format.as_str() {
+        "text" => "text",
+        "binary" => "binary",
+        _ => "csv",
+    }
 }
 
 /// 匯出用的專用連線
@@ -272,7 +302,11 @@ async fn download(
         }));
     let mut response = Body::from_stream(body).into_response();
     let headers = response.headers_mut();
-    let mime = if format == "csv" { "text/csv" } else { "text/plain" };
+    let mime = match format {
+        "csv" => "text/csv",
+        "binary" => "application/octet-stream",
+        _ => "text/plain",
+    };
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     headers.insert(header::CONTENT_DISPOSITION, disposition(&prepared.file_name));
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
