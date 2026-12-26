@@ -101,7 +101,7 @@ flowchart TD
 | 內容類型 | 寫入請求必須是 `application/json`；資料匯入端點另接受 `text/csv`、`text/plain`、`application/octet-stream`（來源檢查照常） |
 | 主機名稱 | 只比對主機名稱、不比對埠號。允許清單 = `localhost`、`127.0.0.1`、`::1`、監聽位址（非萬用位址時）、設定值 `allowed_hosts` |
 | 來源檢查 | `Origin` 存在時：主機名稱在允許清單，且主機與埠號等於 `Host`。`Origin` 不存在時：`Sec-Fetch-Site` 必須是 `same-origin`。兩者都不存在就拒絕 |
-| 公開清單 | 靜態檔、`GET /api/health`、`GET /api/auth/state`、`POST /api/auth/setup`、`POST /api/auth/login` |
+| 公開清單 | 靜態檔、`GET /api/health`、`GET /api/auth/state`、`POST /api/auth/setup`、`POST /api/auth/login`、`POST /api/auth/mfa` |
 | 用戶端位址 | 只取 TCP 對端位址，不採信任何轉送標頭 |
 
 所有回應都加的標頭：
@@ -141,8 +141,13 @@ flowchart TD
     P -- 否 --> P1[記一次失敗並寫稽核<br/>401 invalid_credentials]
     P -- 是 --> P2{帳號啟用中?}
     P2 -- 否 --> P1
-    P2 -- 是 --> Q[衍生 KEK 解開 DEK 放進記憶體<br/>清除密碼與 KEK<br/>失敗計數歸零]
-    Q --> R[建立登入狀態並設 cookie<br/>重讀帳號確認沒有被改過<br/>寫稽核] --> S[200]
+    P2 -- 是 --> Q[衍生 KEK 解開 DEK<br/>清除密碼與 KEK]
+    Q --> Q1{啟用了兩階段驗證?}
+    Q1 -- 是 --> Q2[設待驗證 cookie，10 分鐘有效<br/>回 mfa_required]
+    Q2 --> Q3[POST /api/auth/mfa] --> Q4{驗證碼正確?}
+    Q4 -- 否 --> Q5[記一次失敗並寫稽核<br/>401 invalid_code]
+    Q4 -- 是 --> R
+    Q1 -- 否 --> R[建立登入狀態並設 cookie<br/>重讀帳號確認沒有被改過<br/>失敗計數歸零、寫稽核] --> S[200]
 ```
 
 | 項目 | 規格 |
@@ -156,6 +161,7 @@ flowchart TD
 | 登入狀態識別 | 32 位元組亂數，cookie 放 base64url；伺服器只存它的 sha256 |
 | 逾時 | 閒置 30 分鐘、絕對 12 小時，兩者可設定 |
 | 同時登入狀態數 | 每個帳號上限 5，超過時作廢這個帳號最舊的一個 |
+| 待驗證 | cookie 名稱 `pgmote_mfa`，屬性同上，10 分鐘有效、最多試 5 次；只記在記憶體，不算登入狀態，其他端點一律視為未登入。每個帳號最多同時 5 個，超過時作廢最舊的 |
 | 帳號不存在或停用 | 照樣跑一次密碼雜湊，回應內容與時間都和密碼錯誤相同，不透露帳號存不存在 |
 
 登入、設定碼、變更密碼的失敗節流（以「位址＋帳號」計數）：
@@ -460,6 +466,23 @@ flowchart TD
 
 - `admin` 在建立資料檔時就有一筆，首次設定只是替它設密碼。舊版的管理員升級成 `admin`，密碼與 DEK 原樣沿用。
 
+### user_mfa
+
+| **欄位** | **型別** | **說明** |
+| --- | --- | --- |
+| user_id | INTEGER | 帳號；和 `method` 一起是主鍵，刪除帳號時一起刪除 |
+| method | TEXT | 目前只有 `totp` |
+| secret_enc | BLOB | 可空；驗證器密鑰，用 DEK 加密，關聯資料含帳號編號 |
+| last_step | INTEGER | 最後用掉的時間窗，同一組驗證碼不能用第二次 |
+| created_at | TEXT | 啟用時間 |
+
+### recovery_codes
+
+| **欄位** | **型別** | **說明** |
+| --- | --- | --- |
+| user_id | INTEGER | 帳號；和 `code_hash` 一起是主鍵，刪除帳號時一起刪除 |
+| code_hash | BLOB | 備用碼的 sha256；用過就刪除 |
+
 ### connections
 
 | **欄位** | **型別** | **說明** |
@@ -512,6 +535,8 @@ flowchart TD
 | `auth.locked` | 位址被鎖定 | 鎖定秒數 |
 | `auth.password_changed` | 變更密碼成功或失敗 | 無 |
 | `auth.reset` | 以指令重設管理員 | 無 |
+| `auth.mfa` | 驗證碼錯誤，或用備用碼登入 | 方式 |
+| `mfa.enabled`、`mfa.removed` | 啟用、移除自己的兩階段驗證；確認密碼時輸入錯誤也會記 | 方式 |
 | `user.created`、`user.updated`、`user.password_reset`、`user.deleted` | 管理帳號 | 對象的帳號名稱；修改時附欄位名稱，刪除時附連線轉給誰 |
 | `role.created`、`role.updated`、`role.deleted` | 管理角色 | 角色名稱 |
 | `connection.created` | 新增連線設定 | 無 |
@@ -623,6 +648,7 @@ flowchart TD
 | 403 | `origin_rejected` | 來源檢查未通過 |
 | 403 | `permission_denied` | 角色沒有這個功能的權限 |
 | 403 | `password_change_required` | 要先變更密碼；只能改密碼、登出、查登入階段 |
+| 403 | `mfa_setup_required` | 要先設定兩階段驗證；只能設定、改密碼、登出、查登入階段 |
 | 404 | `not_found` | 路徑或資源不存在 |
 | 409 | `conflict` | 名稱重複等狀態衝突 |
 | 413 | `body_too_large` | 請求內容超過上限 |
@@ -754,6 +780,11 @@ flowchart TD
 | 108 | PUT | `/api/users/{id}` | 修改顯示名稱、角色、停用（P5） | 37.6、37.7 |
 | 109 | POST | `/api/users/{id}/password` | 重設別人的密碼（P5） | 37.2 |
 | 110 | DELETE | `/api/users/{id}` | 刪除帳號，連線轉給別人或一起刪（P5） | 37.8 |
+| 114 | GET | `/api/me/mfa` | 自己的兩階段驗證狀態（P5） | 38.1 |
+| 115 | POST | `/api/me/mfa/totp` | 開始設定驗證器，回傳密鑰（P5） | 38.1 |
+| 116 | POST | `/api/me/mfa/totp/verify` | 用驗證碼確認並啟用（P5） | 38.1 |
+| 119 | DELETE | `/api/me/mfa/totp` | 移除驗證器（P5） | 38.10 |
+| 121 | POST | `/api/auth/mfa` | 登入的第二步：送出驗證碼（P5） | 38.1–38.6 |
 | 111 | GET | `/api/roles` | 角色與權限清單（P5） | 37.5 |
 | 112 | POST、PUT | `/api/roles`、`/api/roles/{id}` | 新增、修改自訂角色（P5） | 37.5、37.6 |
 | 113 | DELETE | `/api/roles/{id}` | 刪除自訂角色（P5） | 37.5 |
@@ -796,12 +827,12 @@ GET /api/health
 GET /api/auth/state
 ```
 
-**Response (200)**：`state` 為 `setup_required`、`login_required`、`authenticated` 之一；登入後附上 `user`，其他階段為 `null`。
+**Response (200)**：`state` 為 `setup_required`、`login_required`、`mfa_required`、`authenticated` 之一；登入後附上 `user`，其他階段為 `null`。`mfa_required` 另附 `methods`，內容為 `totp`、`recovery`；備用碼用完時只有 `totp`。
 
 ```json
 { "state": "authenticated",
   "user": { "id": 2, "username": "dev", "display_name": "開發", "role_name": "開發者",
-            "permissions": ["connections.manage", "backup", "terminal", "debugger"], "must_change_password": false } }
+            "permissions": ["connections.manage", "backup", "terminal", "debugger"], "must_change_password": false, "mfa_setup_required": false } }
 ```
 
 **狀態碼**：`200`
@@ -844,7 +875,7 @@ POST /api/auth/login
 { "username": "admin", "password": "correct horse battery staple" }
 ```
 
-**Response (200)**：同時設定登入 cookie；內容同端點 2。帳號不存在、停用、密碼錯誤都回同一個 401。
+**Response (200)**：同時設定登入 cookie；內容同端點 2。有啟用兩階段驗證時改設待驗證 cookie，`state` 為 `mfa_required`。帳號不存在、停用、密碼錯誤都回同一個 401。
 
 **狀態碼**：`200`／`401 invalid_credentials`／`409 conflict`（尚無管理員）／`429 locked`（形狀同端點 3）
 
@@ -2858,6 +2889,53 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 | 422 | 欄位格式；角色或轉移對象不存在 |
 | 423 | 記憶體中沒有 DEK |
 
+#### 114–121 兩階段驗證（P5）
+
+**用途**：密碼之外再驗一次。驗證器 App 的一次性密碼，外加 10 組備用碼；信箱驗證碼（117、118、120）與 QR 碼等套件核准後補上。
+
+**114 Response (200)**：
+
+```json
+{ "totp": true, "recovery_left": 9, "required": false }
+```
+
+**115 Request**：`{ "password": "…" }`；**Response (200)**：密鑰 10 分鐘內要確認，還沒確認前不影響登入。
+
+```json
+{ "secret": "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", "uri": "otpauth://totp/pgMote:dev?secret=…&issuer=pgMote" }
+```
+
+**116 Request**：`{ "code": "123456" }`；**Response (200)**：第一個啟用的方式才有備用碼，只會出現這一次。
+
+```json
+{ "recovery_codes": ["ABCD-EFGH-IJKL-MNOP"] }
+```
+
+**119 Request**：`{ "password": "…" }`；**Response (200)**：`{}`。備用碼一起刪除。
+
+**121 Request**：`{ "method": "totp", "code": "123456" }`，`method` 為 `totp`、`recovery`；**Response (200)**：內容同端點 2，設登入 cookie 並清掉待驗證 cookie。
+
+**業務邏輯**
+
+- 驗證碼照 RFC 6238：SHA-1、30 秒、6 位數，前後各容許一個時間窗；用過的時間窗記在資料庫，同一組碼不能再用。
+- 備用碼 10 組，每組 80 位元亂數，只存 sha256；用一組刪一組。
+- 密碼正確時不清失敗次數，驗證碼也通過才清，避免拿到密碼的人藉由重新登入無限猜碼。
+- 待驗證期間帳號被停用、改密碼、換角色、重設兩階段驗證，這次登入作廢。
+- 設定檔 `[auth] require_mfa = true` 時，沒設定的帳號登入後只能先設定。這時仍可移除後重新設定，換手機才不用找管理員；移除後立刻回到「只能設定」。
+- 端點 108 加 `reset_mfa`：管理員清掉別人的兩階段驗證並登出對方；不能用在自己身上。端點 106 的每一筆加 `mfa`，表示有沒有啟用。
+- `reset-admin` 一併清掉 admin 的兩階段驗證；DEK 找不回來時，所有帳號的驗證器設定也清掉，因為密鑰已經解不開。
+- 開發模式的自動登入遇到有啟用的帳號時不生效。
+
+**錯誤**
+
+| 狀態 | 情況 |
+| --- | --- |
+| 401 | `invalid_code` 驗證碼不對；`invalid_credentials` 密碼不對；`unauthenticated` 待驗證已過期或試滿 5 次 |
+| 404 | 沒有啟用卻要移除 |
+| 409 | 已經啟用；還沒開始設定或超過 10 分鐘；管理員重設自己的 |
+| 423 | 記憶體中沒有 DEK，解不開驗證器密鑰；改用備用碼 |
+| 429 | 失敗節流 |
+
 #### 128–134 分組、共用、匯入匯出、批次（P5）
 
 **用途**：連線多的時候分得清楚、能和同事共用、能從 pgAdmin 搬過來、能一次檢查多台。
@@ -3209,6 +3287,10 @@ enabled = false
 [files]
 # 每個帳號檔案空間的容量上限，備份檔也算在內
 quota = "50GiB"
+
+[auth]
+# 規定每個帳號都要啟用兩階段驗證
+require_mfa = false
 ```
 
 環境變數：
@@ -3780,6 +3862,22 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 37.12 | 沒有 `host.files` 的帳號用密碼檔或服務檔 | 新增、修改、測試、開啟都回 403，不讀取檔案 |
 | 37.13 | 不存在的帳號、停用的帳號、錯誤密碼登入 | 都是同樣的 401 與訊息，回應時間相近 |
 
+### 38 兩階段驗證（P5）
+
+| # | 操作 | 預期 |
+|---|---|---|
+| 38.1 | 啟用驗證器，登出再登入 | 拿到 10 組備用碼；登入要多一步驗證碼 |
+| 38.2 | 只通過密碼時呼叫其他端點 | 401 |
+| 38.3 | 同一組驗證碼用第二次 | 401 |
+| 38.4 | 用備用碼登入，再用同一組 | 第一次成功且剩餘數減 1；第二次 401 |
+| 38.5 | 用信箱驗證碼啟用與登入（待套件） | 都成功；超過 10 分鐘的碼 401 |
+| 38.6 | 連錯 5 次；中間重新輸入密碼 | 進入節流；重新輸入密碼不會讓次數歸零 |
+| 38.7 | 規定要啟用，沒設定的帳號登入 | 只能設定、改密碼、登出；設定完可以使用 |
+| 38.8 | 管理員重設 dev 的兩階段驗證 | dev 被登出，下次登入只要密碼 |
+| 38.9 | 搜尋資料庫檔 | 找不到驗證器密鑰與備用碼的明文 |
+| 38.10 | 移除時密碼錯誤；密碼正確 | 401 且仍啟用；移除成功，下次登入只要密碼 |
+| 38.11 | 待驗證期間密碼被管理員重設 | 送出正確驗證碼也登不進去 |
+
 ### 40 伺服器分組、共用、匯入匯出、批次（P5）
 
 | # | 輸入 | 預期輸出 |
@@ -3899,6 +3997,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-27 · Claude（44）（1 則）
+
+- 兩階段驗證（P5）：驗證器 App 與備用碼、端點 114 到 116、119、121、待驗證 cookie、`[auth] require_mfa`、驗收 38。
+  📍 [兩階段驗證](#114121-兩階段驗證p5)
 
 ### 2026-12-27 · Claude（43）（1 則）
 
