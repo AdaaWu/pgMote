@@ -190,6 +190,11 @@ impl Jobs {
         self.lock().get(id).filter(|job| &job.owner == owner).cloned().ok_or_else(ApiErr::not_found)
     }
 
+    /// 有背景程序在跑的登入狀態
+    pub fn busy_owners(&self) -> Vec<SessionId> {
+        self.lock().values().filter(|job| job.running()).map(|job| job.owner).collect()
+    }
+
     /// 登入狀態結束時取消並清除它的程序
     pub fn remove_owners(&self, ended: &[SessionId]) {
         let removed: Vec<Arc<Job>> = {

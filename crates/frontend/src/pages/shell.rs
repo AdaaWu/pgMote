@@ -1,9 +1,11 @@
 //! 登入後的外框：左側功能列、頂列與頁面切換
 
 use crate::i18n::t;
-use leptos::{ev, prelude::*};
+use leptos::{ev, prelude::*, task::spawn_local};
+use pgmote_shared::AuthState;
 
 use crate::{
+    api,
     ctx::{ctx, navigate},
     icons::Icon,
     pages::{
@@ -171,6 +173,27 @@ fn AccountMenu(changing_password: RwSignal<bool>) -> impl IntoView {
     }
 }
 
+/// 打字與點擊也算活動，每分鐘最多回報一次；否則寫很久的 SQL 會被當成閒置而登出
+fn report_activity() {
+    let last = StoredValue::new(js_sys::Date::now());
+    let active = move || {
+        let now = js_sys::Date::now();
+        if now - last.get_value() < 60_000.0 {
+            return;
+        }
+        last.set_value(now);
+        spawn_local(async {
+            let _ = api::get::<AuthState>("/api/auth/state").await;
+        });
+    };
+    let typed = window_event_listener(ev::keydown, move |_| active());
+    let clicked = window_event_listener(ev::mousedown, move |_| active());
+    on_cleanup(move || {
+        typed.remove();
+        clicked.remove();
+    });
+}
+
 #[component]
 pub fn Shell() -> impl IntoView {
     let route = ctx().route;
@@ -180,6 +203,7 @@ pub fn Shell() -> impl IntoView {
     provide_context(prefs);
     provide_context(ws);
     provide_context(Debugs::new());
+    report_activity();
     let tour = Tour::new();
     let on = move |path: &'static str| move || route.get() == path;
 

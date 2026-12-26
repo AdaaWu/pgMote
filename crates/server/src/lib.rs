@@ -184,7 +184,9 @@ fn spawn_background(state: AppState) {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         loop {
             tick.tick().await;
-            let expired = sweeper.auth().sweep(&sweeper.config);
+            let mut busy = sweeper.jobs.busy_owners();
+            busy.extend(sweeper.tabs.busy_owners());
+            let expired = sweeper.auth().sweep(&sweeper.config, &busy);
             sweeper.sessions_ended(&expired);
             sweeper.links.reap();
         }

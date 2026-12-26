@@ -58,7 +58,7 @@ pub fn BackupsView() -> impl IntoView {
 
     let load_files = move || {
         spawn_local(async move {
-            match api::get::<Items<BackupFile>>("/api/backups").await {
+            match api::poll::<Items<BackupFile>>("/api/backups").await {
                 Ok(list) => files.set(list.items),
                 Err(e) => error.set(Some(e)),
             }

@@ -48,7 +48,7 @@ pub fn JobsView() -> impl IntoView {
 
     let refresh = move || {
         spawn_local(async move {
-            match api::get::<Items<JobInfo>>("/api/jobs").await {
+            match api::poll::<Items<JobInfo>>("/api/jobs").await {
                 Ok(list) => {
                     jobs.set(list.items);
                     error.set(None);
@@ -56,7 +56,7 @@ pub fn JobsView() -> impl IntoView {
                 Err(e) => error.set(Some(e)),
             }
             if let Some(id) = selected.try_get_untracked().flatten() {
-                match api::get::<JobDetail>(&format!("/api/jobs/{}", api::enc(&id))).await {
+                match api::poll::<JobDetail>(&format!("/api/jobs/{}", api::enc(&id))).await {
                     Ok(found) => detail.set(Some(found)),
                     Err(_) => {
                         selected.set(None);

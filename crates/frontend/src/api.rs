@@ -57,6 +57,11 @@ pub async fn get<T: DeserializeOwned>(url: &str) -> ApiResult<T> {
     finish(Request::get(url).send().await).await
 }
 
+/// 畫面自己定時送的讀取，不算使用者的操作，不會延長登入狀態
+pub async fn poll<T: DeserializeOwned>(url: &str) -> ApiResult<T> {
+    finish(Request::get(url).header("X-PgMote-Poll", "1").send().await).await
+}
+
 async fn with_body<B: Serialize, T: DeserializeOwned>(
     builder: gloo_net::http::RequestBuilder,
     body: &B,

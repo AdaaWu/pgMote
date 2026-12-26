@@ -184,6 +184,11 @@ impl Tabs {
         self.lock().get(id).filter(|tab| &tab.owner == owner).cloned().ok_or_else(ApiErr::not_found)
     }
 
+    /// 有 SQL 正在執行的登入狀態
+    pub fn busy_owners(&self) -> Vec<SessionId> {
+        self.lock().values().filter(|tab| tab.busy.load(Ordering::Acquire)).map(|tab| tab.owner).collect()
+    }
+
     /// 移除符合條件的分頁；執行中的先送取消，連線在最後一個參照放掉時關閉
     pub fn remove_where(&self, matches: impl Fn(&Tab) -> bool) {
         let removed = {

@@ -148,8 +148,8 @@ impl Auth {
         self.dek.clone()
     }
 
-    /// 由 cookie 值找出未逾時的登入狀態，並更新最後活動時間
-    pub fn touch(&mut self, token: &str, config: &Config) -> Option<SessionId> {
+    /// 由 cookie 值找出未逾時的登入狀態；使用者的操作才更新最後活動時間
+    pub fn touch(&mut self, token: &str, config: &Config, active: bool) -> Option<SessionId> {
         let raw = crypto::b64url_decode(token)?;
         let id = crypto::sha256(&raw);
         let now = Instant::now();
@@ -159,7 +159,9 @@ impl Auth {
         {
             return None;
         }
-        session.last_seen = now;
+        if active {
+            session.last_seen = now;
+        }
         Some(id)
     }
 
@@ -195,9 +197,14 @@ impl Auth {
         ended
     }
 
-    /// 作廢逾時的登入狀態並清理節流紀錄
-    pub fn sweep(&mut self, config: &Config) -> Vec<SessionId> {
+    /// 作廢逾時的登入狀態並清理節流紀錄；busy 是還有工作在跑的登入狀態，不算閒置
+    pub fn sweep(&mut self, config: &Config, busy: &[SessionId]) -> Vec<SessionId> {
         let now = Instant::now();
+        for id in busy {
+            if let Some(session) = self.sessions.get_mut(id) {
+                session.last_seen = now;
+            }
+        }
         let expired = self
             .sessions
             .iter()

@@ -179,7 +179,7 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
 
     let tick = move || {
         spawn_local(async move {
-            match api::get::<MonitorStats>(&format!("{}/stats", base.get_value())).await {
+            match api::poll::<MonitorStats>(&format!("{}/stats", base.get_value())).await {
                 Ok(now) => {
                     // 等回應期間可能已經離開這頁
                     let Some(prev) = last.try_get_untracked() else { return };
@@ -199,7 +199,7 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
                 Err(e) => error.set(Some(e)),
             }
             let Some(base) = base.try_get_value() else { return };
-            if let Ok(found) = api::get::<MonitorActivity>(&format!("{base}/activity")).await {
+            if let Ok(found) = api::poll::<MonitorActivity>(&format!("{base}/activity")).await {
                 activity.set(Some(found));
             }
         });

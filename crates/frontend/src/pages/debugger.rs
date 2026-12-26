@@ -347,7 +347,7 @@ fn DebugPane(id: String) -> impl IntoView {
         let mut after = 0u64;
         while alive.try_get_untracked() == Some(true) {
             let url = format!("/api/debug/{}?after={after}", api::enc(&id.get_value()));
-            let result = api::get::<DebugState>(&url).await;
+            let result = api::poll::<DebugState>(&url).await;
             if alive.try_get_untracked() != Some(true) {
                 return;
             }

@@ -104,7 +104,9 @@ fn check(state: &AppState, req: &mut Request) -> Result<(), ApiErr> {
         }
     }
 
-    let session = cookie_value(headers, COOKIE_NAME).and_then(|token| state.auth().touch(token, &state.config));
+    // 畫面定時送的讀取不延長登入狀態，開著監控頁離開座位也會逾時
+    let active = !headers.contains_key("x-pgmote-poll");
+    let session = cookie_value(headers, COOKIE_NAME).and_then(|token| state.auth().touch(token, &state.config, active));
     req.extensions_mut().insert(CurrentSession(session));
     match session {
         Some(id) => {

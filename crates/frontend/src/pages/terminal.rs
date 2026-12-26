@@ -298,7 +298,7 @@ fn TerminalPane(
         let mut ended_reads = 0;
         while alive.try_get_untracked() == Some(true) {
             let url = format!("/api/terminals/{}/output?after={after}", api::enc(&poll_id));
-            let result = api::get::<TerminalOutput>(&url).await;
+            let result = api::poll::<TerminalOutput>(&url).await;
             if alive.try_get_untracked() != Some(true) {
                 return;
             }
