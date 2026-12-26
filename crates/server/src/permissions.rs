@@ -1,0 +1,117 @@
+//! 端點與權限的對照表；新增端點時要在這裡分類，沒列到的一律拒絕
+
+use axum::http::Method;
+use pgmote_shared::Permission;
+
+use crate::{
+    auth::Account,
+    error::{ApiErr, ApiResult},
+};
+
+#[derive(Debug, Clone, Copy)]
+enum Rule {
+    /// 登入就能用；資料能不能改由 PostgreSQL 的角色決定
+    Login,
+    Needs(Permission),
+}
+
+/// 路由樣式不含 `/api`；HEAD 和 GET 用同一條
+fn rule(method: &Method, route: &str) -> Option<Rule> {
+    use Permission::*;
+    use Rule::{Login, Needs};
+
+    let method = if method == Method::HEAD { "GET" } else { method.as_str() };
+    Some(match (method, route) {
+        ("POST", "/auth/logout" | "/auth/password") => Login,
+        ("GET" | "PUT", "/preferences") => Login,
+        ("GET" | "DELETE", "/history") => Login,
+        ("GET" | "POST", "/snippets") => Login,
+        ("PUT" | "DELETE", "/snippets/{id}") => Login,
+
+        ("GET", "/users" | "/roles") => Needs(UsersManage),
+        ("POST", "/users" | "/users/{id}/password" | "/roles") => Needs(UsersManage),
+        ("PUT" | "DELETE", "/users/{id}" | "/roles/{id}") => Needs(UsersManage),
+        ("GET", "/audit") => Needs(AuditView),
+
+        // 測試已儲存的連線登入就能用；帶未儲存的內容時另外檢查
+        ("GET", "/connections") | ("POST", "/connections/test") => Login,
+        ("POST", "/connections" | "/connections/{id}/ssh/probe" | "/connections/{id}/ssh/trust") => {
+            Needs(ConnectionsManage)
+        }
+        ("PUT" | "DELETE", "/connections/{id}") => Needs(ConnectionsManage),
+        ("GET" | "PUT" | "DELETE", "/connections/{id}/ssh") => Needs(ConnectionsManage),
+
+        // 開臨時連線時另外檢查
+        ("GET" | "POST", "/links") | ("DELETE", "/links/{lid}") => Login,
+
+        ("GET", "/links/{lid}/databases" | "/links/{lid}/roles") => Login,
+        ("GET", "/links/{lid}/db/{db}/schemas" | "/links/{lid}/db/{db}/schemas/{oid}/objects") => Login,
+        ("GET", "/links/{lid}/db/{db}/tables/{oid}/indexes" | "/links/{lid}/db/{db}/tables/{oid}/profile") => Login,
+        ("GET", "/links/{lid}/db/{db}/objects/{kind}/{oid}/definition") => Login,
+        ("GET", "/links/{lid}/db/{db}/objects/{kind}/{oid}/dependencies") => Login,
+        ("GET", "/links/{lid}/db/{db}/objects/{kind}/{oid}/stats") => Login,
+        ("GET", "/links/{lid}/db/{db}/objects/{kind}/{oid}/script") => Login,
+        ("GET", "/links/{lid}/db/{db}/search" | "/links/{lid}/db/{db}/completion") => Login,
+        ("GET", "/links/{lid}/db/{db}/overview" | "/links/{lid}/db/{db}/counts") => Login,
+        ("GET", "/links/{lid}/db/{db}/list") | ("POST", "/compare") => Login,
+
+        ("POST", "/links/{lid}/db/{db}/tables/{oid}/count" | "/links/{lid}/db/{db}/tables/{oid}/rows") => Login,
+        ("POST", "/links/{lid}/db/{db}/tables/{oid}/edits" | "/links/{lid}/db/{db}/editable") => Login,
+        ("POST", "/links/{lid}/db/{db}/create/preview" | "/links/{lid}/db/{db}/create/apply") => Login,
+        ("POST", "/links/{lid}/db/{db}/ddl/preview" | "/links/{lid}/db/{db}/ddl/apply") => Login,
+        ("POST", "/links/{lid}/db/{db}/ddl/job") => Login,
+        ("GET", "/links/{lid}/db/{db}/erd") => Login,
+        ("POST", "/links/{lid}/db/{db}/erd/sql" | "/links/{lid}/db/{db}/erd/apply") => Login,
+        ("GET", "/links/{lid}/db/{db}/tables/{oid}/export") => Login,
+        ("POST", "/links/{lid}/db/{db}/tables/{oid}/import" | "/links/{lid}/db/{db}/query-exports") => Login,
+        ("GET", "/query-exports/{id}") => Login,
+
+        ("POST", "/links/{lid}/tabs") | ("GET", "/tabs" | "/tabs/{tid}/notifications") => Login,
+        ("DELETE", "/tabs/{tid}") | ("PUT", "/tabs/{tid}/autocommit") => Login,
+        ("POST", "/tabs/{tid}/execute" | "/tabs/{tid}/cancel" | "/tabs/{tid}/explain" | "/tabs/{tid}/tx") => Login,
+
+        ("GET", "/jobs" | "/jobs/{id}" | "/tools") => Login,
+        ("DELETE", "/jobs/{id}") | ("POST", "/jobs/{id}/cancel") => Login,
+
+        // 清單只列自己開的，沒有權限的人看到的是空的
+        ("GET", "/terminals") => Login,
+        ("POST", "/links/{lid}/terminals" | "/terminals/{id}/input") => Needs(Terminal),
+        ("GET", "/terminals/{id}/output") | ("DELETE", "/terminals/{id}") => Needs(Terminal),
+
+        ("GET", "/debug" | "/links/{lid}/db/{db}/debugger/status") => Login,
+        ("POST", "/links/{lid}/db/{db}/debug" | "/debug/{id}/command") => Needs(Debugger),
+        ("GET" | "DELETE", "/debug/{id}") => Needs(Debugger),
+
+        ("GET" | "POST", "/backups") | ("GET" | "DELETE", "/backups/{name}") => Needs(Backup),
+        ("POST", "/links/{lid}/backup" | "/links/{lid}/restore") => Needs(Backup),
+
+        ("GET", "/links/{lid}/monitor/stats" | "/links/{lid}/monitor/activity") => Login,
+        ("GET", "/links/{lid}/monitor/log" | "/links/{lid}/monitor/replication") => Login,
+        ("GET", "/links/{lid}/server/status" | "/links/{lid}/settings") => Login,
+        ("POST", "/links/{lid}/monitor/sessions/{pid}/{action}") => Needs(ServerOps),
+        ("POST", "/links/{lid}/server/reload" | "/links/{lid}/server/restore-point") => Needs(ServerOps),
+        ("POST", "/links/{lid}/server/replay" | "/links/{lid}/server/password") => Needs(ServerOps),
+        ("POST", "/links/{lid}/settings/preview" | "/links/{lid}/settings/apply") => Needs(ServerOps),
+
+        // 規則清單是用 SQL 讀的；規則檔與遠端設定檔是主機上的檔案
+        ("GET", "/links/{lid}/hba") | ("POST", "/links/{lid}/wizard/preview") => Login,
+        ("GET", "/links/{lid}/hba/file" | "/links/{lid}/remote/{file}") => Needs(HbaApply),
+        ("POST", "/links/{lid}/hba/preview" | "/links/{lid}/hba/apply" | "/links/{lid}/hba/insert") => Needs(HbaApply),
+        ("POST", "/links/{lid}/remote/{file}/preview" | "/links/{lid}/remote/{file}/apply") => Needs(HbaApply),
+        ("POST", "/links/{lid}/wizard/apply") => Needs(HbaApply),
+
+        _ => return None,
+    })
+}
+
+/// 這個帳號能不能用這個端點
+pub fn check(account: &Account, method: &Method, route: &str) -> ApiResult<()> {
+    match rule(method, route.strip_prefix("/api").unwrap_or(route)) {
+        Some(Rule::Login) => Ok(()),
+        Some(Rule::Needs(permission)) => account.require(permission),
+        None => {
+            eprintln!("權限表沒有這個端點，已拒絕：{method} {route}");
+            Err(ApiErr::not_classified())
+        }
+    }
+}

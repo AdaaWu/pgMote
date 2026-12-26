@@ -1,7 +1,7 @@
 //! 請求管線的各層檢查與回應標頭
 
 use axum::{
-    extract::{ConnectInfo, Request, State},
+    extract::{ConnectInfo, MatchedPath, Request, State},
     http::{
         HeaderMap, HeaderName, HeaderValue, Method, StatusCode,
         header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HOST, ORIGIN},
@@ -15,6 +15,7 @@ use crate::{
     config::TlsMode,
     error::ApiErr,
     net::ClientAddr,
+    permissions,
     state::AppState,
 };
 
@@ -118,6 +119,11 @@ fn check(state: &AppState, req: &mut Request) -> Result<(), ApiErr> {
         Some((id, account)) => {
             if account.must_change_password && !allowed_before_password_change(&method, &path) {
                 return Err(ApiErr::password_change_required());
+            }
+            // 沒有對到路由的請求接著會回 404，不必檢查
+            let route = req.extensions().get::<MatchedPath>().cloned();
+            if let Some(route) = route.filter(|_| !is_public(&method, &path)) {
+                permissions::check(&account, &method, route.as_str())?;
             }
             if let Some(who) = req.extensions_mut().get_mut::<Actor>() {
                 who.user = Some(account.id);

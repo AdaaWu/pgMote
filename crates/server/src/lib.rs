@@ -25,6 +25,7 @@ mod links;
 mod monitor;
 mod net;
 mod overview;
+mod permissions;
 mod preferences;
 mod server_ops;
 mod settings;

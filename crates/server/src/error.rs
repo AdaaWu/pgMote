@@ -32,6 +32,11 @@ impl ApiErr {
         Self::new(StatusCode::FORBIDDEN, "permission_denied", message)
     }
 
+    /// 端點沒有寫進權限表
+    pub fn not_classified() -> Self {
+        Self::new(StatusCode::FORBIDDEN, "permission_denied", "這個功能還沒有設定權限，已拒絕")
+    }
+
     pub fn password_change_required() -> Self {
         Self::new(StatusCode::FORBIDDEN, "password_change_required", "請先變更密碼")
     }
