@@ -649,6 +649,24 @@ fn publish_ok(publish: &[String]) -> OpResult<Option<String>> {
     Ok(Some(publish.join(", ")))
 }
 
+/// 發布的列條件、欄位清單與整個 schema 從 PostgreSQL 15 開始支援
+async fn publication_15(client: &Client, field: &'static str) -> OpResult<()> {
+    let version: i32 =
+        client.query_one("SELECT pg_catalog.current_setting('server_version_num')::int", &[]).await?.get(0);
+    if version < 150_000 { invalid(field, "需要 PostgreSQL 15 以上") } else { Ok(()) }
+}
+
+/// 已存在的 schema，回傳加引號的名稱
+async fn schema_ok(client: &Client, field: &'static str, name: &str) -> OpResult<String> {
+    let name = name.trim();
+    let quoted = name_ok(field, name)?;
+    let known: bool = client
+        .query_one("SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1::text)", &[&name])
+        .await?
+        .get(0);
+    if known { Ok(quoted) } else { invalid(field, format!("找不到 schema「{name}」")) }
+}
+
 /// 「名稱=值」逐行解析；值為空代表移除
 fn options_ok(lines: &[String]) -> OpResult<Vec<(String, String, Option<String>)>> {
     let mut list = Vec::new();
@@ -1389,42 +1407,105 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             };
             built(sql, format!("設定列層級安全{}", label(t)))
         }
-        DdlAction::CreatePublication { name, all_tables, tables, publish } => {
+        DdlAction::CreatePublication { name, all_tables, tables, schemas, publish, via_root } => {
             if target.is_some() {
                 return invalid("action", "這種物件不支援這個操作");
             }
             let quoted = name_ok("name", name)?;
             let mut sql = format!("CREATE PUBLICATION {quoted}");
             if *all_tables {
-                if !tables.is_empty() {
+                if !tables.is_empty() || !schemas.is_empty() {
                     return invalid("tables", "全部資料表時不用另外指定資料表");
                 }
                 sql.push_str(" FOR ALL TABLES");
-            } else if !tables.is_empty() {
-                let mut list = Vec::new();
-                for table in tables {
-                    list.push(table_ok(client, "tables", table).await?.0);
+            } else {
+                let mut parts = Vec::new();
+                if !tables.is_empty() {
+                    let mut list = Vec::new();
+                    for table in tables {
+                        list.push(table_ok(client, "tables", table).await?.0);
+                    }
+                    parts.push(format!("TABLE {}", list.join(", ")));
                 }
-                sql.push_str(&format!(" FOR TABLE {}", list.join(", ")));
+                if !schemas.is_empty() {
+                    publication_15(client, "schemas").await?;
+                    let mut list = Vec::new();
+                    for schema in schemas {
+                        list.push(schema_ok(client, "schemas", schema).await?);
+                    }
+                    parts.push(format!("TABLES IN SCHEMA {}", list.join(", ")));
+                }
+                if !parts.is_empty() {
+                    sql.push_str(&format!(" FOR {}", parts.join(", ")));
+                }
             }
+            let mut options = Vec::new();
             if let Some(publish) = publish_ok(publish)? {
-                sql.push_str(&format!(" WITH (publish = {})", literal(&publish)));
+                options.push(format!("publish = {}", literal(&publish)));
+            }
+            if *via_root {
+                options.push("publish_via_partition_root = true".into());
+            }
+            if !options.is_empty() {
+                sql.push_str(&format!(" WITH ({})", options.join(", ")));
             }
             sql.push(';');
             built(sql, format!("建立發布 {name}"))
         }
-        DdlAction::PublicationAddTable { table } | DdlAction::PublicationDropTable { table } => {
+        DdlAction::PublicationAddTable { table, columns, filter } => {
+            let t = need(target, &[Kind::Publication])?;
+            if t.subkind == "all" {
+                return invalid("action", "全部資料表的發布不能個別加入或移除資料表");
+            }
+            let (table, oid) = table_ok(client, "table", table).await?;
+            let mut sql = format!("ALTER PUBLICATION {} ADD TABLE {table}", t.name);
+            if !columns.is_empty() {
+                publication_15(client, "columns").await?;
+                sql.push_str(&format!(" ({})", columns_ok(client, "columns", oid, columns).await?));
+            }
+            if let Some(filter) = optional_expr("filter", filter.as_deref())? {
+                publication_15(client, "filter").await?;
+                sql.push_str(&format!(" WHERE ({filter})"));
+            }
+            built(format!("{sql};"), format!("加入資料表{}", label(t)))
+        }
+        DdlAction::PublicationDropTable { table } => {
             let t = need(target, &[Kind::Publication])?;
             if t.subkind == "all" {
                 return invalid("action", "全部資料表的發布不能個別加入或移除資料表");
             }
             let (table, _) = table_ok(client, "table", table).await?;
-            let (word, what) = if matches!(action, DdlAction::PublicationAddTable { .. }) {
-                ("ADD", "加入")
-            } else {
-                ("DROP", "移除")
-            };
-            built(format!("ALTER PUBLICATION {} {word} TABLE {table};", t.name), format!("{what}資料表{}", label(t)))
+            built(format!("ALTER PUBLICATION {} DROP TABLE {table};", t.name), format!("移除資料表{}", label(t)))
+        }
+        DdlAction::PublicationSchema { schema, remove } => {
+            let t = need(target, &[Kind::Publication])?;
+            if t.subkind == "all" {
+                return invalid("action", "全部資料表的發布不能個別加入或移除資料表");
+            }
+            publication_15(client, "schema").await?;
+            let schema = schema_ok(client, "schema", schema).await?;
+            let (word, what) = if *remove { ("DROP", "移除") } else { ("ADD", "加入") };
+            built(
+                format!("ALTER PUBLICATION {} {word} TABLES IN SCHEMA {schema};", t.name),
+                format!("{what} schema {}", label(t)),
+            )
+        }
+        DdlAction::PublicationOptions { publish, via_root } => {
+            let t = need(target, &[Kind::Publication])?;
+            let mut options = Vec::new();
+            if let Some(publish) = publish_ok(publish)? {
+                options.push(format!("publish = {}", literal(&publish)));
+            }
+            if let Some(via_root) = via_root {
+                options.push(format!("publish_via_partition_root = {via_root}"));
+            }
+            if options.is_empty() {
+                return invalid("publish", "至少改一項");
+            }
+            built(
+                format!("ALTER PUBLICATION {} SET ({});", t.name, options.join(", ")),
+                format!("修改發布選項{}", label(t)),
+            )
         }
         DdlAction::CreateSubscription { name, conninfo, publications, connect } => {
             if target.is_some() {

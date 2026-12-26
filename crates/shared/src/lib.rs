@@ -1048,12 +1048,35 @@ pub enum DdlAction {
         /// schema.資料表
         #[serde(default)]
         tables: Vec<String>,
+        /// 整個 schema 的資料表，PostgreSQL 15 起
+        #[serde(default)]
+        schemas: Vec<String>,
         /// insert、update、delete、truncate；空的代表全部
         #[serde(default)]
         publish: Vec<String>,
+        /// 分割表的變更以最上層資料表的名義發布
+        #[serde(default)]
+        via_root: bool,
     },
     PublicationAddTable {
         table: String,
+        /// 只發布這些欄位，PostgreSQL 15 起
+        #[serde(default)]
+        columns: Vec<String>,
+        /// 只發布符合條件的列，PostgreSQL 15 起
+        #[serde(default)]
+        filter: Option<String>,
+    },
+    PublicationSchema {
+        schema: String,
+        #[serde(default)]
+        remove: bool,
+    },
+    PublicationOptions {
+        #[serde(default)]
+        publish: Vec<String>,
+        #[serde(default)]
+        via_root: Option<bool>,
     },
     PublicationDropTable {
         table: String,

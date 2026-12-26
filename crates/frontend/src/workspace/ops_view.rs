@@ -726,10 +726,33 @@ const CREATE_PUBLICATION: Op = op(
         NAME,
         f("all_tables", "發布全部資料表", Ty::Bool),
         f("tables", "資料表（schema.名稱，逗號分隔）", Ty::Csv),
+        f("schemas", "整個 schema 的資料表（逗號分隔，PostgreSQL 15 起）", Ty::Csv),
         f("publish", "發布的變更（insert, update, delete, truncate；留空全部）", Ty::Csv),
+        f("via_root", "分割表的變更以最上層資料表的名義發布", Ty::Bool),
     ],
 );
-const PUBLICATION_ADD: Op = op("publication_add_table", "加入資料表", &[f("table", "資料表 schema.名稱", Ty::Text)]);
+const PUBLICATION_ADD: Op = op(
+    "publication_add_table",
+    "加入資料表",
+    &[
+        f("table", "資料表 schema.名稱", Ty::Text),
+        f("columns", "只發布這些欄位（逗號分隔，留空全部，PostgreSQL 15 起）", Ty::Csv),
+        f("filter", "只發布符合條件的列，例如 amount > 100；只能用內建型別（PostgreSQL 15 起）", Ty::OptArea),
+    ],
+);
+const PUBLICATION_SCHEMA: Op = op(
+    "publication_schema",
+    "加入或移除 schema",
+    &[f("schema", "schema 名稱（PostgreSQL 15 起）", Ty::Text), f("remove", "改成移除", Ty::Bool)],
+);
+const PUBLICATION_OPTIONS: Op = op(
+    "publication_options",
+    "發布選項",
+    &[
+        f("publish", "發布的變更（insert, update, delete, truncate；留空不變）", Ty::Csv),
+        f("via_root", "分割表的變更以最上層資料表的名義發布", Ty::Tri),
+    ],
+);
 const PUBLICATION_DROP: Op = Op {
     action: "publication_drop_table",
     label: "移除資料表",
@@ -1033,7 +1056,7 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
         "foreign_server" => (vec![&CREATE_USER_MAPPING, &IMPORT_FOREIGN_SCHEMA], vec![&SET_OPTIONS]),
         "fdw" | "user_mapping" | "foreign_table" | "ts_dictionary" => (vec![], vec![&SET_OPTIONS]),
         "ts_config" => (vec![], vec![&TS_MAPPING]),
-        "publication" => (vec![], vec![&PUBLICATION_ADD, &PUBLICATION_DROP]),
+        "publication" => (vec![], vec![&PUBLICATION_ADD, &PUBLICATION_SCHEMA, &PUBLICATION_OPTIONS, &PUBLICATION_DROP]),
         "subscription" => (vec![], vec![&ENABLE_SUBSCRIPTION, &REFRESH_SUBSCRIPTION, &DETACH_SLOT]),
         "event_trigger" => (vec![], vec![&ENABLE_EVENT_TRIGGER]),
         "sequence" => (vec![], vec![&ALTER_SEQUENCE]),

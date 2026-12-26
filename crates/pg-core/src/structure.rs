@@ -1096,24 +1096,37 @@ async fn policy(client: &Client, oid: u32) -> Result<Option<Definition>, Error> 
 }
 
 async fn publication(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    // PostgreSQL 15 起每張資料表可限定欄位與列，18 起可選擇是否發布產生欄位
+    let version: i32 =
+        client.query_one("SELECT pg_catalog.current_setting('server_version_num')::int", &[]).await?.get(0);
+    let detail = if version >= 150_000 {
+        "|| COALESCE(' (' || (
+                SELECT pg_catalog.string_agg(pg_catalog.quote_ident(a.attname), ', ' ORDER BY k.n)
+                FROM pg_catalog.unnest(r.prattrs::int2[]) WITH ORDINALITY k(num, n)
+                JOIN pg_catalog.pg_attribute a ON a.attrelid = r.prrelid AND a.attnum = k.num) || ')', '')
+            || COALESCE(' WHERE (' || pg_catalog.pg_get_expr(r.prqual, r.prrelid) || ')', '')"
+    } else {
+        ""
+    };
+    let generated = if version >= 180_000 { "p.pubgencols = 's'" } else { "false" };
     let row = client
         .query_opt(
-            "SELECT pg_catalog.quote_ident(p.pubname), p.puballtables,
+            &format!("SELECT pg_catalog.quote_ident(p.pubname), p.puballtables,
                     pg_catalog.concat_ws(', ',
                         CASE WHEN p.pubinsert THEN 'insert' END, CASE WHEN p.pubupdate THEN 'update' END,
                         CASE WHEN p.pubdelete THEN 'delete' END, CASE WHEN p.pubtruncate THEN 'truncate' END),
                     p.pubviaroot,
                     (SELECT pg_catalog.string_agg(
-                                pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname),
+                                pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname) {detail},
                                 ', ' ORDER BY n.nspname, c.relname)
                      FROM pg_catalog.pg_publication_rel r
                      JOIN pg_catalog.pg_class c ON c.oid = r.prrelid
                      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                      WHERE r.prpubid = p.oid),
                     pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(p.pubowner)),
-                    pg_catalog.obj_description(p.oid, 'pg_publication')
+                    pg_catalog.obj_description(p.oid, 'pg_publication'), {generated}
              FROM pg_catalog.pg_publication p
-             WHERE p.oid = $1",
+             WHERE p.oid = $1"),
             &[&oid],
         )
         .await?;
@@ -1128,6 +1141,9 @@ async fn publication(client: &Client, oid: u32) -> Result<Option<Definition>, Er
     let mut options = vec![format!("publish = {}", literal(&row.get::<_, String>(2)))];
     if row.get::<_, bool>(3) {
         options.push("publish_via_partition_root = true".into());
+    }
+    if row.get::<_, bool>(7) {
+        options.push("publish_generated_columns = stored".into());
     }
     sql.push_str(&format!("\n    WITH ({});\n", options.join(", ")));
     // PostgreSQL 15 起可發布整個 schema
