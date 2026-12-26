@@ -103,6 +103,8 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/db/{db}/create/apply", post(create::apply))
         .route("/links/{lid}/db/{db}/tables/{oid}/export", get(transfer::export))
         .route("/links/{lid}/db/{db}/tables/{oid}/import", post(transfer::import))
+        .route("/links/{lid}/db/{db}/query-exports", post(transfer::prepare_query_export))
+        .route("/query-exports/{id}", get(transfer::query_export))
         .route("/links/{lid}/db/{db}/erd", get(erd::model))
         .route("/links/{lid}/db/{db}/erd/sql", post(erd::sql))
         .route("/links/{lid}/db/{db}/erd/apply", post(erd::apply))

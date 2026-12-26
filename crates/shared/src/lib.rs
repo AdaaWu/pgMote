@@ -395,6 +395,25 @@ pub struct Notifications {
     pub channels: Vec<String>,
 }
 
+/// 把整份查詢結果匯出成檔案
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueryExportRequest {
+    pub sql: String,
+    /// csv 或 text
+    pub format: String,
+    #[serde(default)]
+    pub header: bool,
+    pub delimiter: Option<String>,
+    pub null: Option<String>,
+    pub encoding: Option<String>,
+}
+
+/// 一次性的下載編號
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueryExportTicket {
+    pub id: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CancelResult {
     pub sent: bool,

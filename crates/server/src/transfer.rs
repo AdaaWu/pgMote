@@ -1,5 +1,12 @@
 //! 資料表匯入與匯出端點：以 COPY 串流，不把整份檔案放進記憶體
 
+use std::{
+    collections::HashMap,
+    net::IpAddr,
+    sync::{Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+
 use axum::{
     Extension, Json,
     body::{Body, Bytes},
@@ -9,18 +16,27 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt, pin_mut};
 use pgmote_core::{
+    connect::{Canceller, Notice},
     ops::OpError,
-    transfer::{self, CopyOptions},
+    tokio_postgres::Client,
+    transfer::{self, CopyOptions, Prepared},
 };
+use pgmote_shared::{QueryExportRequest, QueryExportTicket};
+use tokio::sync::mpsc;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     audit,
     jobs::{self, Job, pg_text},
-    auth::{ClientIp, Owner},
-    error::{ApiErr, ApiResult},
+    auth::{ClientIp, Owner, SessionId},
+    crypto,
+    error::{ApiErr, ApiJson, ApiResult},
+    links::Link,
     state::AppState,
 };
+
+/// 準備好的匯出多久沒下載就失效
+const TICKET_LIFE: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize)]
 pub struct CopyQuery {
@@ -108,11 +124,121 @@ pub async fn export(
     let options = query.options();
     let prepared = transfer::export(&client, oid, &options).await.map_err(op_error)?.ok_or_else(ApiErr::not_found)?;
     let format = if options.format == "text" { "text" } else { "csv" };
-    let job = state.jobs.start(owner, "export", format!("匯出 {} · {format}", prepared.name), &link, &db, jobs::Stop::Pg(Box::new(canceller)))?;
+    download(&state, owner, ip, &link, &db, Source { client, notices, canceller }, prepared, format).await
+}
+
+/// 等待下載的查詢匯出
+pub struct Ticket {
+    owner: SessionId,
+    link_id: String,
+    db: String,
+    sql: String,
+    options: CopyOptions,
+    created: Instant,
+}
+
+#[derive(Default)]
+pub struct QueryExports(Mutex<HashMap<String, Ticket>>);
+
+impl QueryExports {
+    fn list(&self) -> MutexGuard<'_, HashMap<String, Ticket>> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn add(&self, ticket: Ticket) -> String {
+        let id = crypto::b64url(&crypto::random_bytes::<16>());
+        let mut list = self.list();
+        list.retain(|_, ticket| ticket.created.elapsed() < TICKET_LIFE);
+        list.insert(id.clone(), ticket);
+        id
+    }
+
+    /// 取出後就失效；不是自己的當作不存在
+    fn take(&self, owner: &SessionId, id: &str) -> Option<Ticket> {
+        let mut list = self.list();
+        if list.get(id).is_none_or(|ticket| ticket.owner != *owner) {
+            return None;
+        }
+        list.remove(id).filter(|ticket| ticket.created.elapsed() < TICKET_LIFE)
+    }
+
+    pub fn remove_owners(&self, owners: &[SessionId]) {
+        self.list().retain(|_, ticket| !owners.contains(&ticket.owner));
+    }
+}
+
+/// 開一條唯讀的專用連線並準備好匯出語句
+async fn prepare_query(link: &Link, db: &str, sql: &str, options: &CopyOptions) -> ApiResult<(Source, Prepared)> {
+    let connected = jobs::dedicated(link, db).await?;
+    let canceller = connected.canceller();
+    let source = Source { notices: connected.notices, client: connected.client, canceller };
+    source
+        .client
+        .batch_execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+        .await
+        .map_err(|e| ApiErr::pg(&e))?;
+    let prepared = transfer::export_query(&source.client, sql, options).await.map_err(op_error)?;
+    Ok((source, prepared))
+}
+
+pub async fn prepare_query_export(
+    State(state): State<AppState>,
+    Extension(Owner(owner)): Extension<Owner>,
+    Path((lid, db)): Path<(String, String)>,
+    ApiJson(request): ApiJson<QueryExportRequest>,
+) -> ApiResult<Json<QueryExportTicket>> {
+    let link = state.links.get(&owner, &lid)?;
+    let options = CopyOptions {
+        format: request.format,
+        header: request.header,
+        delimiter: request.delimiter,
+        null: request.null,
+        encoding: request.encoding,
+        ..CopyOptions::default()
+    };
+    prepare_query(&link, &db, &request.sql, &options).await?;
+    let ticket = Ticket { owner, link_id: lid, db, sql: request.sql, options, created: Instant::now() };
+    Ok(Json(QueryExportTicket { id: state.query_exports.add(ticket) }))
+}
+
+pub async fn query_export(
+    State(state): State<AppState>,
+    Extension(Owner(owner)): Extension<Owner>,
+    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Path(id): Path<String>,
+) -> ApiResult<Response> {
+    let ticket = state.query_exports.take(&owner, &id).ok_or_else(ApiErr::not_found)?;
+    let link = state.links.get(&owner, &ticket.link_id)?;
+    let (source, prepared) = prepare_query(&link, &ticket.db, &ticket.sql, &ticket.options).await?;
+    let format = if ticket.options.format == "text" { "text" } else { "csv" };
+    download(&state, owner, ip, &link, &ticket.db, source, prepared, format).await
+}
+
+/// 匯出用的專用連線
+struct Source {
+    client: Client,
+    notices: mpsc::Receiver<Notice>,
+    canceller: Canceller,
+}
+
+/// 登記成背景程序並把 COPY 的輸出串流成附件
+#[allow(clippy::too_many_arguments)]
+async fn download(
+    state: &AppState,
+    owner: SessionId,
+    ip: IpAddr,
+    link: &Link,
+    db: &str,
+    source: Source,
+    prepared: Prepared,
+    format: &str,
+) -> ApiResult<Response> {
+    let Source { client, notices, canceller } = source;
+    let job = state.jobs.start(owner, "export", format!("匯出 {} · {format}", prepared.name), link, db, jobs::Stop::Pg(Box::new(canceller)))?;
     job.pump(notices);
     let started = client.copy_out(prepared.sql.as_str()).await;
     let target = format!("{} · {format} @ {db}", prepared.name);
-    audit::record(&state, "data.exported", started.is_ok(), ip, Some(link.info.name.clone()), Some(target)).await;
+    audit::record(state, "data.exported", started.is_ok(), ip, Some(link.info.name.clone()), Some(target)).await;
     let stream = match started {
         Ok(stream) => stream,
         Err(e) => {

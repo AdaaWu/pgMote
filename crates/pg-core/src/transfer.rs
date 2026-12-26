@@ -139,6 +139,45 @@ pub async fn export(client: &Client, oid: u32, opts: &CopyOptions) -> Result<Opt
     }))
 }
 
+/// 匯出查詢結果；先單獨解析查詢，確認它是一個會回傳資料列的語句
+pub async fn export_query(client: &Client, sql: &str, opts: &CopyOptions) -> Result<Prepared> {
+    let query = sql.trim_end_matches(|c: char| c == ';' || c.is_whitespace()).trim_start();
+    if query.is_empty() {
+        return invalid("sql", "沒有可匯出的查詢");
+    }
+    let parsed = match client.prepare(query).await {
+        Ok(parsed) => parsed,
+        Err(e) if is_syntax_error(&e) && has_many(&e) => {
+            return invalid("sql", "一次只能匯出一個查詢，請只執行要匯出的那一句再匯出");
+        }
+        Err(e) => return Err(OpError::Pg(e)),
+    };
+    if !parsed.params().is_empty() {
+        return invalid("sql", "匯出的查詢不能帶參數");
+    }
+    if parsed.columns().is_empty() {
+        return invalid("sql", "只能匯出會回傳資料列的查詢");
+    }
+    let with = with_clause(client, opts, false).await?;
+    // 換行隔開，查詢最後一行是註解時右括號才不會被吃掉
+    let sql = format!("COPY (\n{query}\n) TO STDOUT WITH ({with})");
+    match client.prepare(&sql).await {
+        Ok(_) => Ok(Prepared { sql, file_name: file_name("query", opts), name: "查詢結果".into() }),
+        // SHOW、EXPLAIN 會回傳資料列，但不能放進 COPY
+        Err(e) if is_syntax_error(&e) => invalid("sql", "只能匯出 SELECT、VALUES、TABLE 或 WITH 查詢"),
+        Err(e) => Err(OpError::Pg(e)),
+    }
+}
+
+fn is_syntax_error(error: &tokio_postgres::Error) -> bool {
+    error.code() == Some(&tokio_postgres::error::SqlState::SYNTAX_ERROR)
+}
+
+/// 一次送了多個語句；伺服器訊息不是英文時判斷不到，照原文顯示
+fn has_many(error: &tokio_postgres::Error) -> bool {
+    error.as_db_error().is_some_and(|e| e.message().contains("multiple commands"))
+}
+
 /// 匯入：一般資料表與分割表
 pub async fn import(client: &Client, oid: u32, opts: &CopyOptions) -> Result<Option<Prepared>> {
     let Some((name, kind, display)) = relation(client, oid).await? else { return Ok(None) };

@@ -14,6 +14,7 @@ use crate::{
     links::{Link, Links},
     storage::Store,
     tabs::Tabs,
+    transfer::QueryExports,
 };
 use crate::debugger::Debuggers;
 #[cfg(unix)]
@@ -33,6 +34,7 @@ pub struct Inner {
     #[cfg(unix)]
     pub terminals: Terminals,
     pub debuggers: Debuggers,
+    pub query_exports: QueryExports,
 }
 
 #[derive(Clone)]
@@ -60,6 +62,7 @@ impl AppState {
             #[cfg(unix)]
             terminals: Terminals::default(),
             debuggers: Debuggers::default(),
+            query_exports: QueryExports::default(),
         }))
     }
 
@@ -74,6 +77,7 @@ impl AppState {
             #[cfg(unix)]
             self.terminals.remove_owners(ended);
             self.debuggers.remove_owners(ended);
+            self.query_exports.remove_owners(ended);
             self.close_links(|link| ended.contains(&link.owner));
         }
     }
