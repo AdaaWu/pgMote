@@ -716,8 +716,11 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
         <div class="link-tree" data-tour="link-tree">
             <p class="link-meta">
                 <span>{version}</span>
+                {link.ssh_tunnel.then(|| view! { <span class="tag ok" title=t("到 SSH 主機這一段由 SSH 加密")>{t("SSH 通道")}</span> })}
                 {if link.tls {
                     view! { <span class="tag ok">{t("已加密")}</span> }.into_any()
+                } else if link.ssh_tunnel {
+                    view! { <span class="tag plain" title=t("SSH 主機到資料庫這一段沒有加密")>{t("後段未加密")}</span> }.into_any()
                 } else {
                     view! { <span class="tag plain">{t("未加密")}</span> }.into_any()
                 }}

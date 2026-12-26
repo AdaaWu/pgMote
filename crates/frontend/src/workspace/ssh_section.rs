@@ -25,6 +25,8 @@ struct SshInfo {
     has_password: bool,
     #[serde(default)]
     fingerprint: Option<String>,
+    #[serde(default)]
+    tunnel: bool,
 }
 
 #[derive(Serialize)]
@@ -39,6 +41,7 @@ struct SshInput {
     passphrase: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     password: Option<String>,
+    tunnel: bool,
 }
 
 #[derive(Deserialize, Clone)]
@@ -84,7 +87,14 @@ pub fn SshErrorBox(#[prop(into)] error: Signal<Option<ApiError>>) -> impl IntoVi
 }
 
 #[component]
-pub fn SshSection(id: i64) -> impl IntoView {
+pub fn SshSection(
+    id: i64,
+    /// 一開始就展開
+    open: bool,
+    /// 開啟連線時遇到的 SSH 錯誤
+    failure: Option<ApiError>,
+) -> impl IntoView {
+    let ws = use_context::<super::Ws>();
     let base = StoredValue::new(format!("/api/connections/{id}/ssh"));
     let host = RwSignal::new(String::new());
     let port = RwSignal::new("22".to_owned());
@@ -95,7 +105,8 @@ pub fn SshSection(id: i64) -> impl IntoView {
     let password = RwSignal::new(String::new());
     let info = RwSignal::new(None::<SshInfo>);
     let probe = RwSignal::new(None::<Probe>);
-    let error = RwSignal::new(None::<ApiError>);
+    let tunnel = RwSignal::new(false);
+    let error = RwSignal::new(failure);
     let notice = RwSignal::new(None::<String>);
     let busy = RwSignal::new(false);
 
@@ -108,6 +119,7 @@ pub fn SshSection(id: i64) -> impl IntoView {
                     port.set(found.port.unwrap_or(22).to_string());
                     username.set(found.username.clone());
                     auth.set(if found.auth.is_empty() { "key".into() } else { found.auth.clone() });
+                    tunnel.set(found.tunnel);
                     info.set(Some(found));
                 }
                 Err(e) if e.code == "not_found" => info.set(None),
@@ -128,6 +140,13 @@ pub fn SshSection(id: i64) -> impl IntoView {
             private_key: if key_auth { optional(private_key) } else { None },
             passphrase: if key_auth { optional(passphrase) } else { None },
             password: if key_auth { None } else { optional(password) },
+            tunnel: tunnel.get_untracked(),
+        }
+    };
+    // 連線清單上的 SSH 標示跟著更新
+    let refresh = move || {
+        if let Some(ws) = ws {
+            ws.reload_connections();
         }
     };
     let clear_secrets = move || {
@@ -147,6 +166,7 @@ pub fn SshSection(id: i64) -> impl IntoView {
                     clear_secrets();
                     notice.set(Some(t("✓ 已儲存 SSH 設定").into()));
                     load();
+                    refresh();
                 }
                 Err(e) => error.set(Some(e)),
             }
@@ -163,9 +183,11 @@ pub fn SshSection(id: i64) -> impl IntoView {
                     clear_secrets();
                     host.set(String::new());
                     username.set(String::new());
+                    tunnel.set(false);
                     probe.set(None);
                     info.set(None);
                     notice.set(Some(t("✓ 已刪除 SSH 設定").into()));
+                    refresh();
                 }
                 Err(e) => error.set(Some(e)),
             }
@@ -186,6 +208,7 @@ pub fn SshSection(id: i64) -> impl IntoView {
                 Ok(_) => {
                     clear_secrets();
                     load();
+                    refresh();
                     api::post::<_, Probe>(&format!("{url}/probe"), &Empty {}).await
                 }
                 Err(e) => Err(e),
@@ -219,10 +242,18 @@ pub fn SshSection(id: i64) -> impl IntoView {
     let configured = move || info.with(|i| i.as_ref().is_some_and(|i| !i.username.is_empty()));
 
     view! {
-        <details class="advanced ssh-section" open=configured>
-            <summary>{t("SSH（遠端修改設定檔）")}</summary>
+        <details class="advanced ssh-section" open=move || open || configured()>
+            <summary>{t("SSH（通道與遠端設定檔）")}</summary>
+            <label class="check">
+                <input type="checkbox" prop:checked=move || tunnel.get() on:change=move |e| tunnel.set(event_target_checked(&e)) />
+                {t("資料庫連線走 SSH 通道")}
+            </label>
             <p class="muted small">
-                {t("PostgreSQL 在另一台主機時，用 SSH 讀寫它的存取規則檔與參數檔。只用 SFTP，不在遠端執行指令。")}
+                {move || if tunnel.get() {
+                    t("先登入 SSH 主機，再由它連到資料庫。上面的資料庫主機填 SSH 主機看得到的位置；資料庫就在 SSH 主機上時填 localhost。")
+                } else {
+                    t("沒有勾選時，SSH 只用來讀寫遠端的存取規則檔與參數檔。只用 SFTP，不在遠端執行指令。")
+                }}
             </p>
             <div class="row">
                 <label>

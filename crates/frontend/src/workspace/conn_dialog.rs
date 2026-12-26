@@ -2,12 +2,12 @@
 
 use crate::i18n::{t, tf};
 use leptos::{ev, prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, ConnectionInfo, ConnectionInput, LinkInfo, OpenLinkRequest, TestRequest, TestResult};
+use pgmote_shared::{ApiError, ConnectionExtra, ConnectionInfo, ConnectionInput, LinkInfo, OpenLinkRequest, TestRequest, TestResult};
 
-use super::ssh_section::SshSection;
+use super::ssh_section::{SshErrorBox, SshSection};
 use crate::{
     api,
-    ui::{DiagnosisView, ErrorBox, Modal},
+    ui::{DiagnosisView, Modal},
 };
 
 #[derive(Clone)]
@@ -15,6 +15,16 @@ pub enum Mode {
     New,
     Temp,
     Edit(ConnectionInfo),
+    /// 編輯並直接打開 SSH 區塊，附上開啟連線時的錯誤
+    Ssh(ConnectionInfo, Option<ApiError>),
+}
+
+/// 連線的位置；主機由服務檔提供時顯示服務名稱
+pub fn place(info: &ConnectionInfo) -> String {
+    match &info.extra.service_name {
+        Some(service) if info.host.is_empty() => tf("服務 {0}", &[service]),
+        _ => format!("{}@{}:{}/{}", info.username, info.host, info.port, info.database),
+    }
 }
 
 const SSL_MODES: [(&str, &str); 5] = [
@@ -36,10 +46,14 @@ pub fn ConnectionDialog(
     /// 儲存成功；臨時連線時帶回開好的 link
     #[prop(into)]
     on_done: Callback<Option<LinkInfo>>,
+    /// 儲存後接著設定 SSH
+    #[prop(into)]
+    on_ssh: Callback<ConnectionInfo>,
 ) -> impl IntoView {
-    let existing = match &mode {
-        Mode::Edit(info) => Some(info.clone()),
-        _ => None,
+    let (existing, ssh_open, ssh_error) = match &mode {
+        Mode::Edit(info) => (Some(info.clone()), false, None),
+        Mode::Ssh(info, error) => (Some(info.clone()), true, error.clone()),
+        _ => (None, false, None),
     };
     let is_temp = matches!(mode, Mode::Temp);
     let edit_id = existing.as_ref().map(|info| info.id);
@@ -51,7 +65,7 @@ pub fn ConnectionDialog(
 
     let name = init(|i| i.name.clone(), "");
     let host = init(|i| i.host.clone(), "localhost");
-    let port = init(|i| i.port.to_string(), "5432");
+    let port = init(|i| if i.port == 0 { String::new() } else { i.port.to_string() }, "5432");
     let database = init(|i| i.database.clone(), "postgres");
     let username = init(|i| i.username.clone(), "postgres");
     let password_mode = init(|i| i.password_mode.clone(), if is_temp { "prompt" } else { "stored" });
@@ -61,6 +75,14 @@ pub fn ConnectionDialog(
     let root_cert = init(|i| i.ssl_root_cert.clone().unwrap_or_default(), "");
     let client_cert = init(|i| i.ssl_client_cert.clone().unwrap_or_default(), "");
     let client_key = RwSignal::new(String::new());
+    let service_file = init(|i| i.extra.service_file.clone().unwrap_or_default(), "");
+    let service_name = init(|i| i.extra.service_name.clone().unwrap_or_default(), "");
+    let timeout = init(|i| i.extra.connect_timeout.map(|s| s.to_string()).unwrap_or_default(), "");
+    let role = init(|i| i.extra.role.clone().unwrap_or_default(), "");
+    let params = init(|i| i.extra.params.join("\n"), "");
+    let extra_open = existing.as_ref().is_some_and(|i| i.extra != ConnectionExtra::default());
+    // 填了服務檔，主機等欄位就可以留空
+    let has_service = move || !service_name.with(|name| name.trim().is_empty());
 
     let error = RwSignal::new(None::<ApiError>);
     let test_result = RwSignal::new(None::<TestResult>);
@@ -80,24 +102,33 @@ pub fn ConnectionDialog(
         ssl_root_cert: optional(root_cert),
         ssl_client_cert: optional(client_cert),
         ssl_client_key: optional(client_key),
-        extra: Default::default(),
+        extra: ConnectionExtra {
+            service_file: optional(service_file),
+            service_name: optional(service_name),
+            // 填了不是數字的內容時送出 0，由伺服器回報範圍錯誤
+            connect_timeout: optional(timeout).map(|text| text.trim().parse().unwrap_or(0)),
+            role: optional(role),
+            params: params.with_untracked(|text| {
+                text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect()
+            }),
+        },
     };
 
     let run_test = move |_| {
         let input = build();
-        if input.password_mode != "passfile" && input.password.is_none() {
-            let message = if had_password {
-                t("要測試修改後的內容，請重新輸入密碼")
-            } else {
-                t("請先輸入密碼再測試")
-            };
-            error.set(Some(ApiError { code: "need_password".into(), message: message.into(), ..ApiError::default() }));
+        let stored = had_password && input.password_mode == "stored";
+        if input.password_mode != "passfile" && input.password.is_none() && !stored {
+            error.set(Some(ApiError {
+                code: "need_password".into(),
+                message: t("請先輸入密碼再測試").into(),
+                ..ApiError::default()
+            }));
             return;
         }
         busy.set(true);
         error.set(None);
         test_result.set(None);
-        let request = TestRequest { connection_id: None, password: None, params: Some(input) };
+        let request = TestRequest { connection_id: edit_id, password: None, params: Some(input) };
         spawn_local(async move {
             match api::post::<_, TestResult>("/api/connections/test", &request).await {
                 Ok(result) => test_result.set(Some(result)),
@@ -107,8 +138,10 @@ pub fn ConnectionDialog(
         });
     };
 
+    let then_ssh = RwSignal::new(false);
     let submit = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
+        let then_ssh = then_ssh.try_update(std::mem::take).unwrap_or(false);
         busy.set(true);
         error.set(None);
         let input = build();
@@ -119,7 +152,13 @@ pub fn ConnectionDialog(
             } else if let Some(id) = edit_id {
                 api::put::<_, ConnectionInfo>(&format!("/api/connections/{id}"), &input).await.map(|_| None)
             } else {
-                api::post::<_, ConnectionInfo>("/api/connections", &input).await.map(|_| None)
+                match api::post::<_, ConnectionInfo>("/api/connections", &input).await {
+                    Ok(info) if then_ssh => {
+                        let _ = on_ssh.try_run(info);
+                        return;
+                    }
+                    other => other.map(|_| None),
+                }
             };
             busy.set(false);
             match result {
@@ -134,7 +173,7 @@ pub fn ConnectionDialog(
     let title = match &mode {
         Mode::New => t("新增連線"),
         Mode::Temp => t("臨時連線"),
-        Mode::Edit(_) => t("編輯連線"),
+        Mode::Edit(_) | Mode::Ssh(..) => t("編輯連線"),
     };
     let downgraded = move || ssl_mode.get() != "verify-full" && !is_local(host.get().trim());
 
@@ -151,23 +190,26 @@ pub fn ConnectionDialog(
                 <div class="row">
                     <label>
                         {t("主機")}
-                        <input type="text" required spellcheck="false" bind:value=host />
+                        <input type="text" required=move || !has_service() spellcheck="false" bind:value=host />
                     </label>
                     <label class="narrow">
                         {t("埠號")}
-                        <input type="number" min="1" max="65535" required bind:value=port />
+                        <input type="number" min="1" max="65535" required=move || !has_service() bind:value=port />
                     </label>
                 </div>
                 <div class="row">
                     <label>
                         {t("資料庫")}
-                        <input type="text" required spellcheck="false" bind:value=database />
+                        <input type="text" required=move || !has_service() spellcheck="false" bind:value=database />
                     </label>
                     <label>
                         {t("使用者")}
-                        <input type="text" required spellcheck="false" bind:value=username />
+                        <input type="text" required=move || !has_service() spellcheck="false" bind:value=username />
                     </label>
                 </div>
+                <Show when=has_service>
+                    <p class="notice info">{t("已指定服務檔：上面留空的欄位由服務檔補上，有填的以這裡為準。")}</p>
+                </Show>
                 <Show when=move || !is_temp>
                     <label>
                         {t("密碼的處理方式")}
@@ -194,7 +236,10 @@ pub fn ConnectionDialog(
                     <label>
                         {t("密碼檔路徑")}
                         <input type="text" spellcheck="false" placeholder="/home/pgmote/.pgpass" bind:value=passfile />
-                        <small>{t("pgMote 所在主機上的絕對路徑，格式同 PostgreSQL 的密碼檔。")}</small>
+                        <small>
+                            {t("pgMote 所在主機上的絕對路徑，格式同 PostgreSQL 的密碼檔。")}
+                            <Show when=has_service>{t("服務檔裡有寫密碼時可以留空。")}</Show>
+                        </small>
                     </label>
                 </Show>
                 <label>
@@ -227,8 +272,55 @@ pub fn ConnectionDialog(
                         <small>{t("私鑰加密後儲存，之後不會再顯示。")}</small>
                     </label>
                 </details>
-                {edit_id.map(|id| view! { <SshSection id=id /> })}
-                <ErrorBox error=error />
+                <details class="advanced" data-tour-node="conn-extra" open=extra_open>
+                    <summary>{t("進階參數（選填）")}</summary>
+                    <div class="row">
+                        <label>
+                            {t("服務檔路徑")}
+                            <input type="text" spellcheck="false" placeholder="/home/pgmote/.pg_service.conf" bind:value=service_file />
+                        </label>
+                        <label>
+                            {t("服務名稱")}
+                            <input type="text" spellcheck="false" maxlength="200" bind:value=service_name />
+                        </label>
+                    </div>
+                    <p class="muted small">{t("服務檔是 pgMote 所在主機上的檔案，把主機、資料庫、使用者寫在同一段，多套工具共用。")}</p>
+                    <div class="row">
+                        <label>
+                            {t("連入後切換成這個角色")}
+                            <input type="text" spellcheck="false" maxlength="63" bind:value=role />
+                        </label>
+                        <label>
+                            {t("連線逾時（秒）")}
+                            <input type="number" min="1" max="300" placeholder="15" bind:value=timeout />
+                        </label>
+                    </div>
+                    <label>
+                        {t("連入後設定的參數，每行一個 名稱=值")}
+                        <textarea rows="3" spellcheck="false" placeholder="statement_timeout=30s" bind:value=params></textarea>
+                    </label>
+                </details>
+                {match edit_id {
+                    Some(id) => view! { <SshSection id=id open=ssh_open failure=ssh_error /> }.into_any(),
+                    None if !is_temp => {
+                        view! {
+                            <details class="advanced ssh-section">
+                                <summary>{t("SSH（通道與遠端設定檔）")}</summary>
+                                <p class="muted small">
+                                    {t("資料庫只開放內部網路時，經由 SSH 主機連進去。要先儲存這條連線，才能設定 SSH 並核對主機指紋。")}
+                                </p>
+                                <div class="actions">
+                                    <button class="btn" type="submit" disabled=move || busy.get() on:click=move |_| then_ssh.set(true)>
+                                        {t("儲存並設定 SSH")}
+                                    </button>
+                                </div>
+                            </details>
+                        }
+                            .into_any()
+                    }
+                    None => ().into_any(),
+                }}
+                <SshErrorBox error=error />
                 {move || {
                     test_result
                         .get()

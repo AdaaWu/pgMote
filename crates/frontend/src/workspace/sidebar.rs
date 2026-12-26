@@ -6,7 +6,7 @@ use pgmote_shared::{ApiError, ConnectionInfo, Diagnosis, IdResponse, LinkInfo, O
 
 use super::{
     SideRequest, Ws,
-    conn_dialog::{ConnectionDialog, Mode},
+    conn_dialog::{ConnectionDialog, Mode, place},
     tree::LinkTree,
 };
 use crate::{
@@ -43,6 +43,8 @@ fn open_link(ws: Ws, dialog: RwSignal<Dialog>, connection: ConnectionInfo, passw
             }
             Err(e) => match e.diagnosis {
                 Some(diagnosis) => dialog.set(Dialog::Failure(connection.name, diagnosis)),
+                // 主機金鑰要先核對，直接帶到能處理的地方
+                None if e.code.starts_with("ssh_host_") => dialog.set(Dialog::Form(Mode::Ssh(connection, Some(e)))),
                 None => {
                     dialog.set(Dialog::None);
                     ws.error.set(Some(e));
@@ -76,7 +78,7 @@ fn PasswordPrompt(connection: ConnectionInfo, dialog: RwSignal<Dialog>) -> impl 
     let ws = expect_context::<Ws>();
     let password = RwSignal::new(String::new());
     let title = tf("輸入「{0}」的密碼", &[&connection.name]);
-    let who = format!("{}@{}:{}", connection.username, connection.host, connection.port);
+    let who = place(&connection);
     let submit = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
         open_link(ws, dialog, connection.clone(), Some(password.get_untracked()));
@@ -230,7 +232,7 @@ pub fn Sidebar() -> impl IntoView {
                 <p class="empty">{t("還沒有連線設定，按「新增」建立第一個。")}</p>
             </Show>
             <ul class="conn-list" data-tour="sidebar-conns">
-                <For each=move || ws.connections.get() key=|c| (c.id, c.updated_at.clone()) let:connection>
+                <For each=move || ws.connections.get() key=|c| (c.id, c.updated_at.clone(), c.ssh_tunnel) let:connection>
                     {
                         let id = connection.id;
                         let (for_open, for_edit, for_delete) = (connection.clone(), connection.clone(), connection.clone());
@@ -255,16 +257,13 @@ pub fn Sidebar() -> impl IntoView {
                                     <span class="dot" title=move || if opened() { t("已開啟") } else { t("未開啟") }></span>
                                     <span class="sr-only">{move || if opened() { t("已開啟：") } else { t("未開啟：") }}</span>
                                     <span class="conn-text">
-                                        <span class="conn-name">{connection.name.clone()}</span>
-                                        <span class="conn-sub mono">
-                                            {format!(
-                                                "{}@{}:{}/{}",
-                                                connection.username,
-                                                connection.host,
-                                                connection.port,
-                                                connection.database,
-                                            )}
+                                        <span class="conn-name">
+                                            {connection.name.clone()}
+                                            {connection
+                                                .ssh_tunnel
+                                                .then(|| view! { " " <span class="tag plain" title=t("經由 SSH 通道連線")>"SSH"</span> })}
                                         </span>
+                                        <span class="conn-sub mono">{place(&connection)}</span>
                                     </span>
                                 </div>
                                 <div class="conn-actions" data-tour="conn-actions">
@@ -368,6 +367,10 @@ pub fn Sidebar() -> impl IntoView {
                         <ConnectionDialog
                             mode=mode
                             on_close=move |_| dialog.set(Dialog::None)
+                            on_ssh=move |info| {
+                                ws.reload_connections();
+                                dialog.set(Dialog::Form(Mode::Ssh(info, None)));
+                            }
                             on_done=move |_| {
                                 dialog.set(Dialog::None);
                                 ws.reload_connections();

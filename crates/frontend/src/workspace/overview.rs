@@ -453,7 +453,7 @@ fn Welcome() -> impl IntoView {
                             <button class="conn-card" on:click=move |_| ws.request.set(Some(SideRequest::Open(id)))>
                                 <KindIcon kind="database" />
                                 <strong>{connection.name.clone()}</strong>
-                                <span class="muted mono">{format!("{}:{}/{}", connection.host, connection.port, connection.database)}</span>
+                                <span class="muted mono">{super::conn_dialog::place(&connection)}</span>
                             </button>
                         }
                     }

@@ -13,6 +13,7 @@ fn reason_text(reason: &str) -> &'static str {
         "not_found" => t("pgMote 所在主機上沒有這個檔案，兩者不在同一台主機"),
         "different_file" => t("pgMote 主機上同路徑的檔案和伺服器讀到的不同，不是同一個檔案"),
         "not_writable" => t("pgMote 的作業系統帳號不能寫這個檔案"),
+        "ssh_tunnel" => t("這條連線走 SSH 通道，資料庫在另一台主機；到「伺服器」頁的「遠端設定檔」編輯它的規則檔"),
         "not_utf8" => t("規則檔不是 UTF-8 文字，無法在這裡編輯"),
         _ => t("無法判斷是否在同一台主機"),
     }
