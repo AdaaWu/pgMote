@@ -1,19 +1,19 @@
 //! SQL 分頁：每個分頁一條專屬連線，交易狀態跟著分頁
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     convert::Infallible,
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use axum::{
     Extension, Json,
     body::{Body, Bytes},
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{StatusCode, header},
     response::Response,
 };
@@ -29,19 +29,79 @@ use pgmote_core::{
 use pgmote_ops::doctor;
 use pgmote_shared::{
     AutocommitRequest, AutocommitResult, CancelResult, Empty, ExecEvent, ExecuteRequest, ExplainRequest, ExplainResult,
-    IdResponse, Items, OpenTabRequest, TabInfo, TxRequest, TxResult,
+    IdResponse, Items, Notification, Notifications, OpenTabRequest, TabInfo, TxRequest, TxResult,
 };
 use rusqlite::OptionalExtension;
-use tokio::sync::mpsc;
+use serde::Deserialize;
+use tokio::sync::{Notify, mpsc};
 
 use crate::{
     audit,
     auth::{ClientIp, Owner, SessionId},
-    crypto,
+    clock, crypto,
     error::{ApiErr, ApiJson, ApiResult},
     history,
     state::AppState,
 };
+
+/// 每個分頁保留的 NOTIFY 通知
+const INBOX_LIMIT: usize = 500;
+const POLL: Duration = Duration::from_secs(25);
+
+#[derive(Default)]
+struct Letters {
+    items: VecDeque<Notification>,
+    last: u64,
+    channels: Vec<String>,
+    closed: bool,
+}
+
+/// 收到的 NOTIFY 通知；不持有分頁，等待讀取時不會拖住已關閉的連線
+#[derive(Default)]
+struct Inbox {
+    letters: Mutex<Letters>,
+    arrived: Notify,
+}
+
+impl Inbox {
+    fn letters(&self) -> MutexGuard<'_, Letters> {
+        self.letters.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// 把連線送來的通知收進來，連線結束時停止
+    fn collect(self: &Arc<Self>, mut receiver: mpsc::Receiver<connect::Notification>) {
+        let inbox = self.clone();
+        tokio::spawn(async move {
+            while let Some(message) = receiver.recv().await {
+                let mut letters = inbox.letters();
+                letters.last += 1;
+                let item = Notification {
+                    seq: letters.last,
+                    at: clock::now(),
+                    channel: message.channel,
+                    payload: message.payload,
+                    pid: message.pid,
+                };
+                letters.items.push_back(item);
+                if letters.items.len() > INBOX_LIMIT {
+                    letters.items.pop_front();
+                }
+                drop(letters);
+                inbox.arrived.notify_waiters();
+            }
+            inbox.letters().closed = true;
+            inbox.arrived.notify_waiters();
+        });
+    }
+
+    /// 讀取序號大於 after 的通知；第二個值表示要不要繼續等
+    fn read(&self, after: u64) -> (Notifications, bool) {
+        let letters = self.letters();
+        let items: Vec<Notification> = letters.items.iter().filter(|item| item.seq > after).cloned().collect();
+        let wait = items.is_empty() && !letters.closed;
+        (Notifications { items, channels: letters.channels.clone() }, wait)
+    }
+}
 
 struct TabState {
     autocommit: bool,
@@ -57,6 +117,9 @@ pub struct Tab {
     client: Client,
     canceller: Canceller,
     notices: tokio::sync::Mutex<mpsc::Receiver<Notice>>,
+    inbox: Arc<Inbox>,
+    /// 執行過 LISTEN，之後要更新接聽中的頻道
+    listening: AtomicBool,
     state: Mutex<TabState>,
     busy: AtomicBool,
 }
@@ -88,6 +151,12 @@ impl Tab {
     async fn refresh_tx(&self) -> &'static str {
         let tx = query::tx_state(&self.client).await.unwrap_or("idle");
         self.state().tx = tx;
+        if tx == "idle" && self.listening.load(Ordering::Acquire) {
+            let found = self.client.query("SELECT c FROM pg_catalog.pg_listening_channels() c ORDER BY 1", &[]).await;
+            if let Ok(rows) = found {
+                self.inbox.letters().channels = rows.iter().map(|row| row.get(0)).collect();
+            }
+        }
         tx
     }
 }
@@ -163,15 +232,20 @@ pub async fn open(
     let connected = connect::connect(&params)
         .await
         .map_err(|failure| ApiErr::pg_connect_failed(doctor::diagnose(&failure, &params)))?;
+    let canceller = connected.canceller();
+    let inbox = Arc::new(Inbox::default());
+    inbox.collect(connected.notifications);
     let tab = Arc::new(Tab {
         id: crypto::b64url(&crypto::random_bytes::<16>()),
         owner,
         link_id: lid,
         link_name: link.info.name.clone(),
         database,
-        canceller: connected.canceller(),
+        canceller,
         client: connected.client,
         notices: tokio::sync::Mutex::new(connected.notices),
+        inbox,
+        listening: AtomicBool::new(false),
         state: Mutex::new(TabState { autocommit: true, tx: "idle" }),
         busy: AtomicBool::new(false),
     });
@@ -219,6 +293,9 @@ pub async fn execute(
 
     for statement in sqlscan::split(&request.sql) {
         let words = sqlscan::keywords(statement, 2);
+        if words.first().is_some_and(|word| word == "LISTEN") {
+            tab.listening.store(true, Ordering::Release);
+        }
         if words.first().is_some_and(|word| sqlscan::is_audited(word)) {
             let target = format!("{} · {}", words.join(" "), tab.database);
             audit::record(&state, "sql.statement", true, ip, Some(tab.link_name.clone()), Some(target)).await;
@@ -278,7 +355,13 @@ pub async fn execute(
             tabs_state.tabs.remove_where(|candidate| candidate.id == tab.id);
             "idle"
         } else {
-            tab.refresh_tx().await
+            let tx = tab.refresh_tx().await;
+            if tx == "failed" && request.rollback_on_error && tab.client.simple_query("ROLLBACK").await.is_ok() {
+                sink.send(ExecEvent::RolledBack).await;
+                tab.refresh_tx().await
+            } else {
+                tx
+            }
         };
         sink.send(ExecEvent::End { elapsed_ms: started.elapsed().as_millis() as u64, tx: tx.into() }).await;
         drop(guard);
@@ -322,9 +405,14 @@ pub async fn explain(
     if request.analyze && tab.state().tx != "idle" {
         return Err(ApiErr::new(StatusCode::CONFLICT, "tab_in_tx", "交易進行中不能實際執行，請先提交或復原"));
     }
-    let options = if request.analyze { "ANALYZE, BUFFERS, FORMAT JSON" } else { "FORMAT JSON" };
-    let sql = format!("EXPLAIN ({options}) {}", statement.trim().trim_end_matches(';'));
-    let analyze = request.analyze;
+    let (analyze, options) = (request.analyze, request.options);
+    // 時間、緩衝區、WAL 只在實際執行時才有
+    let mut parts = vec![format!("COSTS {}", options.costs), format!("VERBOSE {}", options.verbose)];
+    parts.push(format!("SETTINGS {}", options.settings));
+    if analyze {
+        parts.push(format!("ANALYZE, BUFFERS {}, TIMING {}, WAL {}", options.buffers, options.timing, options.wal));
+    }
+    let sql = format!("EXPLAIN ({}, FORMAT JSON) {}", parts.join(", "), statement.trim().trim_end_matches(';'));
 
     // 獨立執行，請求中斷時仍會復原實際執行的變更
     tokio::spawn(async move {
@@ -344,6 +432,30 @@ pub async fn explain(
     })
     .await
     .map_err(ApiErr::internal)?
+}
+
+#[derive(Deserialize)]
+pub struct NotificationQuery {
+    after: Option<u64>,
+}
+
+/// 沒有新通知時最多等 25 秒
+pub async fn notifications(
+    State(state): State<AppState>,
+    Extension(Owner(owner)): Extension<Owner>,
+    Path(tid): Path<String>,
+    Query(query): Query<NotificationQuery>,
+) -> ApiResult<Json<Notifications>> {
+    let inbox = state.tabs.get(&owner, &tid)?.inbox.clone();
+    let after = query.after.unwrap_or(0);
+    // 先登記等待再讀，避免漏掉兩者之間的新通知
+    let arrived = inbox.arrived.notified();
+    let (mut found, wait) = inbox.read(after);
+    if wait {
+        let _ = tokio::time::timeout(POLL, arrived).await;
+        found = inbox.read(after).0;
+    }
+    Ok(Json(found))
 }
 
 pub async fn cancel(

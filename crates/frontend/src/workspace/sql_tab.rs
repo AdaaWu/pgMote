@@ -186,7 +186,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
             let mut rows = Vec::<Row>::new();
             let outcome = api::post_lines(
                 &format!("{}/execute", base()),
-                &ExecuteRequest { sql: text },
+                &ExecuteRequest { sql: text, rollback_on_error: false },
                 signal.as_ref(),
                 |line| {
                     let Ok(event) = serde_json::from_str::<ExecEvent>(line) else { return };
@@ -234,6 +234,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                             shown.set(None);
                         }
                         ExecEvent::Notice { severity, message } => note(Note::Notice { severity, message }),
+                        ExecEvent::RolledBack => {}
                         ExecEvent::End { elapsed_ms, tx: state } => {
                             elapsed.set(Some(elapsed_ms));
                             tx.set(state);
@@ -372,7 +373,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
         }
         running.set(true);
         spawn_local(async move {
-            let body = ExplainRequest { sql: text, analyze };
+            let body = ExplainRequest { sql: text, analyze, options: Default::default() };
             match api::post::<_, ExplainResult>(&format!("{}/explain", base()), &body).await {
                 Ok(found) => {
                     tx.set(found.tx.clone());

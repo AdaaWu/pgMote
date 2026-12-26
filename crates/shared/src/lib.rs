@@ -336,6 +336,9 @@ pub struct TabInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecuteRequest {
     pub sql: String,
+    /// 語句失敗時自動復原交易
+    #[serde(default)]
+    pub rollback_on_error: bool,
 }
 
 /// 執行結果串流的一行
@@ -366,10 +369,30 @@ pub enum ExecEvent {
         severity: String,
         message: String,
     },
+    /// 語句失敗後已自動復原
+    RolledBack,
     End {
         elapsed_ms: u64,
         tx: String,
     },
+}
+
+/// 一則 NOTIFY 通知
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notification {
+    /// 分頁內遞增的序號
+    pub seq: u64,
+    pub at: String,
+    pub channel: String,
+    pub payload: String,
+    pub pid: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notifications {
+    pub items: Vec<Notification>,
+    /// 目前正在接聽的頻道
+    pub channels: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -718,6 +741,28 @@ pub struct ExplainRequest {
     pub sql: String,
     #[serde(default)]
     pub analyze: bool,
+    #[serde(default)]
+    pub options: ExplainOptions,
+}
+
+/// 執行計畫要多列出的內容
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExplainOptions {
+    pub costs: bool,
+    pub buffers: bool,
+    /// 每個節點的時間，只在實際執行時有效
+    pub timing: bool,
+    pub verbose: bool,
+    pub settings: bool,
+    /// 產生的 WAL 量，只在實際執行時有效
+    pub wal: bool,
+}
+
+impl Default for ExplainOptions {
+    fn default() -> Self {
+        Self { costs: true, buffers: true, timing: true, verbose: false, settings: false, wal: false }
+    }
 }
 
 /// 執行計畫：plan 是 PostgreSQL 回傳的 JSON 原文

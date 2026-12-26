@@ -158,6 +158,7 @@ fn app(state: AppState) -> Router {
         .route("/tabs/{tid}/cancel", post(tabs::cancel))
         .route("/tabs/{tid}/explain", post(tabs::explain))
         .route("/tabs/{tid}/tx", post(tabs::tx))
+        .route("/tabs/{tid}/notifications", get(tabs::notifications))
         .route("/tabs/{tid}/autocommit", put(tabs::autocommit))
         .fallback(api_not_found);
 
