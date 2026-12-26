@@ -6,11 +6,12 @@ use axum::{
 };
 use pgmote_core::{
     catalog::{self, Kind},
-    ddl,
+    ddl, script, stats,
+    tokio_postgres::error::SqlState,
 };
 use pgmote_shared::{
-    Completion, CompletionTable, DatabaseItem, Definition, Dependencies, IndexItem, Items, ObjectItem, RoleItem,
-    SchemaItem, SearchResult,
+    Completion, CompletionTable, DatabaseItem, Definition, Dependencies, IndexItem, Items, ObjectItem, ObjectScript,
+    ObjectStats, RoleItem, RowCount, SchemaItem, SearchResult,
 };
 use serde::Deserialize;
 
@@ -104,6 +105,82 @@ pub async fn dependencies(
     let kind = Kind::parse(&kind).ok_or_else(ApiErr::not_found)?;
     let client = state.links.get(&owner, &lid)?.client(&db).await?;
     catalog::dependencies(&client, kind, oid).await.map(Json).map_err(|e| ApiErr::pg(&e))
+}
+
+pub async fn object_stats(
+    State(state): State<AppState>,
+    Extension(Owner(owner)): Extension<Owner>,
+    Path((lid, db, kind, oid)): Path<(String, String, String, u32)>,
+) -> ApiResult<Json<ObjectStats>> {
+    let kind = Kind::parse(&kind).ok_or_else(ApiErr::not_found)?;
+    let client = state.links.get(&owner, &lid)?.client(&db).await?;
+    // 獨立執行，請求中斷時交易仍會結束
+    tokio::spawn(async move {
+        client.batch_execute("BEGIN READ ONLY").await.map_err(|e| ApiErr::pg(&e))?;
+        let found = stats::object(&client, kind, oid).await.map_err(|e| ApiErr::pg(&e));
+        client.batch_execute("ROLLBACK").await.map_err(|e| ApiErr::pg(&e))?;
+        found?.map(Json).ok_or_else(ApiErr::not_found)
+    })
+    .await
+    .map_err(ApiErr::internal)?
+}
+
+#[derive(Deserialize)]
+pub struct ScriptQuery {
+    action: Option<String>,
+}
+
+pub async fn object_script(
+    State(state): State<AppState>,
+    Extension(Owner(owner)): Extension<Owner>,
+    Path((lid, db, kind, oid)): Path<(String, String, String, u32)>,
+    Query(query): Query<ScriptQuery>,
+) -> ApiResult<Json<ObjectScript>> {
+    let kind = Kind::parse(&kind).ok_or_else(ApiErr::not_found)?;
+    let action = query
+        .action
+        .as_deref()
+        .and_then(script::Action::parse)
+        .filter(|action| action.fits(kind))
+        .ok_or_else(|| ApiErr::field("action", "這種物件沒有這個語句樣板"))?;
+    let client = state.links.get(&owner, &lid)?.client(&db).await?;
+    let sql = script::build(&client, kind, oid, action).await.map_err(|e| ApiErr::pg(&e))?;
+    sql.map(|sql| Json(ObjectScript { sql })).ok_or_else(ApiErr::not_found)
+}
+
+pub async fn row_count(
+    State(state): State<AppState>,
+    Extension(Owner(owner)): Extension<Owner>,
+    Path((lid, db, oid)): Path<(String, String, u32)>,
+) -> ApiResult<Json<RowCount>> {
+    let client = state.links.get(&owner, &lid)?.client(&db).await?;
+    let name: Option<String> = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname)
+             FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             WHERE c.oid = $1 AND c.relkind IN ('r', 'p', 'v', 'm', 'f')",
+            &[&oid],
+        )
+        .await
+        .map_err(|e| ApiErr::pg(&e))?
+        .map(|row| row.get(0));
+    let name = name.ok_or_else(ApiErr::not_found)?;
+    tokio::spawn(async move {
+        client.batch_execute("BEGIN READ ONLY; SET LOCAL statement_timeout = '60s'").await.map_err(|e| ApiErr::pg(&e))?;
+        let started = std::time::Instant::now();
+        let counted = client.query_one(&format!("SELECT pg_catalog.count(*) FROM {name}"), &[]).await;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        client.batch_execute("ROLLBACK").await.map_err(|e| ApiErr::pg(&e))?;
+        match counted {
+            Ok(row) => Ok(Json(RowCount { rows: row.get(0), elapsed_ms })),
+            Err(e) if e.code() == Some(&SqlState::QUERY_CANCELED) => {
+                Err(ApiErr::field("table", "60 秒內數不完，請改看估計列數"))
+            }
+            Err(e) => Err(ApiErr::pg(&e)),
+        }
+    })
+    .await
+    .map_err(ApiErr::internal)?
 }
 
 #[derive(Deserialize)]

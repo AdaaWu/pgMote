@@ -10,13 +10,14 @@ use pgmote_core::{
     structure::{self, ListKind},
     tokio_postgres::Client,
 };
-use pgmote_shared::{DdlApplied, DdlPreview, DdlRequest, Items, ObjectItem};
+use pgmote_shared::{DdlAction, DdlApplied, DdlPreview, DdlRequest, Items, ObjectItem};
 use serde::Deserialize;
 
 use crate::{
     audit,
     auth::{ClientIp, Owner},
     error::{ApiErr, ApiJson, ApiResult},
+    links::Link,
     state::AppState,
 };
 
@@ -53,6 +54,29 @@ pub(crate) fn op_error(error: OpError) -> ApiErr {
     }
 }
 
+/// 對象是資料庫時一律在預設資料庫執行；刪除、改名、搬移時不能有人連著它
+async fn place(link: &Link, db: &str, request: &DdlRequest) -> ApiResult<String> {
+    let Some(target) = request.target.as_ref().filter(|t| t.kind == Kind::Database.as_str()) else {
+        return Ok(db.to_owned());
+    };
+    let home = link.params.database.clone();
+    let needs_empty =
+        matches!(request.action, DdlAction::Drop { .. } | DdlAction::Rename { .. } | DdlAction::SetTablespace { .. });
+    if needs_empty {
+        let client = link.client(&home).await?;
+        let found = ops::resolve(&client, Kind::Database, target.oid).await.map_err(|e| ApiErr::pg(&e))?;
+        let name = found.ok_or_else(ApiErr::not_found)?.display;
+        if name == home {
+            return Err(ApiErr::field(
+                "target",
+                "這條連線的預設資料庫不能刪除、改名或搬移，請用連到其他資料庫的連線操作",
+            ));
+        }
+        link.forget(&name);
+    }
+    Ok(home)
+}
+
 /// 查出對象並產生語句
 pub(crate) async fn prepare(client: &Client, request: &DdlRequest) -> ApiResult<(Built, Option<String>)> {
     let target = match &request.target {
@@ -73,7 +97,8 @@ pub async fn preview(
     Path((lid, db)): Path<(String, String)>,
     ApiJson(request): ApiJson<DdlRequest>,
 ) -> ApiResult<Json<DdlPreview>> {
-    let client = state.links.get(&owner, &lid)?.client(&db).await?;
+    let link = state.links.get(&owner, &lid)?;
+    let client = link.client(&place(&link, &db, &request).await?).await?;
     let (built, _) = prepare(&client, &request).await?;
     Ok(Json(DdlPreview { sql: built.sql, summary: built.summary }))
 }
@@ -86,6 +111,7 @@ pub async fn apply(
     ApiJson(request): ApiJson<DdlRequest>,
 ) -> ApiResult<Json<DdlApplied>> {
     let link = state.links.get(&owner, &lid)?;
+    let db = place(&link, &db, &request).await?;
     let client = link.client(&db).await?;
     let (built, _) = prepare(&client, &request).await?;
 

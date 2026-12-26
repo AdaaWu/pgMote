@@ -38,7 +38,7 @@ impl From<Error> for OpError {
     }
 }
 
-type OpResult<T> = Result<T, OpError>;
+pub(crate) type OpResult<T> = Result<T, OpError>;
 
 pub struct Built {
     pub sql: String,
@@ -84,6 +84,8 @@ pub fn kind_label(kind: Kind) -> &'static str {
         Kind::TsDictionary => "全文檢索字典",
         Kind::TsParser => "全文檢索解析器",
         Kind::TsTemplate => "全文檢索樣板",
+        Kind::Aggregate => "彙總函式",
+        Kind::Operator => "運算子",
     }
 }
 
@@ -242,7 +244,28 @@ pub async fn resolve(client: &Client, kind: Kind, oid: u32) -> Result<Option<Tar
             "SELECT pg_catalog.quote_ident(r.rolname), NULL::text, NULL::text, ''::text, r.rolname::text
              FROM pg_catalog.pg_roles r WHERE r.oid = $1"
         }
-        Kind::Database => return Ok(None),
+        Kind::Database => {
+            "SELECT pg_catalog.quote_ident(d.datname), NULL::text, NULL::text, ''::text, d.datname::text
+             FROM pg_catalog.pg_database d WHERE d.oid = $1"
+        }
+        Kind::Aggregate => {
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(p.proname)
+                        || '(' || COALESCE(NULLIF(pg_catalog.pg_get_function_identity_arguments(p.oid), ''), '*') || ')',
+                    pg_catalog.quote_ident(n.nspname), NULL::text, p.prokind::text,
+                    n.nspname || '.' || p.proname
+             FROM pg_catalog.pg_proc p
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+             WHERE p.oid = $1 AND p.prokind = 'a'"
+        }
+        Kind::Operator => {
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || o.oprname || ' ('
+                        || CASE WHEN o.oprleft = 0 THEN 'NONE' ELSE pg_catalog.format_type(o.oprleft, NULL) END || ', '
+                        || pg_catalog.format_type(o.oprright, NULL) || ')',
+                    pg_catalog.quote_ident(n.nspname), NULL::text, ''::text, n.nspname || '.' || o.oprname
+             FROM pg_catalog.pg_operator o
+             JOIN pg_catalog.pg_namespace n ON n.oid = o.oprnamespace
+             WHERE o.oid = $1"
+        }
     };
     let row = client.query_opt(sql, &[&oid]).await?;
     Ok(row.map(|row| Target {
@@ -351,12 +374,17 @@ fn bound_ok(text: &str) -> OpResult<&str> {
 
 /// 函式參數：括號成對且不含分號
 fn arguments_ok(text: &str) -> OpResult<&str> {
+    balanced("arguments", text)
+}
+
+/// 放進括號裡的內容：括號成對且不含分號，可以是空的
+fn balanced<'a>(field: &'static str, text: &'a str) -> OpResult<&'a str> {
     let text = text.trim();
     if text.is_empty() {
         return Ok(text);
     }
     if text.len() > 10_000 || text.contains('\0') {
-        return invalid("arguments", "參數最多 10000 位元組");
+        return invalid(field, "內容最多 10000 位元組");
     }
     let mut depth = 0_i32;
     for c in text.chars() {
@@ -366,13 +394,158 @@ fn arguments_ok(text: &str) -> OpResult<&str> {
             _ => {}
         }
         if depth < 0 {
-            return invalid("arguments", "括號沒有成對");
+            return invalid(field, "括號沒有成對");
         }
     }
     if depth != 0 {
-        return invalid("arguments", "括號沒有成對");
+        return invalid(field, "括號沒有成對");
     }
-    expr_ok("arguments", text)
+    expr_ok(field, text)
+}
+
+/// 已存在的函式，可寫 schema.名稱；參數由資料庫在執行時比對
+async fn function_ok(client: &Client, field: &'static str, text: &str) -> OpResult<String> {
+    let text = text.trim();
+    let (schema, name) = text.split_once('.').unwrap_or(("", text));
+    let found: Option<String> = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(p.proname)
+             FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+             WHERE p.proname = $2 AND (n.nspname = $1 OR ($1 = '' AND pg_catalog.pg_function_is_visible(p.oid)))
+             LIMIT 1",
+            &[&schema, &name],
+        )
+        .await?
+        .map(|row| row.get(0));
+    match found {
+        Some(found) => Ok(found),
+        None => invalid(field, format!("找不到函式「{text}」，請寫成 schema.函式名稱")),
+    }
+}
+
+async fn optional_function(client: &Client, field: &'static str, text: Option<&str>) -> OpResult<Option<String>> {
+    match text.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(text) => function_ok(client, field, text).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+fn operator_name_ok(field: &'static str, text: &str) -> OpResult<()> {
+    let ok = (1..=63).contains(&text.len())
+        && text.chars().all(|c| "+-*/<>=~!@#%^&|`?".contains(c))
+        && !text.contains("--")
+        && !text.contains("/*");
+    if ok { Ok(()) } else { invalid(field, "運算子只能用 + - * / < > = ~ ! @ # % ^ & | ` ? 組成，不可含 -- 與 /*") }
+}
+
+/// 參照另一個運算子，可寫 schema.運算子
+fn operator_ref(field: &'static str, text: Option<&str>) -> OpResult<Option<String>> {
+    let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else { return Ok(None) };
+    let (schema, name) = text.split_once('.').unwrap_or(("", text));
+    operator_name_ok(field, name)?;
+    Ok(Some(if schema.is_empty() {
+        format!("OPERATOR({name})")
+    } else {
+        format!("OPERATOR({}.{name})", name_ok(field, schema)?)
+    }))
+}
+
+async fn tablespace_ok(client: &Client, text: &str) -> OpResult<String> {
+    let found: Option<String> = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(t.spcname) FROM pg_catalog.pg_tablespace t WHERE t.spcname = $1",
+            &[&text.trim()],
+        )
+        .await?
+        .map(|row| row.get(0));
+    match found {
+        Some(name) => Ok(name),
+        None => invalid("tablespace", format!("找不到表空間「{}」", text.trim())),
+    }
+}
+
+/// 參數名稱：英數、底線，可帶一層前綴；不加引號
+fn setting_name_ok(field: &'static str, text: &str) -> OpResult<String> {
+    let text = text.trim();
+    if !crate::ident::is_setting(text) {
+        return invalid(field, "參數名稱只能用英數與底線，可帶一層前綴");
+    }
+    Ok(text.to_owned())
+}
+
+/// 內容是識別字清單的參數，每一項要分開加引號
+const LIST_SETTINGS: &[&str] = &[
+    "search_path",
+    "temp_tablespaces",
+    "session_preload_libraries",
+    "shared_preload_libraries",
+    "local_preload_libraries",
+    "unix_socket_directories",
+];
+
+pub(crate) fn setting_value(name: &str, value: &str) -> OpResult<String> {
+    if value.len() > 10_000 || value.contains('\0') {
+        return invalid("value", "參數值最多 10000 位元組");
+    }
+    if !LIST_SETTINGS.contains(&name.to_ascii_lowercase().as_str()) {
+        return Ok(literal(value));
+    }
+    let parts: Vec<String> = value
+        .split(',')
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .map(|p| literal(&p.strip_prefix('"').and_then(|p| p.strip_suffix('"')).unwrap_or(p).replace("\"\"", "\"")))
+        .collect();
+    Ok(if parts.is_empty() { "''".into() } else { parts.join(", ") })
+}
+
+/// 「名稱=值」拆成要設定與要還原的兩組
+fn storage_ok(lines: &[String]) -> OpResult<(Vec<String>, Vec<String>)> {
+    let (mut set, mut reset) = (Vec::new(), Vec::new());
+    for line in lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+        let (key, value) = line.split_once('=').unwrap_or((line, ""));
+        let key = setting_name_ok("options", key)?;
+        let value = value.trim();
+        if value.len() > 1000 || value.contains('\0') {
+            return invalid("options", "參數值最多 1000 位元組");
+        }
+        if value.is_empty() { reset.push(key) } else { set.push(format!("{key} = {}", literal(value))) }
+    }
+    if set.is_empty() && reset.is_empty() {
+        return invalid("options", "至少填一個參數，寫成 名稱=值");
+    }
+    Ok((set, reset))
+}
+
+fn parallel_ok(text: Option<&str>) -> OpResult<Option<&'static str>> {
+    Ok(match text.map(str::trim).filter(|t| !t.is_empty()) {
+        None => None,
+        Some("unsafe") => Some("UNSAFE"),
+        Some("restricted") => Some("RESTRICTED"),
+        Some("safe") => Some("SAFE"),
+        Some(_) => return invalid("parallel", "必須是 unsafe、restricted、safe 之一"),
+    })
+}
+
+fn reference_action(field: &'static str, rule: &str) -> OpResult<&'static str> {
+    Ok(match rule {
+        "no_action" => "NO ACTION",
+        "restrict" => "RESTRICT",
+        "cascade" => "CASCADE",
+        "set_null" => "SET NULL",
+        "set_default" => "SET DEFAULT",
+        _ => return invalid(field, "動作不在允許清單內"),
+    })
+}
+
+/// 欄位的自動編號
+fn identity_ok(text: Option<&str>) -> OpResult<Option<&'static str>> {
+    Ok(match text.map(str::trim).filter(|t| !t.is_empty()) {
+        None => None,
+        Some("always") => Some("ALWAYS"),
+        Some("by_default") => Some("BY DEFAULT"),
+        Some(_) => return invalid("identity", "必須是 always 或 by_default"),
+    })
 }
 
 /// 回傳型別：已知型別，或 SETOF 型別、TABLE(…)
@@ -669,7 +842,24 @@ fn word(target: &Target) -> Option<&'static str> {
         Kind::TsParser => "TEXT SEARCH PARSER",
         Kind::TsTemplate => "TEXT SEARCH TEMPLATE",
         Kind::Role => "ROLE",
+        Kind::Database => "DATABASE",
+        Kind::Aggregate => "AGGREGATE",
+        Kind::Operator => "OPERATOR",
         _ => return None,
+    })
+}
+
+/// COMMENT、SECURITY LABEL 用的對象寫法
+pub(crate) fn object_ref(t: &Target) -> OpResult<String> {
+    let table = t.table.as_deref().unwrap_or_default();
+    Ok(match (t.kind, word(t)) {
+        (Kind::Constraint, _) => format!("CONSTRAINT {} ON {table}", t.name),
+        (Kind::Rule, _) => format!("RULE {} ON {table}", t.name),
+        (Kind::Trigger, _) => format!("TRIGGER {} ON {table}", t.name),
+        (Kind::Policy, _) => format!("POLICY {} ON {table}", t.name),
+        (Kind::Cast, _) => format!("CAST {}", t.name),
+        (_, Some(word)) => format!("{word} {}", t.name),
+        _ => return invalid("action", "這種物件不支援這個操作"),
     })
 }
 
@@ -695,8 +885,11 @@ fn built(sql: String, summary: String) -> OpResult<Built> {
 pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction) -> OpResult<Built> {
     let label = |t: &Target| format!("{} {}", kind_label(t.kind), t.display);
     match action {
-        DdlAction::Drop { cascade } => {
+        DdlAction::Drop { cascade, force } => {
             let t = some(target)?;
+            if *force && t.kind != Kind::Database {
+                return invalid("force", "只有資料庫可以先中斷其他連線再刪除");
+            }
             let cascade_text = if *cascade { " CASCADE" } else { "" };
             let sql = match (t.kind, word(t)) {
                 (Kind::Constraint, _) => {
@@ -723,6 +916,8 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                     format!("DROP USER MAPPING FOR {} SERVER {};", t.name, t.table.as_deref().unwrap_or_default())
                 }
                 (Kind::Tablespace, _) if *cascade => return invalid("cascade", "表空間不支援連帶刪除"),
+                (Kind::Database, _) if *cascade => return invalid("cascade", "資料庫不支援連帶刪除"),
+                (Kind::Database, _) if *force => format!("DROP DATABASE {} WITH (FORCE);", t.name),
                 (Kind::Role, _) if *cascade => return invalid("cascade", "角色不支援連帶刪除，請先轉移或清除擁有的物件"),
                 (_, Some(word)) => format!("DROP {word} {}{cascade_text};", t.name),
                 _ => return invalid("action", "這種物件不支援這個操作"),
@@ -747,7 +942,7 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 (Kind::Trigger, _) => {
                     format!("ALTER TRIGGER {} ON {} RENAME TO {new};", t.name, t.table.as_deref().unwrap_or_default())
                 }
-                (Kind::Extension | Kind::Cast, _) => return invalid("action", "這種物件不支援改名"),
+                (Kind::Extension | Kind::Cast | Kind::Operator, _) => return invalid("action", "這種物件不支援改名"),
                 (_, Some(word)) => format!("ALTER {word} {} RENAME TO {new};", t.name),
                 _ => return invalid("action", "這種物件不支援這個操作"),
             };
@@ -777,6 +972,9 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                     Kind::ForeignTable,
                     Kind::TsConfig,
                     Kind::TsDictionary,
+                    Kind::Database,
+                    Kind::Aggregate,
+                    Kind::Operator,
                 ],
             )?;
             let role = name_ok("role", role)?;
@@ -804,6 +1002,8 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                     Kind::TsDictionary,
                     Kind::TsParser,
                     Kind::TsTemplate,
+                    Kind::Aggregate,
+                    Kind::Operator,
                 ],
             )?;
             let schema = name_ok("schema", schema)?;
@@ -821,15 +1021,7 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 Some(text) => literal(text),
                 None => "NULL".to_owned(),
             };
-            let what = match (t.kind, word(t)) {
-                (Kind::Constraint, _) => format!("CONSTRAINT {} ON {}", t.name, t.table.as_deref().unwrap_or_default()),
-                (Kind::Rule, _) => format!("RULE {} ON {}", t.name, t.table.as_deref().unwrap_or_default()),
-                (Kind::Trigger, _) => format!("TRIGGER {} ON {}", t.name, t.table.as_deref().unwrap_or_default()),
-                (Kind::Policy, _) => format!("POLICY {} ON {}", t.name, t.table.as_deref().unwrap_or_default()),
-                (Kind::Cast, _) => format!("CAST {}", t.name),
-                (_, Some(word)) => format!("{word} {}", t.name),
-                _ => return invalid("action", "這種物件不支援這個操作"),
-            };
+            let what = object_ref(t)?;
             built(format!("COMMENT ON {what} IS {value};"), format!("修改註解{}", label(t)))
         }
         DdlAction::CreateSequence { name, data_type, start, increment, min, max, cache, cycle } => {
@@ -1721,7 +1913,7 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             let cascade = if *cascade { " CASCADE" } else { "" };
             built(format!("DROP OWNED BY {}{cascade};", t.name), format!("清除擁有物件與授權{}", label(t)))
         }
-        DdlAction::GrantPrivileges { privileges, roles, scope, grant_option, revoke } => {
+        DdlAction::GrantPrivileges { privileges, roles, scope, columns, grant_option, revoke } => {
             let scope = scope.as_deref().filter(|s| !s.is_empty()).unwrap_or("object");
             let (what, allowed): (String, &[&str]) = match (target, scope) {
                 (None, "object") => {
@@ -1730,6 +1922,8 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                     (format!("DATABASE {db}"), &["CREATE", "CONNECT", "TEMPORARY"])
                 }
                 (Some(t), "object") => match t.kind {
+                    Kind::Database => (format!("DATABASE {}", t.name), &["CREATE", "CONNECT", "TEMPORARY"]),
+                    Kind::Aggregate => (format!("ROUTINE {}", t.name.replace("(*)", "()")), &["EXECUTE"]),
                     Kind::Schema => (format!("SCHEMA {}", t.name), &["USAGE", "CREATE"]),
                     Kind::Table | Kind::View | Kind::MatView | Kind::ForeignTable => (format!("TABLE {}", t.name), TABLE_PRIVILEGES),
                     Kind::Sequence => (format!("SEQUENCE {}", t.name), SEQUENCE_PRIVILEGES),
@@ -1751,7 +1945,22 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 }
                 _ => return invalid("scope", "範圍必須是 object，或在 schema 上用 all_tables、all_sequences、all_functions"),
             };
-            let privileges = privileges_ok(privileges, allowed)?;
+            let columns: Vec<String> = columns.iter().map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()).collect();
+            let privileges = if columns.is_empty() {
+                privileges_ok(privileges, allowed)?
+            } else {
+                let Some(t) = target.filter(|t| {
+                    scope == "object" && matches!(t.kind, Kind::Table | Kind::View | Kind::MatView | Kind::ForeignTable)
+                }) else {
+                    return invalid("columns", "只有資料表類的單一物件可以指定欄位");
+                };
+                let columns = columns_ok(client, "columns", t.oid, &columns).await?;
+                privileges_ok(privileges, &["SELECT", "INSERT", "UPDATE", "REFERENCES"])?
+                    .split(", ")
+                    .map(|p| format!("{p} ({columns})"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
             let grantees = grantees_ok(client, roles).await?;
             let sql = if *revoke {
                 format!("REVOKE {privileges} ON {what} FROM {grantees};")
@@ -1787,10 +1996,517 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 format!("設定預設權限{}", label(t)),
             )
         }
-        DdlAction::ResetStats => {
-            let t = need(target, &[Kind::Table, Kind::MatView, Kind::Index])?;
+        DdlAction::CreateDatabase { name, owner, template, encoding, locale, tablespace, connection_limit } => {
+            if target.is_some() {
+                return invalid("action", "這種物件不支援這個操作");
+            }
+            let quoted = name_ok("name", name)?;
+            let mut parts = Vec::new();
+            if let Some(owner) = optional_name("owner", owner.as_deref())? {
+                parts.push(format!("OWNER = {owner}"));
+            }
+            if let Some(template) = optional_name("template", template.as_deref())? {
+                parts.push(format!("TEMPLATE = {template}"));
+            }
+            for (field, word, value) in [("encoding", "ENCODING", encoding), ("locale", "LOCALE", locale)] {
+                if let Some(value) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                    if value.len() > 63 || value.contains('\0') {
+                        return invalid(field, "內容必須是 1 到 63 位元組");
+                    }
+                    parts.push(format!("{word} = {}", literal(value)));
+                }
+            }
+            if let Some(tablespace) = tablespace.as_deref().filter(|t| !t.trim().is_empty()) {
+                parts.push(format!("TABLESPACE = {}", tablespace_ok(client, tablespace).await?));
+            }
+            if let Some(limit) = connection_limit {
+                if !(-1..=1_000_000).contains(limit) {
+                    return invalid("connection_limit", "連線上限必須介於 -1（不限）到 1000000");
+                }
+                parts.push(format!("CONNECTION LIMIT = {limit}"));
+            }
+            let options = if parts.is_empty() { String::new() } else { format!("\n    WITH {}", parts.join("\n    ")) };
+            built(format!("CREATE DATABASE {quoted}{options};"), format!("建立資料庫 {name}"))
+        }
+        DdlAction::AlterDatabase { allow_connections, is_template, connection_limit } => {
+            let t = need(target, &[Kind::Database])?;
+            let mut parts = Vec::new();
+            if let Some(allow) = allow_connections {
+                parts.push(format!("ALLOW_CONNECTIONS {allow}"));
+            }
+            if let Some(is_template) = is_template {
+                parts.push(format!("IS_TEMPLATE {is_template}"));
+            }
+            if let Some(limit) = connection_limit {
+                if !(-1..=1_000_000).contains(limit) {
+                    return invalid("connection_limit", "連線上限必須介於 -1（不限）到 1000000");
+                }
+                parts.push(format!("CONNECTION LIMIT {limit}"));
+            }
+            if parts.is_empty() {
+                return invalid("action", "至少要修改一個設定");
+            }
+            built(format!("ALTER DATABASE {} WITH {};", t.name, parts.join(" ")), format!("修改{}", label(t)))
+        }
+        DdlAction::SetConfig { name, value } => {
+            let t = need(target, &[Kind::Database, Kind::Role, Kind::Function])?;
+            let name = setting_name_ok("name", name)?;
+            let what = format!("ALTER {} {}", word(t).unwrap_or_default(), t.name);
+            match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                Some(value) => {
+                    let value = setting_value(&name, value)?;
+                    built(format!("{what} SET {name} TO {value};"), format!("設定參數 {name}：{}", label(t)))
+                }
+                None => built(format!("{what} RESET {name};"), format!("還原參數 {name}：{}", label(t))),
+            }
+        }
+        DdlAction::SetStorage { options } => {
+            let t = need(target, &[Kind::Table, Kind::View, Kind::MatView, Kind::Index, Kind::Tablespace])?;
+            let (set, reset) = storage_ok(options)?;
+            if t.kind == Kind::Tablespace && !set.is_empty() && !reset.is_empty() {
+                return invalid("options", "表空間的設定與還原要分兩次做");
+            }
+            let mut parts = Vec::new();
+            if !set.is_empty() {
+                parts.push(format!("SET ({})", set.join(", ")));
+            }
+            if !reset.is_empty() {
+                parts.push(format!("RESET ({})", reset.join(", ")));
+            }
             built(
-                format!("SELECT pg_catalog.pg_stat_reset_single_table_counters({});", t.oid),
+                format!("ALTER {} {} {};", word(t).unwrap_or_default(), t.name, parts.join(", ")),
+                format!("修改儲存參數{}", label(t)),
+            )
+        }
+        DdlAction::SetTablespace { tablespace } => {
+            let t = need(target, &[Kind::Table, Kind::Index, Kind::MatView, Kind::Database])?;
+            let tablespace = tablespace_ok(client, tablespace).await?;
+            built(
+                format!("ALTER {} {} SET TABLESPACE {tablespace};", word(t).unwrap_or_default(), t.name),
+                format!("搬移表空間{}", label(t)),
+            )
+        }
+        DdlAction::SetLogged { logged } => {
+            let t = need(target, &[Kind::Table, Kind::Sequence])?;
+            let words = if *logged { "LOGGED" } else { "UNLOGGED" };
+            built(
+                format!("ALTER {} {} SET {words};", word(t).unwrap_or_default(), t.name),
+                format!("變更寫入記錄方式{}", label(t)),
+            )
+        }
+        DdlAction::Inherit { table, remove } => {
+            let t = need(target, &[Kind::Table, Kind::ForeignTable])?;
+            let (parent, _) = table_ok(client, "table", table).await?;
+            let words = if *remove { "NO INHERIT" } else { "INHERIT" };
+            built(
+                format!("ALTER {} {} {words} {parent};", word(t).unwrap_or_default(), t.name),
+                format!("變更繼承{}", label(t)),
+            )
+        }
+        DdlAction::AddColumn { name, type_name, not_null, default, identity, generated, collation } => {
+            let t = need(target, &[Kind::Table, Kind::ForeignTable])?;
+            let column = name_ok("name", name)?;
+            let type_name = type_ok(client, "type_name", type_name).await?;
+            let mut line = format!("{column} {type_name}");
+            if let Some(collation) = collation.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+                let (schema, name) = collation.split_once('.').unwrap_or(("", collation));
+                let found: Option<String> = client
+                    .query_opt(
+                        "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.collname)
+                         FROM pg_catalog.pg_collation c JOIN pg_catalog.pg_namespace n ON n.oid = c.collnamespace
+                         WHERE c.collname = $2 AND (n.nspname = $1 OR ($1 = '' AND pg_catalog.pg_collation_is_visible(c.oid)))
+                         LIMIT 1",
+                        &[&schema, &name],
+                    )
+                    .await?
+                    .map(|row| row.get(0));
+                let Some(found) = found else {
+                    return invalid("collation", format!("找不到定序「{collation}」"));
+                };
+                line.push_str(&format!(" COLLATE {found}"));
+            }
+            let default = optional_expr("default", default.as_deref())?;
+            let identity = identity_ok(identity.as_deref())?;
+            let generated = optional_expr("generated", generated.as_deref())?;
+            if [default.is_some(), identity.is_some(), generated.is_some()].into_iter().filter(|x| *x).count() > 1 {
+                return invalid("default", "預設值、自動編號、計算欄位只能選一種");
+            }
+            if let Some(default) = default {
+                line.push_str(&format!(" DEFAULT {default}"));
+            }
+            if let Some(identity) = identity {
+                line.push_str(&format!(" GENERATED {identity} AS IDENTITY"));
+            }
+            if let Some(generated) = generated {
+                line.push_str(&format!(" GENERATED ALWAYS AS ({generated}) STORED"));
+            }
+            if *not_null {
+                line.push_str(" NOT NULL");
+            }
+            built(
+                format!("ALTER {} {} ADD COLUMN {line};", word(t).unwrap_or_default(), t.name),
+                format!("新增欄位 {name}：{}", label(t)),
+            )
+        }
+        DdlAction::AlterColumn {
+            column,
+            type_name,
+            using,
+            not_null,
+            default,
+            drop_default,
+            identity,
+            statistics,
+            storage,
+        } => {
+            let t = need(target, &[Kind::Table, Kind::ForeignTable])?;
+            let quoted = columns_ok(client, "column", t.oid, std::slice::from_ref(column)).await?;
+            let default = optional_expr("default", default.as_deref())?;
+            if *drop_default && default.is_some() {
+                return invalid("default", "清除預設值時不可再填預設值");
+            }
+            let mut parts = Vec::new();
+            let type_name = type_name.as_deref().filter(|t| !t.trim().is_empty());
+            // 換型別時舊的預設值轉不過去就會失敗，所以先清除
+            if *drop_default {
+                parts.push("DROP DEFAULT".to_owned());
+            }
+            if let Some(type_name) = type_name {
+                let mut part = format!("TYPE {}", type_ok(client, "type_name", type_name).await?);
+                if let Some(using) = optional_expr("using", using.as_deref())? {
+                    part.push_str(&format!(" USING {using}"));
+                }
+                parts.push(part);
+            } else if using.as_deref().is_some_and(|u| !u.trim().is_empty()) {
+                return invalid("using", "只有換型別時才需要轉換運算式");
+            }
+            if let Some(default) = default {
+                parts.push(format!("SET DEFAULT {default}"));
+            }
+            if let Some(not_null) = not_null {
+                parts.push(if *not_null { "SET NOT NULL".into() } else { "DROP NOT NULL".into() });
+            }
+            match identity.as_deref().map(str::trim).filter(|i| !i.is_empty()) {
+                Some("drop") => parts.push("DROP IDENTITY IF EXISTS".into()),
+                other => {
+                    if let Some(identity) = identity_ok(other)? {
+                        let exists: bool = client
+                            .query_one(
+                                "SELECT a.attidentity <> '' FROM pg_catalog.pg_attribute a
+                                 WHERE a.attrelid = $1 AND a.attname = $2",
+                                &[&t.oid, column],
+                            )
+                            .await?
+                            .get(0);
+                        parts.push(if exists {
+                            format!("SET GENERATED {identity}")
+                        } else {
+                            format!("ADD GENERATED {identity} AS IDENTITY")
+                        });
+                    }
+                }
+            }
+            if let Some(statistics) = statistics {
+                if !(-1..=10_000).contains(statistics) {
+                    return invalid("statistics", "統計取樣目標必須介於 -1（預設）到 10000");
+                }
+                parts.push(format!("SET STATISTICS {statistics}"));
+            }
+            if let Some(storage) = storage.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if !["plain", "external", "extended", "main"].contains(&storage) {
+                    return invalid("storage", "必須是 plain、external、extended、main 之一");
+                }
+                parts.push(format!("SET STORAGE {}", storage.to_ascii_uppercase()));
+            }
+            if parts.is_empty() {
+                return invalid("action", "至少要修改一個設定");
+            }
+            let parts: Vec<String> = parts.into_iter().map(|p| format!("ALTER COLUMN {quoted} {p}")).collect();
+            built(
+                format!("ALTER {} {}\n    {};", word(t).unwrap_or_default(), t.name, parts.join(",\n    ")),
+                format!("修改欄位 {column}：{}", label(t)),
+            )
+        }
+        DdlAction::RenameColumn { column, name } => {
+            let t = need(target, &[Kind::Table, Kind::View, Kind::MatView, Kind::ForeignTable])?;
+            let quoted = columns_ok(client, "column", t.oid, std::slice::from_ref(column)).await?;
+            let new = name_ok("name", name)?;
+            built(
+                format!("ALTER {} {} RENAME COLUMN {quoted} TO {new};", word(t).unwrap_or_default(), t.name),
+                format!("欄位 {column} 改名：{}", label(t)),
+            )
+        }
+        DdlAction::DropColumn { column, cascade } => {
+            let t = need(target, &[Kind::Table, Kind::ForeignTable])?;
+            let quoted = columns_ok(client, "column", t.oid, std::slice::from_ref(column)).await?;
+            let cascade = if *cascade { " CASCADE" } else { "" };
+            built(
+                format!("ALTER {} {} DROP COLUMN {quoted}{cascade};", word(t).unwrap_or_default(), t.name),
+                format!("刪除欄位 {column}：{}", label(t)),
+            )
+        }
+        DdlAction::CommentColumn { column, text } => {
+            let t = need(target, &[Kind::Table, Kind::View, Kind::MatView, Kind::ForeignTable])?;
+            let quoted = columns_ok(client, "column", t.oid, std::slice::from_ref(column)).await?;
+            let value = match text.as_deref().filter(|t| !t.is_empty()) {
+                Some(text) if text.len() > 100_000 || text.contains('\0') => {
+                    return invalid("text", "註解最多 100000 位元組");
+                }
+                Some(text) => literal(text),
+                None => "NULL".to_owned(),
+            };
+            built(
+                format!("COMMENT ON COLUMN {}.{quoted} IS {value};", t.name),
+                format!("修改欄位 {column} 的註解：{}", label(t)),
+            )
+        }
+        DdlAction::CreateIndex {
+            name,
+            columns,
+            method,
+            unique,
+            include,
+            condition,
+            fillfactor,
+            tablespace,
+            concurrently,
+        } => {
+            let t = need(target, &[Kind::Table, Kind::MatView])?;
+            let quoted = name_ok("name", name)?;
+            let columns = balanced("columns", columns)?;
+            if columns.is_empty() {
+                return invalid("columns", "至少填一個欄位或運算式");
+            }
+            let method = method.as_deref().map(str::trim).filter(|m| !m.is_empty()).unwrap_or("btree");
+            if !crate::create::INDEX_METHODS.contains(&method) {
+                return invalid("method", "不是支援的索引方法");
+            }
+            let mut sql = format!(
+                "CREATE {}INDEX {}{quoted} ON {} USING {method} ({columns})",
+                if *unique { "UNIQUE " } else { "" },
+                if *concurrently { "CONCURRENTLY " } else { "" },
+                t.name
+            );
+            let include: Vec<String> = include.iter().map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()).collect();
+            if !include.is_empty() {
+                sql.push_str(&format!("\n    INCLUDE ({})", columns_ok(client, "include", t.oid, &include).await?));
+            }
+            if let Some(fillfactor) = fillfactor {
+                if !(10..=100).contains(fillfactor) {
+                    return invalid("fillfactor", "填充率必須介於 10 到 100");
+                }
+                sql.push_str(&format!("\n    WITH (fillfactor = {fillfactor})"));
+            }
+            if let Some(tablespace) = tablespace.as_deref().filter(|t| !t.trim().is_empty()) {
+                sql.push_str(&format!("\n    TABLESPACE {}", tablespace_ok(client, tablespace).await?));
+            }
+            if let Some(condition) = optional_expr("condition", condition.as_deref())? {
+                sql.push_str(&format!("\n    WHERE {condition}"));
+            }
+            sql.push(';');
+            built(sql, format!("建立索引 {name}：{}", label(t)))
+        }
+        DdlAction::CreateView { name, query, replace, security_barrier, security_invoker, check_option } => {
+            let t = need(target, &[Kind::Schema])?;
+            let quoted = name_ok("name", name)?;
+            let query = expr_ok("query", query)?;
+            let mut options = Vec::new();
+            if *security_barrier {
+                options.push("security_barrier = true".to_owned());
+            }
+            if *security_invoker {
+                options.push("security_invoker = true".to_owned());
+            }
+            if let Some(check) = check_option.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+                if !["local", "cascaded"].contains(&check) {
+                    return invalid("check_option", "必須是 local 或 cascaded");
+                }
+                options.push(format!("check_option = {check}"));
+            }
+            let options = if options.is_empty() { String::new() } else { format!(" WITH ({})", options.join(", ")) };
+            let create = if *replace { "CREATE OR REPLACE VIEW" } else { "CREATE VIEW" };
+            built(format!("{create} {}.{quoted}{options} AS\n{query};", t.name), format!("建立檢視 {}.{name}", t.display))
+        }
+        DdlAction::AlterFunction { volatility, strict, security_definer, leakproof, parallel, cost, rows } => {
+            let t = need(target, &[Kind::Function])?;
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(volatility) = volatility.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
+                if !["immutable", "stable", "volatile"].contains(&volatility) {
+                    return invalid("volatility", "必須是 immutable、stable、volatile 之一");
+                }
+                parts.push(volatility.to_ascii_uppercase());
+            }
+            if let Some(strict) = strict {
+                parts.push(if *strict { "STRICT".into() } else { "CALLED ON NULL INPUT".into() });
+            }
+            if let Some(definer) = security_definer {
+                parts.push(if *definer { "SECURITY DEFINER".into() } else { "SECURITY INVOKER".into() });
+            }
+            if let Some(leakproof) = leakproof {
+                parts.push(if *leakproof { "LEAKPROOF".into() } else { "NOT LEAKPROOF".into() });
+            }
+            if let Some(parallel) = parallel_ok(parallel.as_deref())? {
+                parts.push(format!("PARALLEL {parallel}"));
+            }
+            for (field, word, value) in [("cost", "COST", cost), ("rows", "ROWS", rows)] {
+                if let Some(value) = value {
+                    if !(1..=1_000_000_000).contains(value) {
+                        return invalid(field, "必須是 1 到 1000000000");
+                    }
+                    parts.push(format!("{word} {value}"));
+                }
+            }
+            if parts.is_empty() {
+                return invalid("action", "至少要修改一個設定");
+            }
+            built(
+                format!("ALTER {} {}\n    {};", word(t).unwrap_or_default(), t.name, parts.join("\n    ")),
+                format!("修改{}", label(t)),
+            )
+        }
+        DdlAction::CreateAggregate {
+            name,
+            arguments,
+            sfunc,
+            stype,
+            finalfunc,
+            combinefunc,
+            initcond,
+            sortop,
+            parallel,
+        } => {
+            let t = need(target, &[Kind::Schema])?;
+            let quoted = name_ok("name", name)?;
+            let arguments = match arguments.trim() {
+                "" | "*" => "*",
+                text => arguments_ok(text)?,
+            };
+            let mut parts = vec![
+                format!("SFUNC = {}", function_ok(client, "sfunc", sfunc).await?),
+                format!("STYPE = {}", type_ok(client, "stype", stype).await?),
+            ];
+            if let Some(function) = optional_function(client, "finalfunc", finalfunc.as_deref()).await? {
+                parts.push(format!("FINALFUNC = {function}"));
+            }
+            if let Some(function) = optional_function(client, "combinefunc", combinefunc.as_deref()).await? {
+                parts.push(format!("COMBINEFUNC = {function}"));
+            }
+            if let Some(initcond) = initcond.as_deref().filter(|i| !i.is_empty()) {
+                if initcond.len() > 10_000 || initcond.contains('\0') {
+                    return invalid("initcond", "初始值最多 10000 位元組");
+                }
+                parts.push(format!("INITCOND = {}", literal(initcond)));
+            }
+            if let Some(operator) = operator_ref("sortop", sortop.as_deref())? {
+                parts.push(format!("SORTOP = {operator}"));
+            }
+            if let Some(parallel) = parallel_ok(parallel.as_deref())? {
+                parts.push(format!("PARALLEL = {parallel}"));
+            }
+            built(
+                format!("CREATE AGGREGATE {}.{quoted}({arguments}) (\n    {}\n);", t.name, parts.join(",\n    ")),
+                format!("建立彙總函式 {}.{name}", t.display),
+            )
+        }
+        DdlAction::CreateOperator {
+            name,
+            function,
+            left,
+            right,
+            commutator,
+            negator,
+            restrict,
+            join,
+            hashes,
+            merges,
+        } => {
+            let t = need(target, &[Kind::Schema])?;
+            let name = name.trim();
+            operator_name_ok("name", name)?;
+            let mut parts = vec![format!("FUNCTION = {}", function_ok(client, "function", function).await?)];
+            if let Some(left) = left.as_deref().filter(|l| !l.trim().is_empty()) {
+                parts.push(format!("LEFTARG = {}", type_ok(client, "left", left).await?));
+            }
+            parts.push(format!("RIGHTARG = {}", type_ok(client, "right", right).await?));
+            if let Some(operator) = operator_ref("commutator", commutator.as_deref())? {
+                parts.push(format!("COMMUTATOR = {operator}"));
+            }
+            if let Some(operator) = operator_ref("negator", negator.as_deref())? {
+                parts.push(format!("NEGATOR = {operator}"));
+            }
+            if let Some(function) = optional_function(client, "restrict", restrict.as_deref()).await? {
+                parts.push(format!("RESTRICT = {function}"));
+            }
+            if let Some(function) = optional_function(client, "join", join.as_deref()).await? {
+                parts.push(format!("JOIN = {function}"));
+            }
+            for (on, word) in [(hashes, "HASHES"), (merges, "MERGES")] {
+                if *on {
+                    parts.push(word.into());
+                }
+            }
+            built(
+                format!("CREATE OPERATOR {}.{name} (\n    {}\n);", t.name, parts.join(",\n    ")),
+                format!("建立運算子 {}.{name}", t.display),
+            )
+        }
+        DdlAction::CreateBaseType { name, input, output, receive, send, length, like } => {
+            let t = need(target, &[Kind::Schema])?;
+            let quoted = name_ok("name", name)?;
+            let summary = format!("建立型別 {}.{name}", t.display);
+            let mut parts = Vec::new();
+            for (field, word, value) in [
+                ("input", "INPUT", input),
+                ("output", "OUTPUT", output),
+                ("receive", "RECEIVE", receive),
+                ("send", "SEND", send),
+            ] {
+                if let Some(function) = optional_function(client, field, value.as_deref()).await? {
+                    parts.push(format!("{word} = {function}"));
+                }
+            }
+            if let Some(length) = length {
+                if *length != -1 && !(1..=32_767).contains(length) {
+                    return invalid("length", "長度必須是 1 到 32767，或 -1 代表變動長度");
+                }
+                parts.push(if *length == -1 { "INTERNALLENGTH = VARIABLE".into() } else { format!("INTERNALLENGTH = {length}") });
+            }
+            if let Some(like) = like.as_deref().filter(|l| !l.trim().is_empty()) {
+                parts.push(format!("LIKE = {}", type_ok(client, "like", like).await?));
+            }
+            if parts.is_empty() {
+                return built(format!("CREATE TYPE {}.{quoted};", t.name), summary);
+            }
+            let given = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.trim().is_empty());
+            if !given(input) || !given(output) {
+                return invalid("input", "輸入與輸出函式要一起填；都不填就建立殼型別");
+            }
+            built(format!("CREATE TYPE {}.{quoted} (\n    {}\n);", t.name, parts.join(",\n    ")), summary)
+        }
+        DdlAction::SecurityLabel { provider, label: text } => {
+            let t = some(target)?;
+            let provider = name_ok("provider", provider.trim())?;
+            let value = match text.as_deref().filter(|t| !t.is_empty()) {
+                Some(text) if text.len() > 10_000 || text.contains('\0') => {
+                    return invalid("label", "標籤最多 10000 位元組");
+                }
+                Some(text) => literal(text),
+                None => "NULL".to_owned(),
+            };
+            built(
+                format!("SECURITY LABEL FOR {provider} ON {} IS {value};", object_ref(t)?),
+                format!("設定安全標籤{}", label(t)),
+            )
+        }
+        DdlAction::ResetStats => {
+            let t = need(target, &[Kind::Table, Kind::MatView, Kind::Index, Kind::Function])?;
+            let function = if t.kind == Kind::Function {
+                "pg_stat_reset_single_function_counters"
+            } else {
+                "pg_stat_reset_single_table_counters"
+            };
+            built(
+                format!("SELECT pg_catalog.{function}({});", t.oid),
                 format!("重設統計{}", label(t)),
             )
         }
@@ -1809,7 +2525,12 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             ref_table,
             ref_columns,
             on_delete,
+            on_update,
             not_valid,
+            deferrable,
+            initially_deferred,
+            method,
+            condition,
         } => {
             let t = need(target, &[Kind::Table])?;
             let name = name_ok("name", name)?;
@@ -1834,21 +2555,46 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                             columns_ok(client, "ref_columns", parent_oid, ref_columns).await?
                         ));
                     }
+                    if let Some(rule) = on_update.as_deref().filter(|r| !r.is_empty()) {
+                        body.push_str(&format!(" ON UPDATE {}", reference_action("on_update", rule)?));
+                    }
                     if let Some(rule) = on_delete.as_deref().filter(|r| !r.is_empty()) {
-                        let words = match rule {
-                            "no_action" => "NO ACTION",
-                            "restrict" => "RESTRICT",
-                            "cascade" => "CASCADE",
-                            "set_null" => "SET NULL",
-                            "set_default" => "SET DEFAULT",
-                            _ => return invalid("on_delete", "刪除時的動作不在允許清單內"),
-                        };
-                        body.push_str(&format!(" ON DELETE {words}"));
+                        body.push_str(&format!(" ON DELETE {}", reference_action("on_delete", rule)?));
                     }
                     body
                 }
-                _ => return invalid("constraint_type", "約束種類必須是 check、unique、primary_key、foreign_key 之一"),
+                "exclude" => {
+                    let elements = balanced("expression", expression.as_deref().unwrap_or_default())?;
+                    if elements.is_empty() {
+                        return invalid("expression", "寫成「欄位 WITH 運算子」，例如 room WITH =, during WITH &&");
+                    }
+                    let method = method.as_deref().map(str::trim).filter(|m| !m.is_empty()).unwrap_or("gist");
+                    if !crate::create::INDEX_METHODS.contains(&method) {
+                        return invalid("method", "不是支援的索引方法");
+                    }
+                    let mut body = format!("EXCLUDE USING {method} ({elements})");
+                    if let Some(condition) = optional_expr("condition", condition.as_deref())? {
+                        body.push_str(&format!(" WHERE ({condition})"));
+                    }
+                    body
+                }
+                _ => {
+                    return invalid(
+                        "constraint_type",
+                        "約束種類必須是 check、unique、primary_key、foreign_key、exclude 之一",
+                    );
+                }
             };
+            if *initially_deferred && !*deferrable {
+                return invalid("initially_deferred", "要先勾選可延後檢查");
+            }
+            if *deferrable {
+                if constraint_type == "check" {
+                    return invalid("deferrable", "檢查約束不能延後檢查");
+                }
+                body.push_str(" DEFERRABLE");
+                body.push_str(if *initially_deferred { " INITIALLY DEFERRED" } else { " INITIALLY IMMEDIATE" });
+            }
             if *not_valid {
                 if !matches!(constraint_type.as_str(), "check" | "foreign_key") {
                     return invalid("not_valid", "只有檢查與外鍵約束可以先不驗證");

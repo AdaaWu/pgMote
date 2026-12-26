@@ -726,6 +726,9 @@ pub enum DdlAction {
     Drop {
         #[serde(default)]
         cascade: bool,
+        /// 刪除資料庫時先中斷其他連線
+        #[serde(default)]
+        force: bool,
     },
     Rename {
         name: String,
@@ -798,7 +801,7 @@ pub enum DdlAction {
     },
     AddConstraint {
         name: String,
-        /// check、unique、primary_key、foreign_key
+        /// check、unique、primary_key、foreign_key、exclude
         constraint_type: String,
         #[serde(default)]
         columns: Vec<String>,
@@ -807,8 +810,16 @@ pub enum DdlAction {
         #[serde(default)]
         ref_columns: Vec<String>,
         on_delete: Option<String>,
+        on_update: Option<String>,
         #[serde(default)]
         not_valid: bool,
+        #[serde(default)]
+        deferrable: bool,
+        #[serde(default)]
+        initially_deferred: bool,
+        /// 排除約束的索引方法與條件
+        method: Option<String>,
+        condition: Option<String>,
     },
     CreateRule {
         name: String,
@@ -1094,6 +1105,161 @@ pub enum DdlAction {
         restart_identity: bool,
     },
     ResetStats,
+    CreateDatabase {
+        name: String,
+        owner: Option<String>,
+        template: Option<String>,
+        encoding: Option<String>,
+        locale: Option<String>,
+        tablespace: Option<String>,
+        connection_limit: Option<i64>,
+    },
+    AlterDatabase {
+        allow_connections: Option<bool>,
+        is_template: Option<bool>,
+        connection_limit: Option<i64>,
+    },
+    /// 資料庫、角色、函式的執行期參數；value 為空時還原成預設
+    SetConfig {
+        name: String,
+        value: Option<String>,
+    },
+    /// 資料表、索引、具體化檢視、表空間的儲存參數，每項寫成 名稱=值；值為空時還原成預設
+    SetStorage {
+        options: Vec<String>,
+    },
+    SetTablespace {
+        tablespace: String,
+    },
+    SetLogged {
+        logged: bool,
+    },
+    Inherit {
+        table: String,
+        #[serde(default)]
+        remove: bool,
+    },
+    AddColumn {
+        name: String,
+        type_name: String,
+        #[serde(default)]
+        not_null: bool,
+        default: Option<String>,
+        /// always、by_default
+        identity: Option<String>,
+        /// 計算欄位的運算式
+        generated: Option<String>,
+        collation: Option<String>,
+    },
+    AlterColumn {
+        column: String,
+        type_name: Option<String>,
+        /// 換型別時的轉換運算式
+        using: Option<String>,
+        not_null: Option<bool>,
+        default: Option<String>,
+        #[serde(default)]
+        drop_default: bool,
+        /// always、by_default、drop
+        identity: Option<String>,
+        /// 統計取樣目標，-1 為預設
+        statistics: Option<i64>,
+        /// plain、external、extended、main
+        storage: Option<String>,
+    },
+    RenameColumn {
+        column: String,
+        name: String,
+    },
+    DropColumn {
+        column: String,
+        #[serde(default)]
+        cascade: bool,
+    },
+    CommentColumn {
+        column: String,
+        text: Option<String>,
+    },
+    CreateIndex {
+        name: String,
+        /// 欄位或運算式清單，例如 lower(email), created_at DESC
+        columns: String,
+        method: Option<String>,
+        #[serde(default)]
+        unique: bool,
+        /// 只附帶、不參與排序的欄位
+        #[serde(default)]
+        include: Vec<String>,
+        condition: Option<String>,
+        fillfactor: Option<i64>,
+        tablespace: Option<String>,
+        #[serde(default)]
+        concurrently: bool,
+    },
+    CreateView {
+        name: String,
+        query: String,
+        #[serde(default)]
+        replace: bool,
+        #[serde(default)]
+        security_barrier: bool,
+        #[serde(default)]
+        security_invoker: bool,
+        /// local、cascaded
+        check_option: Option<String>,
+    },
+    AlterFunction {
+        volatility: Option<String>,
+        strict: Option<bool>,
+        security_definer: Option<bool>,
+        leakproof: Option<bool>,
+        /// unsafe、restricted、safe
+        parallel: Option<String>,
+        cost: Option<i64>,
+        rows: Option<i64>,
+    },
+    CreateAggregate {
+        name: String,
+        arguments: String,
+        /// 狀態轉換函式與狀態型別
+        sfunc: String,
+        stype: String,
+        finalfunc: Option<String>,
+        combinefunc: Option<String>,
+        initcond: Option<String>,
+        sortop: Option<String>,
+        /// unsafe、restricted、safe
+        parallel: Option<String>,
+    },
+    CreateOperator {
+        name: String,
+        function: String,
+        left: Option<String>,
+        right: String,
+        commutator: Option<String>,
+        negator: Option<String>,
+        restrict: Option<String>,
+        join: Option<String>,
+        #[serde(default)]
+        hashes: bool,
+        #[serde(default)]
+        merges: bool,
+    },
+    /// 沒給輸入輸出函式時建立殼型別
+    CreateBaseType {
+        name: String,
+        input: Option<String>,
+        output: Option<String>,
+        receive: Option<String>,
+        send: Option<String>,
+        /// 位元組數，-1 為變動長度
+        length: Option<i64>,
+        like: Option<String>,
+    },
+    SecurityLabel {
+        provider: String,
+        label: Option<String>,
+    },
     /// 權限管理：密碼由伺服器轉成 SCRAM 驗證碼
     CreateRole {
         name: String,
@@ -1150,6 +1316,9 @@ pub enum DdlAction {
         roles: Vec<String>,
         /// object、all_tables、all_sequences、all_functions
         scope: Option<String>,
+        /// 只授權資料表的這些欄位
+        #[serde(default)]
+        columns: Vec<String>,
         #[serde(default)]
         grant_option: bool,
         #[serde(default)]
@@ -1367,6 +1536,123 @@ pub struct TableProfile {
     pub indexes: Vec<ProfileIndex>,
     pub references: Vec<ProfileRef>,
     pub referenced_by: Vec<ProfileRef>,
+}
+
+/// 物件統計的一項；鍵由前端轉成名稱與單位
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StatValue {
+    pub key: String,
+    pub number: Option<f64>,
+    /// 時間（RFC 3339）或文字
+    pub text: Option<String>,
+}
+
+/// 欄位統計，來自最近一次 ANALYZE
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ColumnStat {
+    pub name: String,
+    /// 空值比例，0 到 1
+    pub null_fraction: f64,
+    /// 平均位元組數
+    pub width: i32,
+    /// 估計的不同值數量
+    pub distinct: Option<f64>,
+    /// 實體順序與值順序的相關程度，-1 到 1
+    pub correlation: Option<f64>,
+}
+
+/// 物件的統計分頁
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ObjectStats {
+    pub values: Vec<StatValue>,
+    pub columns: Vec<ColumnStat>,
+}
+
+/// 依物件產生的語句樣板
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObjectScript {
+    pub sql: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RowCount {
+    pub rows: i64,
+    pub elapsed_ms: u64,
+}
+
+/// 複寫：正在接收 WAL 的備援節點
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplicaItem {
+    pub pid: i32,
+    pub user: Option<String>,
+    pub application: Option<String>,
+    pub client: Option<String>,
+    /// startup、catchup、streaming、backup、stopping
+    pub state: Option<String>,
+    /// async、potential、sync、quorum
+    pub sync_state: Option<String>,
+    pub started: Option<String>,
+    pub sent_lsn: Option<String>,
+    pub replay_lsn: Option<String>,
+    /// 落後的位元組：還沒送出、還沒寫入、還沒寫到磁碟、還沒重播
+    pub sent_lag: Option<i64>,
+    pub write_lag: Option<i64>,
+    pub flush_lag: Option<i64>,
+    pub replay_lag: Option<i64>,
+    /// 重播落後的秒數；沒有新的寫入時為空
+    pub replay_seconds: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotItem {
+    pub name: String,
+    /// physical、logical
+    pub slot_type: String,
+    pub plugin: Option<String>,
+    pub database: Option<String>,
+    pub active: bool,
+    pub temporary: bool,
+    pub restart_lsn: Option<String>,
+    /// 為這個複寫槽保留的 WAL 位元組
+    pub retained: Option<i64>,
+    /// reserved、extended、unreserved、lost
+    pub wal_status: Option<String>,
+}
+
+/// 這台是備援節點時，它從哪裡接收 WAL
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReceiverInfo {
+    pub status: Option<String>,
+    pub sender_host: Option<String>,
+    pub sender_port: Option<i32>,
+    pub slot: Option<String>,
+    pub received_lsn: Option<String>,
+    pub replayed_lsn: Option<String>,
+    /// 已收到但還沒重播的位元組
+    pub replay_lag: Option<i64>,
+    /// 最後一筆重播的交易距今秒數
+    pub replay_seconds: Option<f64>,
+    pub paused: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscriptionStat {
+    pub name: String,
+    pub pid: Option<i32>,
+    pub received_lsn: Option<String>,
+    pub last_message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplicationStatus {
+    /// 這台是備援節點
+    pub in_recovery: bool,
+    pub wal_level: String,
+    pub lsn: Option<String>,
+    pub replicas: Vec<ReplicaItem>,
+    pub slots: Vec<SlotItem>,
+    pub receiver: Option<ReceiverInfo>,
+    pub subscriptions: Vec<SubscriptionStat>,
 }
 
 /// ERD：資料表欄位

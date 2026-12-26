@@ -56,6 +56,11 @@ impl Link {
         self.client(&self.params.database).await
     }
 
+    /// 關掉指定資料庫的背景連線，刪除或改名資料庫前要先做
+    pub fn forget(&self, database: &str) {
+        self.pools.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(database);
+    }
+
     fn reap(&self) {
         let pools = self.pools.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         pools.values().for_each(|pool| pool.reap());

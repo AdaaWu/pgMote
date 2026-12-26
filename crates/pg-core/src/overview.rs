@@ -178,7 +178,8 @@ pub async fn counts(client: &Client, schema: Option<u32>) -> Result<Vec<KindCoun
          rel AS (SELECT c.relkind, c.relispartition FROM pg_catalog.pg_class c JOIN ns ON ns.oid = c.relnamespace),
          fn AS (SELECT p.prokind, p.prorettype IN ('pg_catalog.trigger'::regtype, 'pg_catalog.event_trigger'::regtype) AS trg
                 FROM pg_catalog.pg_proc p JOIN ns ON ns.oid = p.pronamespace),
-         typ AS (SELECT t.typtype, t.typrelid, c.relkind FROM pg_catalog.pg_type t JOIN ns ON ns.oid = t.typnamespace
+         typ AS (SELECT t.typtype, t.typrelid, c.relkind, t.typisdefined,
+                        EXISTS (SELECT 1 FROM pg_catalog.pg_type y WHERE y.typarray = t.oid) AS is_array FROM pg_catalog.pg_type t JOIN ns ON ns.oid = t.typnamespace
                  LEFT JOIN pg_catalog.pg_class c ON c.oid = t.typrelid)
          SELECT 'table', count(*) FROM rel WHERE relkind IN ('r', 'p') AND NOT relispartition
          UNION ALL SELECT 'view', count(*) FROM rel WHERE relkind = 'v'
@@ -188,7 +189,10 @@ pub async fn counts(client: &Client, schema: Option<u32>) -> Result<Vec<KindCoun
          UNION ALL SELECT 'function', count(*) FROM fn WHERE prokind IN ('f', 'w') AND NOT trg
          UNION ALL SELECT 'procedure', count(*) FROM fn WHERE prokind = 'p'
          UNION ALL SELECT 'trigger_function', count(*) FROM fn WHERE prokind = 'f' AND trg
-         UNION ALL SELECT 'type', count(*) FROM typ WHERE typtype IN ('e', 'c', 'r') AND (typrelid = 0 OR relkind = 'c')
+         UNION ALL SELECT 'aggregate', count(*) FROM fn WHERE prokind = 'a'
+         UNION ALL SELECT 'operator', count(*) FROM pg_catalog.pg_operator x JOIN ns ON ns.oid = x.oprnamespace WHERE x.oprcode <> 0
+         UNION ALL SELECT 'type', count(*) FROM typ WHERE (typrelid = 0 OR relkind = 'c')
+             AND (typtype IN ('e', 'c', 'r') OR NOT typisdefined OR (typtype = 'b' AND NOT is_array))
          UNION ALL SELECT 'domain', count(*) FROM typ WHERE typtype = 'd'
          UNION ALL SELECT 'collation', count(*) FROM pg_catalog.pg_collation x JOIN ns ON ns.oid = x.collnamespace
          UNION ALL SELECT 'statistics', count(*) FROM pg_catalog.pg_statistic_ext x JOIN ns ON ns.oid = x.stxnamespace

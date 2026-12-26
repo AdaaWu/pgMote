@@ -81,6 +81,8 @@ impl ListKind {
             "ts_dictionary" => Self::InSchema(Kind::TsDictionary),
             "ts_parser" => Self::InSchema(Kind::TsParser),
             "ts_template" => Self::InSchema(Kind::TsTemplate),
+            "aggregate" => Self::InSchema(Kind::Aggregate),
+            "operator" => Self::InSchema(Kind::Operator),
             _ => return None,
         })
     }
@@ -136,10 +138,13 @@ pub async fn list(client: &Client, kind: ListKind, parent: u32) -> Result<Vec<Ob
         ),
         ListKind::InSchema(Kind::Type) => (
             "SELECT t.oid, t.typname::text, pg_catalog.pg_get_userbyid(t.typowner)::text,
-                    CASE t.typtype WHEN 'e' THEN '列舉' WHEN 'c' THEN '複合' ELSE '範圍' END
+                    CASE WHEN NOT t.typisdefined THEN '殼' WHEN t.typtype = 'e' THEN '列舉' WHEN t.typtype = 'c' THEN '複合'
+                         WHEN t.typtype = 'r' THEN '範圍' ELSE '基本' END
              FROM pg_catalog.pg_type t
              LEFT JOIN pg_catalog.pg_class c ON c.oid = t.typrelid
-             WHERE t.typnamespace = $1 AND t.typtype IN ('e', 'c', 'r') AND (t.typrelid = 0 OR c.relkind = 'c')
+             WHERE t.typnamespace = $1 AND (t.typrelid = 0 OR c.relkind = 'c')
+               AND (t.typtype IN ('e', 'c', 'r') OR NOT t.typisdefined
+                    OR (t.typtype = 'b' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type y WHERE y.typarray = t.oid)))
              ORDER BY 2",
             "type",
         ),
@@ -198,6 +203,23 @@ pub async fn list(client: &Client, kind: ListKind, parent: u32) -> Result<Vec<Ob
              WHERE x.tmplnamespace = $1
              ORDER BY 2",
             "ts_template",
+        ),
+        ListKind::InSchema(Kind::Aggregate) => (
+            "SELECT p.oid, p.proname::text, pg_catalog.pg_get_userbyid(p.proowner)::text,
+                    '(' || COALESCE(NULLIF(pg_catalog.pg_get_function_identity_arguments(p.oid), ''), '*') || ')'
+             FROM pg_catalog.pg_proc p
+             WHERE p.pronamespace = $1 AND p.prokind = 'a'
+             ORDER BY 2, 4",
+            "aggregate",
+        ),
+        ListKind::InSchema(Kind::Operator) => (
+            "SELECT o.oid, o.oprname::text, pg_catalog.pg_get_userbyid(o.oprowner)::text,
+                    '(' || CASE WHEN o.oprleft = 0 THEN '' ELSE pg_catalog.format_type(o.oprleft, NULL) || ', ' END
+                        || pg_catalog.format_type(o.oprright, NULL) || ')'
+             FROM pg_catalog.pg_operator o
+             WHERE o.oprnamespace = $1 AND o.oprcode <> 0
+             ORDER BY 2, 4",
+            "operator",
         ),
         ListKind::InSchema(_) => (
             "SELECT s.oid, s.stxname::text, pg_catalog.pg_get_userbyid(s.stxowner)::text,
@@ -456,15 +478,188 @@ async fn sequence(client: &Client, oid: u32) -> Result<Option<Definition>, Error
     Ok(Some(definition(Kind::Sequence, oid, name, sql)))
 }
 
+/// 有輸入輸出函式的基本型別
+async fn base_type(client: &Client, oid: u32, name: &str) -> Result<String, Error> {
+    let row = client
+        .query_one(
+            "SELECT t.typinput::text, t.typoutput::text, NULLIF(t.typreceive::oid, 0)::pg_catalog.regproc::text,
+                    NULLIF(t.typsend::oid, 0)::pg_catalog.regproc::text,
+                    NULLIF(t.typmodin::oid, 0)::pg_catalog.regproc::text,
+                    NULLIF(t.typmodout::oid, 0)::pg_catalog.regproc::text,
+                    NULLIF(t.typanalyze::oid, 0)::pg_catalog.regproc::text,
+                    CASE WHEN t.typlen = -1 THEN 'VARIABLE' ELSE t.typlen::text END,
+                    CASE t.typalign WHEN 'c' THEN 'char' WHEN 's' THEN 'int2' WHEN 'd' THEN 'double' ELSE 'int4' END,
+                    CASE t.typstorage WHEN 'e' THEN 'external' WHEN 'x' THEN 'extended' WHEN 'm' THEN 'main' ELSE 'plain' END,
+                    t.typcategory::text, t.typbyval, t.typispreferred, t.typcollation <> 0,
+                    CASE WHEN t.typelem <> 0 THEN pg_catalog.format_type(t.typelem, NULL) END, t.typdefault
+             FROM pg_catalog.pg_type t WHERE t.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let mut parts = Vec::new();
+    for (index, word) in [
+        (0, "INPUT"),
+        (1, "OUTPUT"),
+        (2, "RECEIVE"),
+        (3, "SEND"),
+        (4, "TYPMOD_IN"),
+        (5, "TYPMOD_OUT"),
+        (6, "ANALYZE"),
+        (7, "INTERNALLENGTH"),
+        (8, "ALIGNMENT"),
+        (9, "STORAGE"),
+    ] {
+        if let Some(value) = row.get::<_, Option<String>>(index) {
+            parts.push(format!("    {word} = {value}"));
+        }
+    }
+    parts.push(format!("    CATEGORY = {}", literal(row.get::<_, &str>(10))));
+    for (index, word) in [(11, "PASSEDBYVALUE"), (12, "PREFERRED = true"), (13, "COLLATABLE = true")] {
+        if row.get(index) {
+            parts.push(format!("    {word}"));
+        }
+    }
+    if let Some(element) = row.get::<_, Option<String>>(14) {
+        parts.push(format!("    ELEMENT = {element}"));
+    }
+    if let Some(default) = row.get::<_, Option<String>>(15) {
+        parts.push(format!("    DEFAULT = {}", literal(&default)));
+    }
+    Ok(format!("CREATE TYPE {name} (\n{}\n);\n", parts.join(",\n")))
+}
+
+async fn aggregate(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(p.proname),
+                    COALESCE(NULLIF(pg_catalog.pg_get_function_arguments(p.oid), ''), '*'),
+                    COALESCE(NULLIF(pg_catalog.pg_get_function_identity_arguments(p.oid), ''), '*'),
+                    pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(p.proowner)),
+                    pg_catalog.obj_description(p.oid, 'pg_proc'),
+                    a.aggtransfn::text, pg_catalog.format_type(a.aggtranstype, NULL),
+                    NULLIF(a.aggtransspace, 0)::text,
+                    NULLIF(a.aggfinalfn::oid, 0)::pg_catalog.regproc::text, a.aggfinalextra,
+                    CASE WHEN a.aggfinalfn <> 0
+                         THEN CASE a.aggfinalmodify WHEN 'r' THEN 'READ_ONLY' WHEN 's' THEN 'SHAREABLE' ELSE 'READ_WRITE' END END,
+                    NULLIF(a.aggcombinefn::oid, 0)::pg_catalog.regproc::text,
+                    NULLIF(a.aggserialfn::oid, 0)::pg_catalog.regproc::text,
+                    NULLIF(a.aggdeserialfn::oid, 0)::pg_catalog.regproc::text,
+                    a.agginitval,
+                    NULLIF(a.aggmtransfn::oid, 0)::pg_catalog.regproc::text,
+                    NULLIF(a.aggminvtransfn::oid, 0)::pg_catalog.regproc::text,
+                    CASE WHEN a.aggmtranstype <> 0 THEN pg_catalog.format_type(a.aggmtranstype, NULL) END,
+                    NULLIF(a.aggmtransspace, 0)::text,
+                    NULLIF(a.aggmfinalfn::oid, 0)::pg_catalog.regproc::text, a.aggmfinalextra,
+                    CASE WHEN a.aggmfinalfn <> 0
+                         THEN CASE a.aggmfinalmodify WHEN 'r' THEN 'READ_ONLY' WHEN 's' THEN 'SHAREABLE' ELSE 'READ_WRITE' END END,
+                    a.aggminitval,
+                    (SELECT 'OPERATOR(' || pg_catalog.quote_ident(sn.nspname) || '.' || o.oprname || ')'
+                     FROM pg_catalog.pg_operator o JOIN pg_catalog.pg_namespace sn ON sn.oid = o.oprnamespace
+                     WHERE o.oid = a.aggsortop),
+                    CASE p.proparallel WHEN 's' THEN 'SAFE' WHEN 'r' THEN 'RESTRICTED' END, a.aggkind = 'h'
+             FROM pg_catalog.pg_proc p
+             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+             JOIN pg_catalog.pg_aggregate a ON a.aggfnoid = p.oid
+             WHERE p.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let name: String = row.get(0);
+    let mut parts = Vec::new();
+    let mut add = |index: usize, word: &str, quoted: bool| {
+        if let Some(value) = row.get::<_, Option<String>>(index) {
+            parts.push(format!("    {word} = {}", if quoted { literal(&value) } else { value }));
+        }
+    };
+    add(5, "SFUNC", false);
+    add(6, "STYPE", false);
+    add(7, "SSPACE", false);
+    add(8, "FINALFUNC", false);
+    add(10, "FINALFUNC_MODIFY", false);
+    add(11, "COMBINEFUNC", false);
+    add(12, "SERIALFUNC", false);
+    add(13, "DESERIALFUNC", false);
+    add(14, "INITCOND", true);
+    add(15, "MSFUNC", false);
+    add(16, "MINVFUNC", false);
+    add(17, "MSTYPE", false);
+    add(18, "MSSPACE", false);
+    add(19, "MFINALFUNC", false);
+    add(21, "MFINALFUNC_MODIFY", false);
+    add(22, "MINITCOND", true);
+    add(23, "SORTOP", false);
+    add(24, "PARALLEL", false);
+    for (index, word) in [(9, "FINALFUNC_EXTRA"), (20, "MFINALFUNC_EXTRA"), (25, "HYPOTHETICAL")] {
+        if row.get(index) {
+            parts.push(format!("    {word}"));
+        }
+    }
+    let mut sql = format!("CREATE AGGREGATE {name}({}) (\n{}\n);\n", row.get::<_, String>(1), parts.join(",\n"));
+    let signature = format!("{name}({})", row.get::<_, String>(2));
+    sql.push_str(&tail("AGGREGATE", &signature, Some(row.get(3)), row.get(4)));
+    Ok(Some(definition(Kind::Aggregate, oid, signature, sql)))
+}
+
+async fn operator(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
+    let row = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || o.oprname,
+                    CASE WHEN o.oprleft <> 0 THEN pg_catalog.format_type(o.oprleft, NULL) END,
+                    pg_catalog.format_type(o.oprright, NULL),
+                    pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(o.oprowner)),
+                    pg_catalog.obj_description(o.oid, 'pg_operator'),
+                    NULLIF(o.oprcode::oid, 0)::pg_catalog.regproc::text,
+                    (SELECT 'OPERATOR(' || pg_catalog.quote_ident(sn.nspname) || '.' || x.oprname || ')'
+                     FROM pg_catalog.pg_operator x JOIN pg_catalog.pg_namespace sn ON sn.oid = x.oprnamespace
+                     WHERE x.oid = o.oprcom),
+                    (SELECT 'OPERATOR(' || pg_catalog.quote_ident(sn.nspname) || '.' || x.oprname || ')'
+                     FROM pg_catalog.pg_operator x JOIN pg_catalog.pg_namespace sn ON sn.oid = x.oprnamespace
+                     WHERE x.oid = o.oprnegate),
+                    NULLIF(o.oprrest::oid, 0)::pg_catalog.regproc::text,
+                    NULLIF(o.oprjoin::oid, 0)::pg_catalog.regproc::text, o.oprcanhash, o.oprcanmerge
+             FROM pg_catalog.pg_operator o
+             JOIN pg_catalog.pg_namespace n ON n.oid = o.oprnamespace
+             WHERE o.oid = $1",
+            &[&oid],
+        )
+        .await?;
+    let Some(row) = row else { return Ok(None) };
+    let (name, left, right): (String, Option<String>, String) = (row.get(0), row.get(1), row.get(2));
+    let mut parts = Vec::new();
+    for (index, word) in [
+        (5, "FUNCTION"),
+        (1, "LEFTARG"),
+        (2, "RIGHTARG"),
+        (6, "COMMUTATOR"),
+        (7, "NEGATOR"),
+        (8, "RESTRICT"),
+        (9, "JOIN"),
+    ] {
+        if let Some(value) = row.get::<_, Option<String>>(index) {
+            parts.push(format!("    {word} = {value}"));
+        }
+    }
+    for (index, word) in [(10, "HASHES"), (11, "MERGES")] {
+        if row.get(index) {
+            parts.push(format!("    {word}"));
+        }
+    }
+    let signature = format!("{name} ({}, {right})", left.as_deref().unwrap_or("NONE"));
+    let mut sql = format!("CREATE OPERATOR {name} (\n{}\n);\n", parts.join(",\n"));
+    sql.push_str(&tail("OPERATOR", &signature, Some(row.get(3)), row.get(4)));
+    Ok(Some(definition(Kind::Operator, oid, signature, sql)))
+}
+
 async fn pg_type(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
     let row = client
         .query_opt(
             "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(t.typname),
                     t.typtype::text, pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(t.typowner)),
-                    pg_catalog.obj_description(t.oid, 'pg_type'), t.typrelid
+                    pg_catalog.obj_description(t.oid, 'pg_type'), t.typrelid, t.typisdefined
              FROM pg_catalog.pg_type t
              JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
-             WHERE t.oid = $1 AND t.typtype IN ('e', 'c', 'r')",
+             WHERE t.oid = $1 AND (t.typtype IN ('e', 'c', 'r', 'b') OR NOT t.typisdefined)",
             &[&oid],
         )
         .await?;
@@ -472,6 +667,8 @@ async fn pg_type(client: &Client, oid: u32) -> Result<Option<Definition>, Error>
     let name: String = row.get(0);
     let typtype: String = row.get(1);
     let body = match typtype.as_str() {
+        _ if !row.get::<_, bool>(5) => format!("CREATE TYPE {name};\n"),
+        "b" => base_type(client, oid, &name).await?,
         "e" => {
             let labels = client
                 .query(
@@ -1346,6 +1543,8 @@ pub async fn definition_of(client: &Client, kind: Kind, oid: u32) -> Result<Opti
         Kind::TsDictionary => ts_dictionary(client, oid).await,
         Kind::TsParser => ts_parser(client, oid).await,
         Kind::TsTemplate => ts_template(client, oid).await,
+        Kind::Aggregate => aggregate(client, oid).await,
+        Kind::Operator => operator(client, oid).await,
         _ => Ok(None),
     }
 }

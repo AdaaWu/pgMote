@@ -19,6 +19,135 @@ fn comment_on(what: &str, name: &str, comment: Option<String>) -> String {
     }
 }
 
+/// 「名稱=值」清單寫成 WITH (…) 子句
+fn with_options(options: Option<Vec<String>>) -> String {
+    let list: Vec<String> = options
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|o| o.split_once('='))
+        .map(|(key, value)| format!("{key} = {}", literal(value)))
+        .collect();
+    if list.is_empty() { String::new() } else { format!("WITH ({})", list.join(", ")) }
+}
+
+/// 資料庫或角色記住的執行期參數；what 是 ALTER 後面的對象
+async fn settings(client: &Client, what: &str, database: u32, role: u32) -> Result<String, Error> {
+    let rows = client
+        .query(
+            "SELECT pg_catalog.unnest(s.setconfig)::text,
+                    (SELECT pg_catalog.quote_ident(d.datname) FROM pg_catalog.pg_database d WHERE d.oid = s.setdatabase)
+             FROM pg_catalog.pg_db_role_setting s
+             WHERE s.setrole = $2::oid AND ($1::oid = 0 OR s.setdatabase = $1::oid)
+             ORDER BY 2 NULLS FIRST, 1",
+            &[&database, &role],
+        )
+        .await?;
+    let mut sql = String::new();
+    for row in &rows {
+        let entry: String = row.get(0);
+        let Some((name, value)) = entry.split_once('=') else { continue };
+        let Ok(value) = crate::ops::setting_value(name, value) else { continue };
+        let scope = match row.get::<_, Option<String>>(1) {
+            Some(db) if database == 0 => format!(" IN DATABASE {db}"),
+            _ => String::new(),
+        };
+        sql.push_str(&format!("ALTER {what}{scope} SET {name} TO {value};\n"));
+    }
+    Ok(if sql.is_empty() { sql } else { format!("\n{sql}") })
+}
+
+/// 物件目前的授權，依 ACL 還原成 GRANT 與 REVOKE
+async fn grants(client: &Client, kind: Kind, oid: u32, name: &str) -> Result<String, Error> {
+    let (what, catalog, acl, owner, public) = match kind {
+        Kind::Table | Kind::View | Kind::MatView | Kind::ForeignTable => ("TABLE", "pg_class", "relacl", "relowner", false),
+        Kind::Sequence => ("SEQUENCE", "pg_class", "relacl", "relowner", false),
+        Kind::Function | Kind::Aggregate => ("ROUTINE", "pg_proc", "proacl", "proowner", true),
+        Kind::Schema => ("SCHEMA", "pg_namespace", "nspacl", "nspowner", false),
+        Kind::Database => ("DATABASE", "pg_database", "datacl", "datdba", true),
+        Kind::Type => ("TYPE", "pg_type", "typacl", "typowner", true),
+        Kind::Domain => ("DOMAIN", "pg_type", "typacl", "typowner", true),
+        Kind::Language => ("LANGUAGE", "pg_language", "lanacl", "lanowner", true),
+        Kind::Fdw => ("FOREIGN DATA WRAPPER", "pg_foreign_data_wrapper", "fdwacl", "fdwowner", false),
+        Kind::ForeignServer => ("FOREIGN SERVER", "pg_foreign_server", "srvacl", "srvowner", false),
+        Kind::Tablespace => ("TABLESPACE", "pg_tablespace", "spcacl", "spcowner", false),
+        _ => return Ok(String::new()),
+    };
+    let target = format!("{what} {}", name.replace("(*)", "()"));
+    let grantee = "CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(a.grantee)) END";
+    let mut sql = String::new();
+    let mut push = |privileges: &str, to: &str, option: bool| {
+        let option = if option { " WITH GRANT OPTION" } else { "" };
+        sql.push_str(&format!("GRANT {privileges} ON {target} TO {to}{option};\n"));
+    };
+
+    let rows = client
+        .query(
+            &format!(
+                "SELECT {grantee}, pg_catalog.string_agg(a.privilege_type, ', ' ORDER BY a.privilege_type), a.is_grantable
+                 FROM pg_catalog.{catalog} o, pg_catalog.aclexplode(o.{acl}) a
+                 WHERE o.oid = $1 AND a.grantee <> o.{owner}
+                 GROUP BY 1, 3 ORDER BY 1, 3"
+            ),
+            &[&oid],
+        )
+        .await?;
+    for row in &rows {
+        push(row.get(1), row.get(0), row.get(2));
+    }
+    if catalog == "pg_class" && kind != Kind::Sequence {
+        let columns = client
+            .query(
+                &format!(
+                    "SELECT {grantee}, a.privilege_type,
+                            pg_catalog.string_agg(pg_catalog.quote_ident(t.attname), ', ' ORDER BY t.attnum), a.is_grantable
+                     FROM pg_catalog.pg_attribute t, pg_catalog.aclexplode(t.attacl) a
+                     WHERE t.attrelid = $1 AND NOT t.attisdropped
+                     GROUP BY 1, 2, 4 ORDER BY 1, 2, 4"
+                ),
+                &[&oid],
+            )
+            .await?;
+        for row in &columns {
+            push(&format!("{} ({})", row.get::<_, String>(1), row.get::<_, String>(2)), row.get(0), row.get(3));
+        }
+    }
+    // 這些種類預設開放給 PUBLIC，被收回時要寫出來
+    if public && !rows.iter().any(|row| row.get::<_, &str>(0) == "PUBLIC") {
+        let changed: bool = client
+            .query_one(&format!("SELECT o.{acl} IS NOT NULL FROM pg_catalog.{catalog} o WHERE o.oid = $1"), &[&oid])
+            .await?
+            .get(0);
+        if changed {
+            sql = format!("REVOKE ALL ON {target} FROM PUBLIC;\n{sql}");
+        }
+    }
+    Ok(if sql.is_empty() { sql } else { format!("\n{sql}") })
+}
+
+/// 安全標籤；多數資料庫沒有安裝提供者
+async fn security_labels(client: &Client, kind: Kind, oid: u32) -> Result<String, Error> {
+    let rows = client
+        .query(
+            &format!(
+                "SELECT pg_catalog.quote_ident(l.provider), l.label FROM pg_catalog.pg_seclabels l
+                 WHERE l.objoid = $1 AND l.objsubid = 0 AND l.classoid = 'pg_catalog.{}'::regclass ORDER BY 1",
+                kind.catalog()
+            ),
+            &[&oid],
+        )
+        .await?;
+    if rows.is_empty() {
+        return Ok(String::new());
+    }
+    let target = crate::ops::resolve(client, kind, oid).await?;
+    let Some(Ok(what)) = target.as_ref().map(crate::ops::object_ref) else { return Ok(String::new()) };
+    let lines: Vec<String> = rows
+        .iter()
+        .map(|r| format!("SECURITY LABEL FOR {} ON {what} IS {};\n", r.get::<_, String>(0), literal(r.get(1))))
+        .collect();
+    Ok(format!("\n{}", lines.concat()))
+}
+
 async fn view(client: &Client, oid: u32, kind: Kind) -> Result<Option<Definition>, Error> {
     let materialized = kind == Kind::MatView;
     let row = client
@@ -26,7 +155,8 @@ async fn view(client: &Client, oid: u32, kind: Kind) -> Result<Option<Definition
             "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname),
                     c.relispopulated, pg_catalog.pg_get_viewdef(c.oid, true),
                     pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(c.relowner)),
-                    pg_catalog.obj_description(c.oid, 'pg_class')
+                    pg_catalog.obj_description(c.oid, 'pg_class'), c.reloptions,
+                    (SELECT pg_catalog.quote_ident(s.spcname) FROM pg_catalog.pg_tablespace s WHERE s.oid = c.reltablespace)
              FROM pg_catalog.pg_class c
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
              WHERE c.oid = $1 AND c.relkind::text = $2",
@@ -42,7 +172,14 @@ async fn view(client: &Client, oid: u32, kind: Kind) -> Result<Option<Definition
     } else {
         ("CREATE OR REPLACE VIEW", "VIEW", "")
     };
-    let mut sql = format!("{create} {name} AS\n{body}{data};\n\nALTER {what} {name} OWNER TO {owner};\n");
+    let mut head = with_options(row.get(5));
+    if !head.is_empty() {
+        head = format!("\n    {head}");
+    }
+    if let Some(tablespace) = row.get::<_, Option<String>>(6) {
+        head.push_str(&format!("\n    TABLESPACE {tablespace}"));
+    }
+    let mut sql = format!("{create} {name}{head} AS\n{body}{data};\n\nALTER {what} {name} OWNER TO {owner};\n");
     if materialized {
         let indexes = client
             .query(
@@ -92,7 +229,8 @@ async fn index(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
         .query_opt(
             "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname),
                     pg_catalog.pg_get_indexdef(c.oid),
-                    pg_catalog.obj_description(c.oid, 'pg_class')
+                    pg_catalog.obj_description(c.oid, 'pg_class'),
+                    (SELECT pg_catalog.quote_ident(s.spcname) FROM pg_catalog.pg_tablespace s WHERE s.oid = c.reltablespace)
              FROM pg_catalog.pg_class c
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
              WHERE c.oid = $1 AND c.relkind IN ('i', 'I')",
@@ -102,6 +240,9 @@ async fn index(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
     let Some(row) = row else { return Ok(None) };
     let (name, body): (String, String) = (row.get(0), row.get(1));
     let mut sql = format!("{body};\n");
+    if let Some(tablespace) = row.get::<_, Option<String>>(3) {
+        sql.push_str(&format!("\nALTER INDEX {name} SET TABLESPACE {tablespace};\n"));
+    }
     sql.push_str(&comment_on("INDEX", &name, row.get(2)));
     Ok(Some(definition(Kind::Index, oid, name, sql)))
 }
@@ -136,7 +277,9 @@ async fn database(client: &Client, oid: u32, version_num: i32) -> Result<Option<
     let sql = format!(
         "SELECT d.datname, pg_catalog.pg_get_userbyid(d.datdba), pg_catalog.pg_encoding_to_char(d.encoding)::text,
                 d.datcollate::text, d.datctype::text, d.datconnlimit, d.datistemplate, {provider}, {locale},
-                pg_catalog.shobj_description(d.oid, 'pg_database')
+                pg_catalog.shobj_description(d.oid, 'pg_database'), d.datallowconn,
+                (SELECT s.spcname::text FROM pg_catalog.pg_tablespace s
+                 WHERE s.oid = d.dattablespace AND s.spcname <> 'pg_default')
          FROM pg_catalog.pg_database d
          WHERE d.oid = $1"
     );
@@ -163,6 +306,12 @@ async fn database(client: &Client, oid: u32, version_num: i32) -> Result<Option<
         _ => {}
     }
     lines.push("    TEMPLATE = template0".into());
+    if let Some(tablespace) = row.get::<_, Option<String>>(11) {
+        lines.push(format!("    TABLESPACE = {}", quote(&tablespace)));
+    }
+    if !row.get::<_, bool>(10) {
+        lines.push("    ALLOW_CONNECTIONS = false".into());
+    }
     let limit: i32 = row.get(5);
     if limit >= 0 {
         lines.push(format!("    CONNECTION LIMIT = {limit}"));
@@ -172,6 +321,7 @@ async fn database(client: &Client, oid: u32, version_num: i32) -> Result<Option<
     }
     let mut sql = format!("{};\n", lines.join("\n"));
     sql.push_str(&comment_on("DATABASE", &quoted, row.get(9)));
+    sql.push_str(&settings(client, &format!("DATABASE {quoted}"), oid, 0).await?);
     Ok(Some(definition(Kind::Database, oid, quoted, sql)))
 }
 
@@ -229,6 +379,7 @@ async fn role(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
         sql.push_str(&format!("GRANT {} TO {quoted};\n", quote(&group.get::<_, String>(0))));
     }
     sql.push_str(&comment_on("ROLE", &quoted, row.get(10)));
+    sql.push_str(&settings(client, &format!("ROLE {quoted}"), 0, oid).await?);
     Ok(Some(definition(Kind::Role, oid, quoted, sql)))
 }
 
@@ -247,7 +398,11 @@ async fn table(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
                      FROM pg_catalog.pg_inherits i
                      JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent
                      JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace
-                     WHERE i.inhrelid = c.oid)
+                     WHERE i.inhrelid = c.oid),
+                    c.reloptions,
+                    (SELECT pg_catalog.array_agg('toast.' || o) FROM pg_catalog.pg_class x, pg_catalog.unnest(x.reloptions) o
+                     WHERE x.oid = c.reltoastrelid),
+                    (SELECT pg_catalog.quote_ident(s.spcname) FROM pg_catalog.pg_tablespace s WHERE s.oid = c.reltablespace)
              FROM pg_catalog.pg_class c
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
              WHERE c.oid = $1 AND c.relkind IN ('r', 'p')",
@@ -361,6 +516,15 @@ async fn table(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
     if let Some(key) = partition_key {
         sql.push_str(&format!("\nPARTITION BY {key}"));
     }
+    let mut options: Vec<String> = head.get::<_, Option<Vec<String>>>(7).unwrap_or_default();
+    options.extend(head.get::<_, Option<Vec<String>>>(8).unwrap_or_default());
+    let options = with_options(Some(options));
+    if !options.is_empty() {
+        sql.push_str(&format!("\n{options}"));
+    }
+    if let Some(tablespace) = head.get::<_, Option<String>>(9) {
+        sql.push_str(&format!("\nTABLESPACE {tablespace}"));
+    }
     sql.push_str(";\n");
 
     let indexes = client
@@ -390,6 +554,30 @@ async fn table(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
     for comment in column_comments {
         sql.push_str(&comment);
     }
+    let tuned = client
+        .query(
+            "SELECT pg_catalog.quote_ident(a.attname), NULLIF(a.attstattarget, -1)::int4,
+                    CASE WHEN a.attstorage <> t.typstorage
+                         THEN CASE a.attstorage WHEN 'p' THEN 'PLAIN' WHEN 'e' THEN 'EXTERNAL' WHEN 'x' THEN 'EXTENDED' ELSE 'MAIN' END END
+             FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid = a.atttypid
+             WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped
+               AND (COALESCE(a.attstattarget, -1) <> -1 OR a.attstorage <> t.typstorage)
+             ORDER BY a.attnum",
+            &[&oid],
+        )
+        .await?;
+    if !tuned.is_empty() {
+        sql.push('\n');
+    }
+    for column in &tuned {
+        let column_name: String = column.get(0);
+        if let Some(target) = column.get::<_, Option<i32>>(1) {
+            sql.push_str(&format!("ALTER TABLE {name} ALTER COLUMN {column_name} SET STATISTICS {target};\n"));
+        }
+        if let Some(storage) = column.get::<_, Option<String>>(2) {
+            sql.push_str(&format!("ALTER TABLE {name} ALTER COLUMN {column_name} SET STORAGE {storage};\n"));
+        }
+    }
     let security = client
         .query_one(
             "SELECT c.relrowsecurity, c.relforcerowsecurity FROM pg_catalog.pg_class c WHERE c.oid = $1",
@@ -412,14 +600,18 @@ pub async fn definition_of(
     oid: u32,
     version_num: i32,
 ) -> Result<Option<Definition>, Error> {
-    match kind {
-        Kind::Database => database(client, oid, version_num).await,
-        Kind::Schema => schema(client, oid).await,
-        Kind::Table => table(client, oid).await,
-        Kind::View | Kind::MatView => view(client, oid, kind).await,
-        Kind::Index => index(client, oid).await,
-        Kind::Function => function(client, oid).await,
-        Kind::Role => role(client, oid).await,
-        _ => crate::structure::definition_of(client, kind, oid).await,
-    }
+    let found = match kind {
+        Kind::Database => database(client, oid, version_num).await?,
+        Kind::Schema => schema(client, oid).await?,
+        Kind::Table => table(client, oid).await?,
+        Kind::View | Kind::MatView => view(client, oid, kind).await?,
+        Kind::Index => index(client, oid).await?,
+        Kind::Function => function(client, oid).await?,
+        Kind::Role => role(client, oid).await?,
+        _ => crate::structure::definition_of(client, kind, oid).await?,
+    };
+    let Some(mut found) = found else { return Ok(None) };
+    found.sql.push_str(&grants(client, kind, oid, &found.qualified_name).await?);
+    found.sql.push_str(&security_labels(client, kind, oid).await?);
+    Ok(Some(found))
 }

@@ -40,10 +40,12 @@ pub enum Kind {
     TsDictionary,
     TsParser,
     TsTemplate,
+    Aggregate,
+    Operator,
 }
 
 /// 全部種類
-pub const KINDS: [Kind; 32] = [
+pub const KINDS: [Kind; 34] = [
     Kind::Database,
     Kind::Schema,
     Kind::Table,
@@ -76,6 +78,8 @@ pub const KINDS: [Kind; 32] = [
     Kind::TsDictionary,
     Kind::TsParser,
     Kind::TsTemplate,
+    Kind::Aggregate,
+    Kind::Operator,
 ];
 
 impl Kind {
@@ -117,16 +121,18 @@ impl Kind {
             Self::TsDictionary => "ts_dictionary",
             Self::TsParser => "ts_parser",
             Self::TsTemplate => "ts_template",
+            Self::Aggregate => "aggregate",
+            Self::Operator => "operator",
         }
     }
 
     /// 這種物件在相依目錄中所屬的系統目錄
-    fn catalog(self) -> &'static str {
+    pub(crate) fn catalog(self) -> &'static str {
         match self {
             Self::Database => "pg_database",
             Self::Schema => "pg_namespace",
             Self::Table | Self::View | Self::Index | Self::Sequence | Self::MatView => "pg_class",
-            Self::Function => "pg_proc",
+            Self::Function | Self::Aggregate => "pg_proc",
             Self::Role => "pg_authid",
             Self::Type | Self::Domain => "pg_type",
             Self::Extension => "pg_extension",
@@ -150,6 +156,7 @@ impl Kind {
             Self::TsDictionary => "pg_ts_dict",
             Self::TsParser => "pg_ts_parser",
             Self::TsTemplate => "pg_ts_template",
+            Self::Operator => "pg_operator",
         }
     }
 }
@@ -333,6 +340,7 @@ named AS (
     JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
     WHERE t.typtype IN ('d', 'e', 'r') OR (t.typtype = 'c'
           AND (SELECT k.relkind FROM pg_catalog.pg_class k WHERE k.oid = t.typrelid) = 'c')
+          OR (t.typtype = 'b' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type y WHERE y.typarray = t.oid))
     UNION ALL
     SELECT 'extension', e.oid, pg_catalog.quote_ident(e.extname), x.deptype
     FROM resolved x
@@ -350,13 +358,22 @@ named AS (
     JOIN pg_catalog.pg_statistic_ext st ON x.classid = 'pg_catalog.pg_statistic_ext'::regclass AND st.oid = x.objid
     JOIN pg_catalog.pg_namespace n ON n.oid = st.stxnamespace
     UNION ALL
-    SELECT 'function', p.oid,
+    SELECT CASE WHEN p.prokind = 'a' THEN 'aggregate' ELSE 'function' END, p.oid,
            pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(p.proname)
                || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')',
            x.deptype
     FROM resolved x
     JOIN pg_catalog.pg_proc p ON x.classid = 'pg_catalog.pg_proc'::regclass AND p.oid = x.objid
     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    UNION ALL
+    SELECT 'operator', o.oid,
+           pg_catalog.quote_ident(n.nspname) || '.' || o.oprname || ' ('
+               || CASE WHEN o.oprleft = 0 THEN 'NONE' ELSE pg_catalog.format_type(o.oprleft, NULL) END || ', '
+               || pg_catalog.format_type(o.oprright, NULL) || ')',
+           x.deptype
+    FROM resolved x
+    JOIN pg_catalog.pg_operator o ON x.classid = 'pg_catalog.pg_operator'::regclass AND o.oid = x.objid
+    JOIN pg_catalog.pg_namespace n ON n.oid = o.oprnamespace
     UNION ALL
     SELECT 'trigger', g.oid,
            pg_catalog.quote_ident(g.tgname) || ' ON ' || g.tgrelid::pg_catalog.regclass::text, x.deptype
@@ -495,6 +512,7 @@ pub async fn search(client: &Client, text: &str, limit: i64) -> Result<SearchRes
                              WHEN c.relkind = 'v' THEN 'view'
                              WHEN c.relkind = 'm' THEN 'matview'
                              WHEN c.relkind = 'S' THEN 'sequence'
+                             WHEN c.relkind = 'f' THEN 'foreign_table'
                              ELSE 'index' END,
                         c.oid, n.nspname, c.relname
                  FROM pg_catalog.pg_class c
@@ -506,11 +524,15 @@ pub async fn search(client: &Client, text: &str, limit: i64) -> Result<SearchRes
                  JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace
                  WHERE t.typtype IN ('d', 'e', 'r') OR (t.typtype = 'c'
                        AND (SELECT k.relkind FROM pg_catalog.pg_class k WHERE k.oid = t.typrelid) = 'c')
+                       OR (t.typtype = 'b' AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_type y WHERE y.typarray = t.oid))
                  UNION ALL
-                 SELECT 'function', p.oid, n.nspname, p.proname
+                 SELECT CASE WHEN p.prokind = 'a' THEN 'aggregate' ELSE 'function' END, p.oid, n.nspname, p.proname
                  FROM pg_catalog.pg_proc p
                  JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-                 WHERE p.prokind IN ('f', 'p', 'w')
+                 UNION ALL
+                 SELECT 'operator', o.oid, n.nspname, o.oprname
+                 FROM pg_catalog.pg_operator o
+                 JOIN pg_catalog.pg_namespace n ON n.oid = o.oprnamespace
              ) o
              WHERE o.schema !~ '^pg_' AND o.schema <> 'information_schema'
                AND pg_catalog.strpos(pg_catalog.lower(o.name), pg_catalog.lower($1)) > 0
