@@ -175,7 +175,9 @@ pub fn ConnectionDialog(
         Mode::Temp => t("臨時連線"),
         Mode::Edit(_) | Mode::Ssh(..) => t("編輯連線"),
     };
-    let downgraded = move || ssl_mode.get() != "verify-full" && !is_local(host.get().trim());
+    // 主機由服務檔提供時還不知道是不是本機
+    let unknown_host = move || has_service() && host.get().trim().is_empty();
+    let downgraded = move || ssl_mode.get() != "verify-full" && !unknown_host() && !is_local(host.get().trim());
 
     view! {
         <Modal title=title on_close=on_close>
@@ -250,6 +252,9 @@ pub fn ConnectionDialog(
                 </label>
                 <Show when=downgraded>
                     <p class="notice warn">{t("這個主機不是本機，且沒有完整驗證伺服器憑證：連線可能被竊聽或冒充。")}</p>
+                </Show>
+                <Show when=move || unknown_host() && ssl_mode.get() != "verify-full">
+                    <p class="notice warn">{t("主機由服務檔決定：如果不是本機，請選 verify-full，否則連線可能被竊聽或冒充。")}</p>
                 </Show>
                 <details class="advanced">
                     <summary>{t("憑證（選填）")}</summary>
