@@ -24,6 +24,8 @@ use crate::{
 
 /// 瀏覽時每格最多回傳的字元數，超過的標記截斷且不可編輯
 const CELL_CHARS: usize = 4000;
+/// 約 1,000 個頂點
+const GEOMETRY_CHARS: usize = 32_000;
 const MAX_CHANGES: usize = 1000;
 
 struct Column {
@@ -33,6 +35,11 @@ struct Column {
     has_default: bool,
     generated: bool,
     attnum: i16,
+}
+
+fn cell_chars(column: &Column) -> usize {
+    let name = column.type_name.rsplit('.').next().unwrap_or_default();
+    if name.starts_with("geometry") || name.starts_with("geography") { GEOMETRY_CHARS } else { CELL_CHARS }
 }
 
 /// 資料表的欄位與主鍵
@@ -183,7 +190,7 @@ pub async fn rows(
 
     let mut params = Params::default();
     let select: Vec<String> =
-        meta.columns.iter().map(|c| format!("left(({})::text, {})", quote(&c.name), CELL_CHARS + 1)).collect();
+        meta.columns.iter().map(|c| format!("left(({})::text, {})", quote(&c.name), cell_chars(c) + 1)).collect();
     let mut conditions = Vec::new();
     for filter in &request.filters {
         let column = meta.column(&filter.column).expect("已檢查欄位存在");
@@ -223,7 +230,7 @@ pub async fn rows(
             let mut cut = Vec::new();
             let v = (0..meta.columns.len())
                 .map(|index| {
-                    row.get::<_, Option<String>>(index).map(|text| match text.char_indices().nth(CELL_CHARS) {
+                    row.get::<_, Option<String>>(index).map(|text| match text.char_indices().nth(cell_chars(&meta.columns[index])) {
                         Some((end, _)) => {
                             cut.push(index);
                             text[..end].to_owned()
