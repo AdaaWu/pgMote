@@ -1,22 +1,26 @@
 //! 物件分頁：資料、結構、相依關係、SQL 定義、操作與匯入匯出
 
-use crate::i18n::{sql_comments, t};
+use crate::i18n::{t, tf, sql_comments};
 use crate::icons::KindIcon;
 use leptos::{prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, DdlApplied, Definition, Dependencies, DependencyItem};
+use pgmote_shared::{
+    ApiError, DdlApplied, Definition, Dependencies, DependencyItem, Empty, ObjectScript, RowCount, RowsRequest,
+    TableProfile, TableRows,
+};
 
 use super::{
     ObjectRef, TabKind, Ws,
     data_view::DataView,
     flow::{Flow, FlowItem, FlowSide},
-    ops_view::{OpsPanel, has_ops},
+    ops_view::{Jump, OpsPanel, has_ops},
+    stats_view::{StatsView, has_stats},
     structure_view::StructureView,
     transfer_view::TransferView,
 };
 use crate::{
     api,
     pages::debugger::DebugStart,
-    ui::{ErrorBox, copy_text},
+    ui::{ErrorBox, Menu, copy_text, number},
 };
 
 pub fn kind_label(kind: &str) -> &'static str {
@@ -27,6 +31,8 @@ pub fn kind_label(kind: &str) -> &'static str {
         "view" => t("檢視"),
         "index" => t("索引"),
         "function" => t("函式"),
+        "aggregate" => t("彙總函式"),
+        "operator" => t("運算子"),
         "procedure" => t("程序"),
         "trigger_function" => t("觸發函式"),
         "role" => t("角色"),
@@ -67,6 +73,22 @@ fn dep_type_label(dep_type: &str) -> &'static str {
     }
 }
 
+/// 可以產生的語句樣板
+fn scripts_for(kind: &str) -> Vec<(&'static str, &'static str)> {
+    let select = ("select", t("查詢（SELECT）"));
+    match kind {
+        "table" | "view" | "foreign_table" => vec![
+            select,
+            ("insert", t("新增（INSERT）")),
+            ("update", t("更新（UPDATE）")),
+            ("delete", t("刪除（DELETE）")),
+        ],
+        "matview" => vec![select],
+        "function" => vec![("call", t("執行"))],
+        _ => vec![],
+    }
+}
+
 /// 相依物件轉成流向圖上的項目
 fn flow_items(origin: &ObjectRef, items: Vec<DependencyItem>) -> Vec<FlowItem> {
     let item = |d: DependencyItem| FlowItem {
@@ -86,7 +108,10 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
     let with_ops = has_ops(&object.kind);
     let with_transfer = matches!(object.kind.as_str(), "table" | "view" | "matview" | "foreign_table");
     let has_structure = matches!(object.kind.as_str(), "table" | "matview");
-    // 0 資料、1 SQL 定義、2 相依關係、3 操作、4 匯入匯出、5 結構
+    let with_stats = has_stats(&object.kind);
+    let scripts = scripts_for(&object.kind);
+    let is_table = matches!(object.kind.as_str(), "table" | "view" | "matview" | "foreign_table");
+    // 0 資料、1 SQL 定義、2 相依關係、3 操作、4 匯入匯出、5 結構、6 統計
     let sub = RwSignal::new(match (has_data, has_structure) {
         (true, _) => 0_u8,
         (false, true) => 5,
@@ -94,6 +119,10 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
     });
     let copied = RwSignal::new(false);
     let debugging = RwSignal::new(false);
+    let counting = RwSignal::new(false);
+    let counted = RwSignal::new(None::<RowCount>);
+    let jump = RwSignal::new(None::<Jump>);
+    let columns = RwSignal::new(None::<Vec<String>>);
     let can_debug = object.kind == "function";
     let object = StoredValue::new(object);
 
@@ -125,6 +154,60 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
     };
     load();
 
+    let table_url = move |step: &str| {
+        object.with_value(|o| format!("/api/links/{}/db/{}/tables/{}/{step}", api::enc(&o.link_id), api::enc(&o.db), o.oid))
+    };
+    // 表單的欄位候選，第一次打開操作頁時才讀
+    Effect::new(move |_| {
+        if sub.get() != 3 || !is_table || columns.with_untracked(Option::is_some) {
+            return;
+        }
+        columns.set(Some(Vec::new()));
+        spawn_local(async move {
+            let names = if has_structure {
+                let found = api::get::<TableProfile>(&table_url("profile")).await;
+                found.map(|p| p.columns.into_iter().map(|c| c.name).collect())
+            } else {
+                let request = RowsRequest { offset: 0, limit: 1, sort: Vec::new(), filters: Vec::new() };
+                let found = api::post::<_, TableRows>(&table_url("rows"), &request).await;
+                found.map(|r| r.columns.into_iter().map(|c| c.name).collect())
+            };
+            if let Ok(names) = names {
+                columns.set(Some(names));
+            }
+        });
+    });
+    // 結構頁點了某個欄位的操作
+    Effect::new(move |_| {
+        if jump.with(Option::is_some) {
+            sub.set(3);
+        }
+    });
+    let count = move |_| {
+        counting.set(true);
+        counted.set(None);
+        error.set(None);
+        spawn_local(async move {
+            match api::post::<_, RowCount>(&table_url("count"), &Empty {}).await {
+                Ok(found) => counted.set(Some(found)),
+                Err(e) => error.set(Some(e)),
+            }
+            counting.set(false);
+        });
+    };
+    let script = Callback::new(move |action: &'static str| {
+        spawn_local(async move {
+            match api::get::<ObjectScript>(&format!("{}/script?action={action}", base())).await {
+                Ok(found) => {
+                    if let Some(o) = object.try_get_value() {
+                        ws.open_sql_with(&o.link_id, o.db, sql_comments(&found.sql));
+                    }
+                }
+                Err(e) => error.set(Some(e)),
+            }
+        });
+    });
+
     let on_done = Callback::new(move |applied: DdlApplied| {
         if applied.dropped {
             let kind = TabKind::Object(object.get_value());
@@ -133,6 +216,7 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                 ws.close_tab(id);
             }
         } else {
+            columns.set(None);
             load();
         }
     });
@@ -154,6 +238,20 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                             </button>
                         }
                     })}
+                {move || {
+                    counted
+                        .get()
+                        .map(|c| view! { <span class="tag info">{tf("實際 {0} 列 · {1} 毫秒", &[&number(c.rows), &c.elapsed_ms])}</span> })
+                }}
+                {is_table
+                    .then(|| {
+                        view! {
+                            <button class="btn small" data-tour="object-count" title=t("逐列數出實際列數，最多等 60 秒") disabled=move || counting.get() on:click=count>
+                                {move || if counting.get() { t("計算中…") } else { t("計算列數") }}
+                            </button>
+                        }
+                    })}
+                {(!scripts.is_empty()).then(|| view! { <Menu label=t("產生語句") icon="sql" items=scripts on_pick=script /> })}
                 <button class="btn small" title=t("重新讀取") on:click=move |_| load()>
                     {t("重新整理")}
                 </button>
@@ -178,6 +276,14 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                         view! {
                             <button class="nav-btn" data-tour="object-sub-structure" class:active=move || sub.get() == 5 on:click=move |_| sub.set(5)>
                                 {t("結構")}
+                            </button>
+                        }
+                    })}
+                {with_stats
+                    .then(|| {
+                        view! {
+                            <button class="nav-btn" data-tour="object-sub-stats" class:active=move || sub.get() == 6 on:click=move |_| sub.set(6)>
+                                {t("統計")}
                             </button>
                         }
                     })}
@@ -218,7 +324,15 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                 <div class="object-body">
                     {move || {
                         definition.track();
-                        view! { <StructureView object=object.get_value() /> }
+                        view! { <StructureView object=object.get_value() jump=jump /> }
+                    }}
+                </div>
+            </Show>
+            <Show when=move || sub.get() == 6>
+                <div class="object-body">
+                    {move || {
+                        definition.track();
+                        view! { <StatsView object=object.get_value() /> }
                     }}
                 </div>
             </Show>
@@ -277,7 +391,12 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                 .then(|| {
                     view! {
                         <div class="object-body" class:hidden=move || sub.get() != 3>
-                            <OpsPanel object=object.get_value() on_done=on_done />
+                            <OpsPanel
+                                object=object.get_value()
+                                jump=jump
+                                columns=Signal::derive(move || columns.get().unwrap_or_default())
+                                on_done=on_done
+                            />
                         </div>
                     }
                 })}

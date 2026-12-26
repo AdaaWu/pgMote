@@ -1,4 +1,4 @@
-//! 建立精靈：資料表、索引、schema
+//! 建立精靈：資料表、檢視、索引、函式、schema、資料庫
 
 use crate::i18n::{t, tf};
 use crate::icons::Icon;
@@ -8,9 +8,13 @@ use pgmote_shared::{
     SchemaItem, TableRows,
 };
 
+use super::{
+    ObjectRef, Ws,
+    ops_view::{CREATE_DATABASE, CREATE_FUNCTION, CREATE_VIEW, OpForm},
+};
 use crate::{api, ui::ErrorBox};
 
-const TYPES: [&str; 14] = [
+pub const TYPES: [&str; 14] = [
     "bigint",
     "integer",
     "smallint",
@@ -76,7 +80,9 @@ fn checkbox(label: &'static str, value: RwSignal<bool>) -> impl IntoView {
 
 #[component]
 pub fn CreateView(link_id: String, link_name: String, database: String) -> impl IntoView {
+    let ws = expect_context::<Ws>();
     let base = StoredValue::new(format!("/api/links/{}/db/{}", api::enc(&link_id), api::enc(&database)));
+    let place = StoredValue::new((link_id.clone(), link_name.clone(), database.clone()));
     let roles_url = format!("/api/links/{}/roles", api::enc(&link_id));
     let kind = RwSignal::new("table".to_owned());
     let schemas = RwSignal::new(Vec::<SchemaItem>::new());
@@ -185,6 +191,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
         spawn_local(async move {
             match api::post::<_, CreateApplied>(&format!("{}/create/apply", base.get_value()), &body).await {
                 Ok(done) => {
+                    ws.touch(&place.with_value(|p| p.0.clone()));
                     created.set(Some(done));
                     name.set(String::new());
                 }
@@ -194,6 +201,15 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
         });
     };
 
+    // 檢視與函式建在選中的 schema，資料庫不屬於任何 schema
+    let container = Signal::derive(move || {
+        let (link_id, link_name, db) = place.get_value();
+        let in_database = kind.get() == "database";
+        let picked = schemas.with(|list| list.iter().find(|s| s.name == schema.get()).map(|s| (s.oid, s.name.clone())));
+        let (oid, name) = picked.filter(|_| !in_database).unwrap_or_else(|| (0, db.clone()));
+        ObjectRef { link_id, link_name, db, kind: if in_database { "database" } else { "schema" }.into(), oid, name }
+    });
+    let by_form = move || matches!(kind.get().as_str(), "view" | "function" | "database");
     let kind_button = move |value: &'static str, label: &'static str| {
         view! {
             <button class="nav-btn" data-tour-node=format!("create-kind-{value}") class:active=move || kind.get() == value on:click=move |_| kind.set(value.into())>
@@ -228,10 +244,11 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                 </div>
             </header>
             <nav class="subtabs" data-tour="create-kinds">
-                {kind_button("table", t("資料表"))} {kind_button("index", t("索引"))} {kind_button("schema", "Schema")}
+                {kind_button("table", t("資料表"))} {kind_button("view", t("檢視"))} {kind_button("index", t("索引"))}
+                {kind_button("function", t("函式"))} {kind_button("schema", "Schema")} {kind_button("database", t("資料庫"))}
             </nav>
             <div class="create-form">
-                <Show when=move || kind.get() != "schema">{schema_select}</Show>
+                <Show when=move || !matches!(kind.get().as_str(), "schema" | "database")>{schema_select}</Show>
                 <Show when=move || kind.get() == "index">
                     <label class="field">
                         <span>{t("資料表")}</span>
@@ -246,7 +263,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                         </select>
                     </label>
                 </Show>
-                <label class="field">
+                <label class="field" class:hidden=by_form>
                     <span>{t("名稱")}</span>
                     <input
                         class="mono"
@@ -389,6 +406,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                     }}
                 </div>
                 <div class="create-form">
+                    <p class="muted wide">{t("要用運算式、條件或附帶欄位時，開啟資料表的「操作」，選「建立索引」。")}</p>
                     {checkbox(t("唯一（UNIQUE）"), unique)}
                     {checkbox(t("不鎖表建立（CONCURRENTLY）"), concurrently)}
                     <label class="field">
@@ -403,8 +421,17 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                 </div>
             </Show>
 
+            {move || {
+                let op = match kind.get().as_str() {
+                    "view" => &CREATE_VIEW,
+                    "function" => &CREATE_FUNCTION,
+                    "database" => &CREATE_DATABASE,
+                    _ => return None,
+                };
+                Some(view! { <OpForm op=op object=container column=None on_done=Callback::new(|_| ()) /> })
+            }}
             <ErrorBox error=error />
-            <div class="actions">
+            <div class="actions" class:hidden=by_form>
                 <button class="btn" data-tour="create-preview" disabled=move || busy.get() on:click=do_preview>
                     {t("預覽語句")}
                 </button>
@@ -429,7 +456,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                     .map(|done| {
                         view! {
                             <p class="notice ok">
-                                {tf("✓ 已建立 {0}，重新整理左側清單即可看到", &[&done.qualified_name])}
+                                {tf("✓ 已建立 {0}", &[&done.qualified_name])}
                             </p>
                         }
                     })

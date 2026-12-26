@@ -12,8 +12,10 @@ use crate::{
     icons::{Icon, KindIcon},
 };
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum NodeKind {
+    /// 連線的資料庫、角色與表空間
+    Server,
     Database,
     Schema {
         db: String,
@@ -40,7 +42,7 @@ enum NodeKind {
         kind: &'static str,
     },
     /// 外部伺服器下的使用者對應
-    Server {
+    ForeignServer {
         db: String,
         oid: u32,
     },
@@ -50,7 +52,7 @@ enum NodeKind {
     Leaf,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct NodeData {
     label: String,
     note: Option<String>,
@@ -89,6 +91,11 @@ impl NodeData {
             target: None,
         }
     }
+
+    /// 同一層裡認得出是同一個節點的鍵
+    fn key(&self) -> String {
+        format!("{}:{}:{}", self.icon, self.target.as_ref().map_or(0, |t| t.oid), self.label)
+    }
 }
 
 type Section = (&'static str, &'static [(&'static str, &'static str)]);
@@ -96,7 +103,7 @@ type Section = (&'static str, &'static [(&'static str, &'static str)]);
 /// schema 底下的分類與種類
 const SCHEMA_SECTIONS: &[Section] = &[
     ("資料", &[("table", "資料表"), ("view", "檢視"), ("matview", "具體化檢視"), ("foreign_table", "外部資料表")]),
-    ("程式", &[("function", "函式"), ("procedure", "程序"), ("trigger_function", "觸發函式")]),
+    ("程式", &[("function", "函式"), ("procedure", "程序"), ("trigger_function", "觸發函式"), ("aggregate", "彙總函式"), ("operator", "運算子")]),
     (
         "型別與序列",
         &[("sequence", "序列"), ("type", "型別"), ("domain", "Domain"), ("collation", "定序"), ("statistics", "擴充統計")],
@@ -166,6 +173,34 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
         })
     };
     match kind {
+        NodeKind::Server => {
+            let list = api::get::<Items<DatabaseItem>>(&format!("{base}/databases")).await?;
+            let mut nodes: Vec<NodeData> = list
+                .items
+                .into_iter()
+                .map(|db| {
+                    let children = if db.can_connect { NodeKind::Database } else { NodeKind::Leaf };
+                    let mut node = NodeData::new(&db.name, "database", children);
+                    node.note = if db.is_template {
+                        Some(t("樣板").to_owned())
+                    } else if !db.can_connect {
+                        Some(t("無法連入").to_owned())
+                    } else {
+                        None
+                    };
+                    node.dim = db.is_template || !db.can_connect;
+                    node.open = db.name == link.database;
+                    node.target = target(&link.database, "database", db.oid, db.name);
+                    node
+                })
+                .collect();
+            let mut roles = NodeData::new(t("角色"), "role", NodeKind::Roles);
+            roles.heading = Some(t("整台伺服器"));
+            nodes.push(roles);
+            let kind = NodeKind::DbGroup { db: link.database.clone(), kind: "tablespace" };
+            nodes.push(NodeData::new(t("表空間"), "tablespace", kind));
+            Ok(nodes)
+        }
         NodeKind::Database => {
             let db = name;
             let path = format!("{base}/db/{}", api::enc(db));
@@ -255,7 +290,7 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
                 .into_iter()
                 .map(|o| {
                     let children = if *kind == "foreign_server" {
-                        NodeKind::Server { db: db.clone(), oid: o.oid }
+                        NodeKind::ForeignServer { db: db.clone(), oid: o.oid }
                     } else {
                         NodeKind::Leaf
                     };
@@ -266,7 +301,7 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
                 })
                 .collect())
         }
-        NodeKind::Server { db, oid } => {
+        NodeKind::ForeignServer { db, oid } => {
             let url = format!("{base}/db/{}/list?kind=user_mapping&parent={oid}", api::enc(db));
             let list = api::get::<Items<ObjectItem>>(&url).await?;
             Ok(list
@@ -325,25 +360,136 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
     }
 }
 
-#[component]
-fn TreeNode(link: LinkInfo, node: NodeData, depth: usize, current_db: RwSignal<String>) -> AnyView {
-    let ws = expect_context::<Ws>();
-    let expandable = !matches!(node.kind, NodeKind::Leaf);
-    let expanded = RwSignal::new(false);
-    let children = RwSignal::new(None::<Result<Vec<NodeData>, ApiError>>);
-    let loading = RwSignal::new(false);
-    let node = StoredValue::new(node);
-    let link = StoredValue::new(link);
+/// 同一層的一個節點；重新讀取時沿用同一格，展開狀態才不會消失
+type Slot = (String, ArcRwSignal<NodeData>);
+type Children = Option<Result<Vec<Slot>, ApiError>>;
 
-    let fetch = move || {
+fn merge(old: &Children, list: Vec<NodeData>) -> Vec<Slot> {
+    let kept = match old {
+        Some(Ok(slots)) => slots.as_slice(),
+        _ => &[],
+    };
+    list.into_iter()
+        .map(|data| {
+            let key = data.key();
+            match kept.iter().find(|(known, _)| *known == key) {
+                Some((_, slot)) => {
+                    if slot.with_untracked(|now| *now != data) {
+                        slot.set(data);
+                    }
+                    (key, slot.clone())
+                }
+                None => (key, ArcRwSignal::new(data)),
+            }
+        })
+        .collect()
+}
+
+/// 超過這個數量就出現篩選框
+const FILTER_FROM: usize = 15;
+
+/// 一個節點底下的清單
+#[component]
+fn Branch(link: StoredValue<LinkInfo>, children: RwSignal<Children>, loading: RwSignal<bool>, depth: usize, current_db: RwSignal<String>) -> AnyView {
+    let filter = RwSignal::new(String::new());
+    let indent = move || format!("{}px", 30 + depth * 16);
+    let guide = move || (depth > 0).then(|| format!("{}px", depth * 16 - 1));
+    let count = Memo::new(move |_| children.with(|list| list.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, Vec::len)));
+    let many = Memo::new(move |_| count.get() > FILTER_FROM);
+    let nested = depth > 0;
+    let shown = move || {
+        let wanted = filter.get().trim().to_lowercase();
+        children.with(|list| match list {
+            Some(Ok(slots)) if wanted.is_empty() || slots.len() <= FILTER_FROM => slots.clone(),
+            Some(Ok(slots)) => {
+                slots.iter().filter(|(_, slot)| slot.with_untracked(|n| n.label.to_lowercase().contains(&wanted))).cloned().collect()
+            }
+            _ => Vec::new(),
+        })
+    };
+    view! {
+        {move || children.with(|list| match list {
+            None => Some(view! { <p class="tree-msg" style:padding-left=indent()>{t("載入中…")}</p> }.into_any()),
+            Some(Err(e)) => {
+                let detail = e.server_message.clone().or(e.diagnosis.as_ref().map(|d| d.message.clone()));
+                Some(
+                    view! {
+                        <p class="tree-msg error" style:padding-left=indent()>
+                            {e.message.clone()}
+                            {detail.map(|text| tf("：{0}", &[&text]))}
+                        </p>
+                    }
+                        .into_any(),
+                )
+            }
+            Some(Ok(slots)) if slots.is_empty() => {
+                Some(view! { <p class="tree-msg" style:padding-left=indent()>{t("（沒有項目）")}</p> }.into_any())
+            }
+            _ => None,
+        })}
+        <Show when=move || many.get()>
+            <div class="tree-filter" style:padding-left=indent()>
+                <input
+                    type="search"
+                    spellcheck="false"
+                    maxlength="100"
+                    placeholder=move || tf("篩選這 {0} 項", &[&count.get()])
+                    aria-label=t("篩選名稱")
+                    bind:value=filter
+                />
+            </div>
+        </Show>
+        <ul class="tree" class:nested=nested class:loading=move || loading.get() style=("--guide", guide())>
+            <For each=shown key=|(key, _)| key.clone() let:entry>
+                <TreeNode link=link entry=entry.1 depth=depth current_db=current_db />
+            </For>
+        </ul>
+        <Show when=move || many.get() && shown().is_empty()>
+            <p class="tree-msg" style:padding-left=indent()>{t("沒有符合的名稱")}</p>
+        </Show>
+    }
+    .into_any()
+}
+
+/// 讀取一個節點的子項目；資料庫物件有變動時，已展開的重讀、沒展開的下次再讀
+fn loader(link: StoredValue<LinkInfo>, node: impl Fn() -> Option<NodeData> + Copy + Send + Sync + 'static, expanded: Signal<bool>) -> (RwSignal<Children>, RwSignal<bool>, Callback<()>) {
+    let ws = expect_context::<Ws>();
+    let children = RwSignal::new(None::<Result<Vec<Slot>, ApiError>>);
+    let loading = RwSignal::new(false);
+    let fetch = Callback::new(move |_: ()| {
         loading.set(true);
         spawn_local(async move {
-            let (link, node) = (link.get_value(), node.get_value());
+            let (Some(link), Some(node)) = (link.try_get_value(), node()) else { return };
             let result = load(&link, &node.kind, &node.label).await;
-            children.set(Some(result));
-            loading.set(false);
+            if let Some(merged) = children.try_with_untracked(|old| result.map(|list| merge(old, list))) {
+                children.set(Some(merged));
+                loading.set(false);
+            }
         });
-    };
+    });
+    Effect::new(move |ran: Option<()>| {
+        let changed = ws.changed.with(|(id, _)| link.with_value(|link| link.id == *id));
+        if ran.is_none() || !changed || children.with_untracked(Option::is_none) {
+            return;
+        }
+        if expanded.get_untracked() {
+            fetch.run(());
+        } else {
+            children.set(None);
+        }
+    });
+    (children, loading, fetch)
+}
+
+#[component]
+fn TreeNode(link: StoredValue<LinkInfo>, entry: ArcRwSignal<NodeData>, depth: usize, current_db: RwSignal<String>) -> AnyView {
+    let ws = expect_context::<Ws>();
+    let live = RwSignal::from(entry);
+    let node = StoredValue::new(live.get_untracked());
+    let expandable = !matches!(node.with_value(|n| n.kind.clone()), NodeKind::Leaf);
+    let expanded = RwSignal::new(false);
+    let (children, loading, fetch) = loader(link, move || live.try_get_untracked(), expanded.into());
+
     let toggle = move || {
         if !expandable {
             return;
@@ -356,13 +502,20 @@ fn TreeNode(link: LinkInfo, node: NodeData, depth: usize, current_db: RwSignal<S
                 ws.tree_db.set(Some((link.with_value(|l| l.id.clone()), node.with_value(|n| n.label.clone()))));
             }
             if children.with_untracked(Option::is_none) {
-                fetch();
+                fetch.run(());
             }
         }
     };
     if node.with_value(|n| n.open) {
         toggle();
     }
+    // 內容由上一層備好的節點，上一層更新時跟著換
+    Effect::new(move |ran: Option<()>| {
+        let fixed = live.with(|n| matches!(n.kind, NodeKind::Fixed(_)));
+        if ran.is_some() && fixed && expanded.get_untracked() {
+            fetch.run(());
+        }
+    });
     let activate = move || match node.with_value(|n| n.target.clone()) {
         Some(target) => {
             // 資料庫與 schema 是容器，開啟時順便展開
@@ -396,21 +549,22 @@ fn TreeNode(link: LinkInfo, node: NodeData, depth: usize, current_db: RwSignal<S
         NodeKind::Roles => (Some("tree-roles"), "roles".to_owned()),
         _ => (data.target.as_ref().is_some_and(|t| t.kind == "role").then_some("tree-role"), "other".to_owned()),
     };
-    let indent = format!("{}px", 6 + depth * 16);
-    let message_indent = move || format!("{}px", 46 + depth * 16);
-    let guide = move || format!("{}px", 15 + depth * 16);
-    let count = data.count.filter(|n| *n > 0);
+    let indent = StoredValue::new(format!("{}px", 6 + depth * 16));
+    let count = move || live.with(|n| n.count.filter(|n| *n > 0));
     view! {
         <li class="tree-item">
-            {data.heading.map(|text| view! { <p class="tree-heading" style:padding-left=indent.clone()>{text}</p> })}
+            {move || {
+                live.with(|n| n.heading)
+                    .map(|text| view! { <p class="tree-heading" style:padding-left=indent.get_value()>{text}</p> })
+            }}
             <div
                 class="tree-row"
                 data-tour=tour_target
                 data-tour-node=tour_node
-                class:dim=data.dim
+                class:dim=move || live.with(|n| n.dim)
                 class:selected=selected
                 aria-selected=move || selected().to_string()
-                style:padding-left=indent
+                style:padding-left=indent.get_value()
                 tabindex="0"
                 on:click=move |_| activate()
                 on:keydown=move |ev| match ev.key().as_str() {
@@ -433,15 +587,16 @@ fn TreeNode(link: LinkInfo, node: NodeData, depth: usize, current_db: RwSignal<S
                 </span>
                 <KindIcon kind=data.icon />
                 <span class="tree-label">{data.label.clone()}</span>
-                {count.map(|n| view! { <span class="tree-count">{n}</span> })}
-                {data.note.clone().map(|note| view! { <span class="tree-note">{note}</span> })}
+                {move || count().map(|n| view! { <span class="tree-count">{n}</span> })}
+                {move || live.with(|n| n.note.clone()).map(|note| view! { <span class="tree-note">{note}</span> })}
                 <Show when=move || expandable && expanded.get()>
                     <button
                         class="icon-btn tree-refresh"
                         title=t("重新整理")
+                        aria-label=t("重新整理")
                         on:click=move |ev| {
                             ev.stop_propagation();
-                            fetch();
+                            fetch.run(());
                         }
                     >
                         <Icon name="refresh" />
@@ -449,39 +604,7 @@ fn TreeNode(link: LinkInfo, node: NodeData, depth: usize, current_db: RwSignal<S
                 </Show>
             </div>
             <Show when=move || expanded.get()>
-                {move || match children.get() {
-                    None => view! { <p class="tree-msg" style:padding-left=message_indent()>{t("載入中…")}</p> }
-                        .into_any(),
-                    Some(Err(e)) => {
-                        let detail = e.server_message.clone().or(e.diagnosis.as_ref().map(|d| d.message.clone()));
-                        view! {
-                            <p class="tree-msg error" style:padding-left=message_indent()>
-                                {e.message.clone()}
-                                {detail.map(|text| tf("：{0}", &[&text]))}
-                            </p>
-                        }
-                            .into_any()
-                    }
-                    Some(Ok(list)) if list.is_empty() => {
-                        view! { <p class="tree-msg" style:padding-left=message_indent()>{t("（沒有項目）")}</p> }
-                            .into_any()
-                    }
-                    Some(Ok(list)) => {
-                        view! {
-                            <ul class="tree nested" class:loading=move || loading.get() style=("--guide", guide())>
-                                {list
-                                    .into_iter()
-                                    .map(|child| {
-                                        view! {
-                                            <TreeNode link=link.get_value() node=child depth=depth + 1 current_db=current_db />
-                                        }
-                                    })
-                                    .collect_view()}
-                            </ul>
-                        }
-                            .into_any()
-                    }
-                }}
+                <Branch link=link children=children loading=loading depth=depth + 1 current_db=current_db />
             </Show>
         </li>
     }
@@ -583,21 +706,10 @@ fn ObjectSearch(link: LinkInfo, current_db: RwSignal<String>) -> impl IntoView {
 pub fn LinkTree(link: LinkInfo) -> impl IntoView {
     let ws = expect_context::<Ws>();
     let current_db = RwSignal::new(link.database.clone());
-    let databases = RwSignal::new(None::<Result<Vec<DatabaseItem>, ApiError>>);
     let stored = StoredValue::new(link.clone());
-
-    let fetch = move || {
-        spawn_local(async move {
-            let url = format!("/api/links/{}/databases", api::enc(&stored.with_value(|l| l.id.clone())));
-            databases.set(Some(api::get::<Items<DatabaseItem>>(&url).await.map(|list| list.items)));
-        });
-    };
-    fetch();
-
-    let mut roles = NodeData::new(t("角色"), "role", NodeKind::Roles);
-    roles.heading = Some(t("整台伺服器"));
-    let tablespaces =
-        NodeData::new(t("表空間"), "tablespace", NodeKind::DbGroup { db: link.database.clone(), kind: "tablespace" });
+    let root = || Some(NodeData::new("", "server", NodeKind::Server));
+    let (children, loading, fetch) = loader(stored, root, Signal::stored(true));
+    fetch.run(());
     let version = format!("PostgreSQL {}", link.server_version);
 
     view! {
@@ -610,7 +722,7 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
                     view! { <span class="tag plain">{t("未加密")}</span> }.into_any()
                 }}
                 {link.ssl_downgraded.then(|| view! { <span class="tag warn" title=t("沒有完整驗證伺服器憑證")>{t("TLS 降級")}</span> })}
-                <button class="icon-btn" title=t("重新整理資料庫清單") aria-label=t("重新整理資料庫清單") on:click=move |_| fetch()>
+                <button class="icon-btn" title=t("重新整理資料庫清單") aria-label=t("重新整理資料庫清單") on:click=move |_| fetch.run(())>
                     <Icon name="refresh" />
                 </button>
             </p>
@@ -625,7 +737,7 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
                 </button>
                 <button
                     data-tour-node="link-create"
-                    title=t("在目前展開的資料庫建立資料表、索引或 schema")
+                    title=t("在目前展開的資料庫建立資料表、檢視、索引、函式、schema 或資料庫")
                     on:click=move |_| ws.open_create(&stored.get_value(), current_db.get_untracked())
                 >
                     <Icon name="create" />
@@ -649,46 +761,7 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
                 </button>
             </div>
             <ObjectSearch link=link.clone() current_db=current_db />
-            {move || match databases.get() {
-                None => view! { <p class="tree-msg">{t("載入中…")}</p> }.into_any(),
-                Some(Err(e)) => view! { <p class="tree-msg error">{e.message}</p> }.into_any(),
-                Some(Ok(list)) => {
-                    view! {
-                        <ul class="tree">
-                            {list
-                                .into_iter()
-                                .map(|db| {
-                                    let note = if db.is_template {
-                                        Some(t("樣板").to_owned())
-                                    } else if !db.can_connect {
-                                        Some(t("無法連入").to_owned())
-                                    } else {
-                                        None
-                                    };
-                                    let link = stored.get_value();
-                                    let children = if db.can_connect { NodeKind::Database } else { NodeKind::Leaf };
-                                    let mut node = NodeData::new(&db.name, "database", children);
-                                    node.note = note;
-                                    node.dim = db.is_template || !db.can_connect;
-                                    node.open = db.name == link.database;
-                                    node.target = Some(ObjectRef {
-                                        link_id: link.id.clone(),
-                                        link_name: link.name.clone(),
-                                        db: link.database.clone(),
-                                        kind: "database".into(),
-                                        oid: db.oid,
-                                        name: db.name,
-                                    });
-                                    view! { <TreeNode link=link node=node depth=0 current_db=current_db /> }
-                                })
-                                .collect_view()}
-                            <TreeNode link=stored.get_value() node=roles.clone() depth=0 current_db=current_db />
-                            <TreeNode link=stored.get_value() node=tablespaces.clone() depth=0 current_db=current_db />
-                        </ul>
-                    }
-                        .into_any()
-                }
-            }}
+            <Branch link=stored children=children loading=loading depth=0 current_db=current_db />
         </div>
     }
 }

@@ -14,6 +14,7 @@ mod palette;
 mod plan_view;
 mod sidebar;
 mod sql_tab;
+mod stats_view;
 mod structure_view;
 pub mod ssh_section;
 mod transfer_view;
@@ -124,6 +125,8 @@ pub struct Ws {
     pub palette: RwSignal<bool>,
     /// 側欄最近展開的連線與資料庫
     pub tree_db: RwSignal<Option<(String, String)>>,
+    /// 剛變動過物件的連線，後面是遞增的序號
+    pub changed: RwSignal<(String, u32)>,
     /// 連線側欄是否展開
     pub sidebar: RwSignal<bool>,
     pub request: RwSignal<Option<SideRequest>>,
@@ -141,9 +144,20 @@ impl Ws {
             command: RwSignal::new(None),
             palette: RwSignal::new(false),
             tree_db: RwSignal::new(None),
+            changed: RwSignal::new((String::new(), 0)),
             sidebar: RwSignal::new(true),
             request: RwSignal::new(None),
             next_tab: StoredValue::new(1),
+        }
+    }
+
+    /// 物件有變動，請物件樹更新
+    pub fn touch(self, link_id: &str) {
+        if self.changed.try_get_untracked().is_some() {
+            self.changed.update(|(id, serial)| {
+                *id = link_id.to_owned();
+                *serial += 1;
+            });
         }
     }
 

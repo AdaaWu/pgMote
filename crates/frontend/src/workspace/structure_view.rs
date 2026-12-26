@@ -7,6 +7,7 @@ use pgmote_shared::{ApiError, ProfileColumn, ProfileIndex, ProfileRef, TableProf
 use super::{
     ObjectRef, Ws,
     flow::{Flow, FlowItem, FlowSide},
+    ops_view::Jump,
 };
 use crate::{
     api,
@@ -48,7 +49,15 @@ fn fact(value: String, label: &'static str) -> impl IntoView {
     }
 }
 
-fn column_row(column: ProfileColumn, foreign: Option<String>) -> impl IntoView {
+fn column_row(column: ProfileColumn, foreign: Option<String>, jump: Option<RwSignal<Option<Jump>>>) -> impl IntoView {
+    let name = StoredValue::new(column.name.clone());
+    let action = move |jump: RwSignal<Option<Jump>>, action: &'static str, icon: &'static str, label: &'static str| {
+        view! {
+            <button class="icon-btn" title=label aria-label=label on:click=move |_| jump.set(Some(Jump { action, column: Some(name.get_value()) }))>
+                <Icon name=icon />
+            </button>
+        }
+    };
     let extra = match (&column.generated, column.identity) {
         (Some(expression), _) => tf("計算欄位：{0}", &[expression]),
         (None, true) => t("自動編號").to_owned(),
@@ -78,6 +87,17 @@ fn column_row(column: ProfileColumn, foreign: Option<String>) -> impl IntoView {
             </td>
             <td class="mono wrap">{extra}</td>
             <td class="wrap">{column.comment}</td>
+            {jump
+                .map(|jump| {
+                    view! {
+                        <td>
+                            <span class="cell-actions">
+                                {action(jump, "alter_column", "edit", t("修改欄位"))}
+                                {action(jump, "drop_column", "trash", t("刪除欄位"))}
+                            </span>
+                        </td>
+                    }
+                })}
         </tr>
     }
 }
@@ -153,7 +173,13 @@ fn relations(object: &ObjectRef, references: Vec<ProfileRef>, referenced_by: Vec
 }
 
 #[component]
-pub fn StructureView(object: ObjectRef) -> impl IntoView {
+pub fn StructureView(
+    object: ObjectRef,
+    /// 點了欄位的操作時，請物件分頁切到對應的表單
+    jump: RwSignal<Option<Jump>>,
+) -> impl IntoView {
+    // 具體化檢視的欄位由查詢決定，不能個別修改
+    let jump = (object.kind == "table").then_some(jump);
     let found = RwSignal::new(None::<TableProfile>);
     let error = RwSignal::new(None::<ApiError>);
     let path = format!("/api/links/{}/db/{}/tables/{}/profile", api::enc(&object.link_id), api::enc(&object.db), object.oid);
@@ -175,7 +201,6 @@ pub fn StructureView(object: ObjectRef) -> impl IntoView {
                 Some(profile) => {
                     let stat = profile.stat.clone();
                     let reads = stat.seq_scans + stat.index_scans;
-                    let by_index = if reads > 0 { format!("{:.0}%", 100.0 * stat.index_scans as f64 / reads as f64) } else { "—".into() };
                     let (columns, indexes) = (profile.columns.clone(), profile.indexes.clone());
                     let (references, referenced_by) = (profile.references.clone(), profile.referenced_by.clone());
                     let points_to = references.clone();
@@ -196,7 +221,6 @@ pub fn StructureView(object: ObjectRef) -> impl IntoView {
                             {fact(number(stat.rows.unwrap_or(stat.live_rows)), t("列數（估計）"))}
                             {fact(number(stat.dead_rows), t("待清理的列"))}
                             {fact(number(reads), t("讀取次數"))}
-                            {fact(by_index, t("走索引的比例"))}
                         </div>
                         <p class="muted">
                             {t("上次清理：")} {stat.last_vacuum.as_deref().map_or_else(|| t("還沒有").to_owned(), local_time)}
@@ -205,7 +229,18 @@ pub fn StructureView(object: ObjectRef) -> impl IntoView {
                         </p>
                         <h2>{t("外鍵關聯")}</h2>
                         {object.with_value(|object| relations(object, references, referenced_by))}
-                        <h2>{t("欄位")} <span class="tree-count">{column_count}</span></h2>
+                        <div class="section-head">
+                            <h2>{t("欄位")} <span class="tree-count">{column_count}</span></h2>
+                            {jump
+                                .map(|jump| {
+                                    view! {
+                                        <button class="btn small" on:click=move |_| jump.set(Some(Jump { action: "add_column", column: None }))>
+                                            <Icon name="add" />
+                                            {t("新增欄位")}
+                                        </button>
+                                    }
+                                })}
+                        </div>
                         <div class="table-wrap">
                             <table class="data">
                                 <thead>
@@ -215,6 +250,7 @@ pub fn StructureView(object: ObjectRef) -> impl IntoView {
                                         <th>{t("限制")}</th>
                                         <th>{t("預設值")}</th>
                                         <th>{t("備註")}</th>
+                                        {jump.map(|_| view! { <th><span class="sr-only">{t("操作")}</span></th> })}
                                     </tr>
                                 </thead>
                                 <tbody>
@@ -222,13 +258,24 @@ pub fn StructureView(object: ObjectRef) -> impl IntoView {
                                         .into_iter()
                                         .map(|column| {
                                             let to = foreign(&column.name);
-                                            column_row(column, to)
+                                            column_row(column, to, jump)
                                         })
                                         .collect_view()}
                                 </tbody>
                             </table>
                         </div>
-                        <h2>{t("索引")} <span class="tree-count">{index_count}</span></h2>
+                        <div class="section-head">
+                            <h2>{t("索引")} <span class="tree-count">{index_count}</span></h2>
+                            {jump
+                                .map(|jump| {
+                                    view! {
+                                        <button class="btn small" on:click=move |_| jump.set(Some(Jump { action: "create_index", column: None }))>
+                                            <Icon name="add" />
+                                            {t("新增索引")}
+                                        </button>
+                                    }
+                                })}
+                        </div>
                         {if indexes.is_empty() {
                             view! { <p class="muted">{t("沒有索引，每次查詢都要掃過整張表。")}</p> }.into_any()
                         } else {

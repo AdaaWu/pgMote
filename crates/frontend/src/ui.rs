@@ -243,6 +243,64 @@ pub fn DiagnosisView(diagnosis: Diagnosis) -> impl IntoView {
     }
 }
 
+/// 按鈕加下拉清單，選了一項就收起來
+#[component]
+pub fn Menu(
+    label: &'static str,
+    icon: &'static str,
+    /// 代號與顯示的文字
+    items: Vec<(&'static str, &'static str)>,
+    on_pick: Callback<&'static str>,
+) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let outside = window_event_listener(leptos::ev::mousedown, move |_| open.set(false));
+    on_cleanup(move || outside.remove());
+    let items = StoredValue::new(items);
+    view! {
+        <div
+            class="menu-anchor"
+            on:mousedown=|event| event.stop_propagation()
+            on:keydown=move |event| {
+                if event.key() == "Escape" {
+                    open.set(false);
+                }
+            }
+        >
+            <button
+                class="btn small"
+                aria-haspopup="menu"
+                aria-expanded=move || open.get().to_string()
+                on:click=move |_| open.update(|value| *value = !*value)
+            >
+                <crate::icons::Icon name=icon />
+                {label}
+            </button>
+            <Show when=move || open.get()>
+                <div class="menu" role="menu">
+                    {items
+                        .get_value()
+                        .into_iter()
+                        .map(|(value, text)| {
+                            view! {
+                                <button
+                                    class="menu-item"
+                                    role="menuitem"
+                                    on:click=move |_| {
+                                        open.set(false);
+                                        on_pick.run(value);
+                                    }
+                                >
+                                    {text}
+                                </button>
+                            }
+                        })
+                        .collect_view()}
+                </div>
+            </Show>
+        </div>
+    }
+}
+
 /// 讓瀏覽器把文字存成檔案
 pub fn download(name: &str, mime: &str, text: &str) {
     use wasm_bindgen::JsCast;

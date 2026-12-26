@@ -1466,6 +1466,15 @@ ul.plain {
   opacity: 1;
 }
 
+.tree-filter {
+  padding: 2px 8px 4px;
+}
+
+.tree-filter input {
+  width: 100%;
+  padding: 4px 8px;
+}
+
 .tree-msg {
   padding: 2px 8px;
   margin: 0;
@@ -3014,6 +3023,79 @@ input.terminal-input {
   border-radius: 3px;
 }
 
+.section-head {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cell-actions {
+  display: flex;
+  gap: 2px;
+}
+
+/* 統計分頁：一組一張卡，標籤靠左、數字靠右對齊 */
+.stat-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 14px;
+  align-items: start;
+  margin: 14px 0;
+}
+
+.stat-card {
+  padding: 12px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+
+.stat-card h3 {
+  margin: 0 0 6px;
+}
+
+.stat-card dl {
+  margin: 0;
+}
+
+.stat-card dl > div {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  padding: 5px 0;
+  border-top: 1px solid var(--line);
+}
+
+.stat-card dt {
+  color: var(--muted);
+}
+
+.stat-card dd {
+  flex: none;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.meter {
+  display: block;
+  height: 6px;
+  margin: 6px 0;
+  overflow: hidden;
+  background: var(--surface-2);
+  border-radius: 3px;
+}
+
+.meter > span {
+  display: block;
+  height: 100%;
+  background: var(--data);
+}
+
+.meter.warn > span {
+  background: var(--warn);
+}
+
 .bar-cell {
   display: flex;
   gap: 8px;
@@ -3592,9 +3674,21 @@ table.data td.wrap {
 /* 物件操作：左邊選動作、右邊填表單 */
 .ops-panel {
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
   gap: 20px;
-  align-items: start;
+  height: 100%;
+}
+
+/* 左右各自捲動，選了下面的操作也看得到表單 */
+.op-nav,
+.op-panel {
+  overflow-y: auto;
+}
+
+.op-panel {
+  align-self: start;
+  max-height: 100%;
 }
 
 .op-group {

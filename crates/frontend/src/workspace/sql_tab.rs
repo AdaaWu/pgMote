@@ -102,6 +102,12 @@ fn tx_label(tx: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// 語句可能新增、修改或刪除物件，執行後物件樹要更新
+fn changes_objects(sql: &str) -> bool {
+    let upper = sql.to_uppercase();
+    upper.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|word| matches!(word, "CREATE" | "ALTER" | "DROP" | "RENAME" | "COMMENT"))
+}
+
 fn confirm(message: &str) -> bool {
     web_sys::window().and_then(|w| w.confirm_with_message(message).ok()).unwrap_or(false)
 }
@@ -237,6 +243,9 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                         ExecEvent::RolledBack => {}
                         ExecEvent::End { elapsed_ms, tx: state } => {
                             elapsed.set(Some(elapsed_ms));
+                            if state == "idle" && ran_sql.try_with_value(|sql| changes_objects(sql)) == Some(true) {
+                                ws.touch(&sql.with_value(|s| s.link_id.clone()));
+                            }
                             tx.set(state);
                         }
                     }
@@ -259,6 +268,9 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
             match api::post::<_, TxResult>(&format!("{}/tx", base()), &TxRequest { action: action.into() }).await {
                 Ok(result) => {
                     tx.set(result.tx);
+                    if action == "commit" {
+                        ws.touch(&sql.with_value(|s| s.link_id.clone()));
+                    }
                     note(Note::Info(if action == "commit" { t("已提交").into() } else { t("已復原").into() }));
                 }
                 Err(e) => note(Note::Error {

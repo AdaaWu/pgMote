@@ -613,5 +613,11 @@ pub async fn definition_of(
     let Some(mut found) = found else { return Ok(None) };
     found.sql.push_str(&grants(client, kind, oid, &found.qualified_name).await?);
     found.sql.push_str(&security_labels(client, kind, oid).await?);
+    // 語句裡一律加引號，畫面標題顯示原本的名稱
+    if matches!(kind, Kind::Database | Kind::Role)
+        && let Some(name) = found.qualified_name.strip_prefix('"').and_then(|n| n.strip_suffix('"'))
+    {
+        found.qualified_name = name.replace("\"\"", "\"");
+    }
     Ok(Some(found))
 }

@@ -47,7 +47,7 @@ const OBJECT: TourDef = TourDef {
         Step { target: "tree-group-table", title: "展開 schema", body: "展開 public，下面依種類分成「資料表」「檢視」等節點。", act: Act::Click(SCHEMA_CARET) },
         Step { target: "tree-table", title: "展開資料表", body: "展開「資料表」會列出 public 的資料表，右側灰字是估計列數。", act: Act::Click(TABLE_GROUP_CARET) },
         Step { target: "object-table", title: "開啟資料表", body: "點資料表名稱，右側開成物件分頁，上方是它的名稱與種類。從總覽的地圖點方塊也會到這裡。", act: Act::Click(FIRST_TABLE) },
-        Step { target: "object-subtabs", title: "各個分頁", body: "「資料」瀏覽與編輯，「結構」用圖看容量、使用次數、外鍵、欄位與索引，「相依關係」畫出它用到誰、誰用到它，「SQL 定義」是可在空資料庫重放的建立語句。", act: Act::None },
+        Step { target: "object-subtabs", title: "各個分頁", body: "「資料」瀏覽與編輯，「結構」用圖看容量、外鍵、欄位與索引，「統計」看讀寫次數與快取，「相依關係」畫出它用到誰、誰用到它，「SQL 定義」是可在空資料庫重放的建立語句。", act: Act::None },
         Step { target: "object-sub-ops", title: "操作與匯入匯出", body: "「操作」預覽語句後修改物件，「匯入匯出」處理 CSV 或文字檔。", act: Act::None },
     ],
 };
@@ -71,7 +71,7 @@ const OPS: TourDef = TourDef {
     page: "/",
     trigger: Trigger::Seen("[data-tour=\"ops-panel\"]"),
     steps: &[
-        Step { target: "ops-panel", title: "操作分頁", body: "左邊分成「建立」「修改」「維護」「危險操作」四區，點一項，右邊就出現它的表單。", act: Act::Click(OBJECT_OPS_TAB) },
+        Step { target: "ops-panel", title: "操作分頁", body: "左邊依用途分組：「欄位」「建立」「修改」「維護」「進階」「危險操作」，點一項，右邊就出現它的表單。", act: Act::Click(OBJECT_OPS_TAB) },
         Step { target: "ops-alter", title: "改名、擁有者、刪除", body: "「修改」區有「改名」「變更擁有者」「註解」。刪除這類無法復原的動作放在最下面的「危險操作」，用紅字標示。", act: Act::None },
         Step { target: "ops-maintain", title: "維護", body: "「維護」區有「VACUUM 清理」「ANALYZE 更新統計」「REINDEX 重建索引」等；這幾項在背景執行，進度到背景程序頁看。", act: Act::None },
         Step { target: "ops-preview", title: "先預覽再執行", body: "填好欄位按「預覽語句」，先看到實際要跑的 SQL，確認後才出現「確認並執行」；結果會寫入稽核紀錄。", act: Act::None },
@@ -127,11 +127,11 @@ const CREATE: TourDef = TourDef {
     page: "/",
     trigger: Trigger::Seen("[data-tour=\"create-view\"]"),
     steps: &[
-        Step { target: "create-kinds", title: "開啟建立頁", body: "點連線下的「建立」，在目前展開的資料庫建立物件；上方切換「資料表」「索引」「Schema」。", act: Act::Click("[data-tour-node=\"link-create\"]") },
+        Step { target: "create-kinds", title: "開啟建立頁", body: "點連線下的「建立」，在目前展開的資料庫建立物件；上方切換要建立的種類。", act: Act::Click("[data-tour-node=\"link-create\"]") },
         Step { target: "create-columns", title: "建立資料表", body: "選 schema、填名稱，在表格設定每個欄位的名稱、型別、可為 NULL、預設值、主鍵與自動編號，「新增欄位」可加欄。", act: Act::Click("[data-tour-node=\"create-kind-table\"]") },
         Step { target: "create-index-cols", title: "建立索引", body: "選資料表後依點選順序挑欄位，可設唯一、不鎖表建立與索引方法。", act: Act::Click("[data-tour-node=\"create-kind-index\"]") },
         Step { target: "create-schema-owner", title: "建立 Schema", body: "只要填名稱，擁有者可以不填。", act: Act::Click("[data-tour-node=\"create-kind-schema\"]") },
-        Step { target: "create-preview", title: "先預覽再建立", body: "按「預覽語句」先看 SQL，確認後按「確認並建立」；建好後重新整理左側清單就會看到。", act: Act::None },
+        Step { target: "create-preview", title: "先預覽再建立", body: "按「預覽語句」先看 SQL，確認後按「確認並建立」；建好後左側清單會自己更新。", act: Act::None },
     ],
 };
 
