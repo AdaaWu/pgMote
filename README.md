@@ -50,6 +50,7 @@ docker logs pgmote   # 看設定碼
 - `bind`：監聽位址，預設 `127.0.0.1:8432`。監聽非本機位址時必須啟用 TLS。
 - `[tls] mode`：`off`、`self_signed`（首次啟動自動產生自簽憑證）或 `files`（搭配 `cert_file`、`key_file`）。
 - `[tools] bin_dir`：備份還原用的 `pg_dump`、`pg_restore`、`psql` 所在目錄；空白時自動偵測。
+- `[files] quota`：每個帳號的檔案空間上限，預設 `50GiB`。
 
 ## 功能
 
@@ -60,6 +61,7 @@ docker logs pgmote   # 看設定碼
 - 存取規則（pg_hba）檢視與安全套用，同機或經 SSH
 - 背景程序、備份還原、伺服器參數、即時監控、伺服器層操作
 - ERD 關聯圖、結構比對（產生同步腳本）
+- 多人帳號與角色、連線分組與共用、每個帳號自己的檔案空間
 
 完整進度見 `docs/STATUS.md`，資安設計見 `docs/SECURITY.md`。
 
