@@ -261,6 +261,7 @@ pub fn BackupsView() -> impl IntoView {
             scope: scope.get_untracked(),
             database: Some(database.get_untracked()).filter(|d| !d.is_empty()),
             format: format.get_untracked(),
+            folder: None,
             section: Some(section.get_untracked()),
             schemas: csv(&schemas.get_untracked()),
             tables: csv(&tables.get_untracked()),
@@ -297,7 +298,7 @@ pub fn BackupsView() -> impl IntoView {
             Err(e) => return error.set(Some(e)),
         };
         let request = RestoreRequest {
-            name,
+            file: format!("backups/{name}"),
             database: target_db.get_untracked(),
             clean: clean.get_untracked(),
             no_owner: restore_no_owner.get_untracked(),

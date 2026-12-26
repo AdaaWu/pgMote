@@ -13,23 +13,24 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use futures_util::{SinkExt, StreamExt, pin_mut};
+use futures_util::{SinkExt, StreamExt, pin_mut, stream::BoxStream};
 use pgmote_core::{
     connect::{Canceller, Notice},
     ops::OpError,
     tokio_postgres::Client,
     transfer::{self, CopyOptions, Prepared},
 };
-use pgmote_shared::{Empty, QueryExportRequest, QueryExportTicket};
+use pgmote_shared::{Empty, JobInfo, Permission, QueryExportRequest, QueryExportTicket};
 use tokio::sync::mpsc;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     audit,
     jobs::{self, Job, pg_text},
-    auth::{Actor, Owner, SessionId},
+    auth::{Account, Actor, Owner, SessionId},
     crypto,
     error::{ApiErr, ApiJson, ApiResult},
+    files::{self, Space, api::chunks},
     links::Link,
     state::AppState,
 };
@@ -59,6 +60,10 @@ pub struct CopyQuery {
     /// 只檢查設定，不開始匯出
     #[serde(default)]
     check: bool,
+    /// 檔案空間裡的路徑
+    file: Option<String>,
+    #[serde(default)]
+    overwrite: bool,
 }
 
 fn names(list: Option<String>) -> Vec<String> {
@@ -114,7 +119,7 @@ fn copy_error(error: &pgmote_core::tokio_postgres::Error) -> ApiErr {
 }
 
 /// 附件檔名：ASCII 備用名加上 UTF-8 原名
-fn disposition(name: &str) -> HeaderValue {
+pub fn disposition(name: &str) -> HeaderValue {
     let ascii: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || ".-_".contains(c) { c } else { '_' }).collect();
     let encoded: String = name
         .bytes()
@@ -146,6 +151,58 @@ pub async fn export(
     }
     let format = format_name(&options);
     download(&state, owner, who, &link, &db, Source { client, notices, canceller }, prepared, format).await
+}
+
+/// 寫完才出現在目的地
+pub async fn export_to_file(
+    State(state): State<AppState>,
+    Extension(Owner(owner)): Extension<Owner>,
+    Extension(account): Extension<Account>,
+    Extension(who): Extension<Actor>,
+    Path((lid, db, oid)): Path<(String, String, u32)>,
+    Query(query): Query<CopyQuery>,
+) -> ApiResult<(StatusCode, Json<JobInfo>)> {
+    let link = state.links.get(&owner, &lid)?;
+    let file = query.file.clone().unwrap_or_default();
+    let overwrite = query.overwrite;
+    let space = Space::open(&state.config, account.id)?;
+    let target = space.target("file", &file, overwrite)?;
+    let connected = jobs::dedicated(&link, &db).await?;
+    let canceller = connected.canceller();
+    let notices = connected.notices;
+    let client = connected.client;
+    let options = query.options();
+    let prepared = transfer::export(&client, oid, &options).await.map_err(op_error)?.ok_or_else(ApiErr::not_found)?;
+    client.prepare(&prepared.sql).await.map_err(|e| ApiErr::pg(&e))?;
+    let mut incoming = space.incoming().await?;
+    let title = format!("匯出 {} · {}", prepared.name, format_name(&options));
+    let job = state.jobs.start(owner, "export", title, &link, &db, jobs::Stop::Pg(Box::new(canceller)))?;
+    job.pump(notices);
+    let info = job.info();
+    let link_name = link.info.name.clone();
+    tokio::spawn(async move {
+        let result: ApiResult<u64> = async {
+            let stream = client.copy_out(prepared.sql.as_str()).await.map_err(|e| copy_error(&e))?;
+            pin_mut!(stream);
+            while let Some(chunk) = stream.next().await {
+                incoming.write(&chunk.map_err(|e| copy_error(&e))?).await?;
+            }
+            incoming.finish(&target, overwrite).await
+        }
+        .await;
+        let ok = result.is_ok();
+        job.finish(result.map(|_| format!("已寫入 {file}")).map_err(|e| failure(&e)));
+        let target = format!("{} · {} @ {db} → {file}", prepared.name, format_name(&options));
+        audit::record(&state, "data.exported", ok, who, Some(link_name), Some(target)).await;
+    });
+    Ok((StatusCode::ACCEPTED, Json(info)))
+}
+
+fn failure(error: &ApiErr) -> String {
+    match &error.body.server_message {
+        Some(detail) => format!("{}：{detail}", error.body.message),
+        None => error.body.message.clone(),
+    }
 }
 
 /// 等待下載的查詢匯出
@@ -315,12 +372,25 @@ async fn download(
 pub async fn import(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
+    Extension(account): Extension<Account>,
     Extension(who): Extension<Actor>,
     Path((lid, db, oid)): Path<(String, String, u32)>,
     Query(query): Query<CopyQuery>,
     body: Body,
 ) -> ApiResult<Json<Imported>> {
     let link = state.links.get(&owner, &lid)?;
+    let (mut stream, limit): (BoxStream<'static, Result<Bytes, ApiErr>>, usize) = match &query.file {
+        Some(path) => {
+            account.require(Permission::Files)?;
+            let path = Space::open(&state.config, account.id)?.file("file", path)?;
+            let file = tokio::fs::File::open(path).await.map_err(files::io_error)?;
+            (chunks(file).map(|chunk| chunk.map_err(files::io_error)).boxed(), usize::MAX)
+        }
+        None => {
+            let broken = |_| ApiErr::new(StatusCode::BAD_REQUEST, "upload_failed", "檔案上傳中斷");
+            (body.into_data_stream().map(move |chunk| chunk.map_err(broken)).boxed(), state.config.import_body_limit)
+        }
+    };
     let connected = jobs::dedicated(&link, &db).await?;
     let canceller = connected.canceller();
     let notices = connected.notices;
@@ -328,15 +398,13 @@ pub async fn import(
     let prepared = transfer::import(&client, oid, &query.options()).await.map_err(op_error)?.ok_or_else(ApiErr::not_found)?;
     let job = state.jobs.start(owner, "import", format!("匯入 {}", prepared.name), &link, &db, jobs::Stop::Pg(Box::new(canceller)))?;
     job.pump(notices);
-    let limit = state.config.import_body_limit;
     let result: Result<u64, ApiErr> = async {
         let sink = client.copy_in::<_, Bytes>(prepared.sql.as_str()).await.map_err(|e| copy_error(&e))?;
         pin_mut!(sink);
-        let mut stream = body.into_data_stream();
         let mut total = 0_usize;
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| ApiErr::new(StatusCode::BAD_REQUEST, "upload_failed", "檔案上傳中斷"))?;
-            total += chunk.len();
+            let chunk = chunk?;
+            total = total.saturating_add(chunk.len());
             if total > limit {
                 // 不呼叫 finish 就丟棄，COPY 會被中止，整批不寫入
                 return Err(ApiErr::new(StatusCode::PAYLOAD_TOO_LARGE, "body_too_large", "檔案超過匯入上限"));
@@ -348,7 +416,7 @@ pub async fn import(
     .await;
     match &result {
         Ok(rows) => job.finish(Ok(format!("已匯入 {rows} 列"))),
-        Err(e) => job.finish(Err(e.body.message.clone() + e.body.server_message.as_deref().map(|m| format!("：{m}")).unwrap_or_default().as_str())),
+        Err(e) => job.finish(Err(failure(e))),
     }
     let target = match &result {
         Ok(rows) => format!("{} · {rows} 列 @ {db}", prepared.name),

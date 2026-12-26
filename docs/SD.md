@@ -2914,10 +2914,10 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 
 **用途**：每個帳號在伺服器上有一塊自己的檔案空間，放備份、匯入匯出的資料與 SQL 檔。
 
-**153 Response (200)**：資料夾在前，依名稱排序；`path` 空白代表最上層。
+**153 Response (200)**：資料夾在前，依名稱排序；`path` 空白代表最上層。畫面用 `quota` 與 `upload_limit` 在上傳前先擋下太大的檔案。
 
 ```json
-{ "path": "backups/每日", "used": 1048576, "quota": 53687091200,
+{ "path": "backups/每日", "used": 1048576, "quota": 53687091200, "upload_limit": 1073741824,
   "items": [ { "name": "shop.dump", "dir": false, "size": 1048576, "modified_at": "2026-12-26T08:00:00Z" } ] }
 ```
 

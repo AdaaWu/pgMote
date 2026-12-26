@@ -100,6 +100,8 @@ pub enum Permission {
     ServerOps,
     #[serde(rename = "backup")]
     Backup,
+    #[serde(rename = "files")]
+    Files,
     #[serde(rename = "terminal")]
     Terminal,
     #[serde(rename = "debugger")]
@@ -107,7 +109,7 @@ pub enum Permission {
 }
 
 impl Permission {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::UsersManage,
         Self::AuditView,
         Self::ConnectionsManage,
@@ -116,6 +118,7 @@ impl Permission {
         Self::HbaApply,
         Self::ServerOps,
         Self::Backup,
+        Self::Files,
         Self::Terminal,
         Self::Debugger,
     ];
@@ -131,6 +134,7 @@ impl Permission {
             Self::HbaApply => "修改存取規則檔與遠端設定檔",
             Self::ServerOps => "修改伺服器參數、重載、終止 session",
             Self::Backup => "備份與還原",
+            Self::Files => "使用伺服器上的檔案空間",
             Self::Terminal => "使用網頁版 psql",
             Self::Debugger => "使用預存程序除錯器",
         }
@@ -2543,8 +2547,52 @@ pub struct ToolInfo {
     pub version: Option<String>,
 }
 
+/// 檔案空間的名稱規則
+pub fn file_name_ok(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    // Windows 的保留名稱，任何副檔名都不能用
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || stem.strip_prefix("COM").or(stem.strip_prefix("LPT")).is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit());
+    (1..=200).contains(&name.len())
+        && !reserved
+        && !name.starts_with(['.', ' '])
+        && !name.ends_with(['.', ' '])
+        && name.chars().all(|c| c.is_alphanumeric() || " .-_()".contains(c))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub dir: bool,
+    pub size: u64,
+    pub modified_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileList {
+    /// 空白代表最上層
+    pub path: String,
+    /// 單位是位元組
+    pub used: u64,
+    pub quota: u64,
+    pub upload_limit: u64,
+    pub items: Vec<FileEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileMkdir {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileRename {
+    pub from: String,
+    pub to: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackupFile {
+    /// 相對於備份資料夾的路徑
     pub name: String,
     pub size: u64,
     pub modified_at: String,
@@ -2557,6 +2605,8 @@ pub struct BackupRequest {
     pub database: Option<String>,
     /// custom、plain、tar
     pub format: String,
+    /// 檔案空間裡的資料夾，沒給就是備份資料夾
+    pub folder: Option<String>,
     /// all、schema、data、statistics，或用逗號組合的 pre-data、data、post-data
     pub section: Option<String>,
     #[serde(default)]
@@ -2596,7 +2646,8 @@ pub struct BackupRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestoreRequest {
-    pub name: String,
+    /// 檔案空間裡的路徑
+    pub file: String,
     pub database: String,
     #[serde(default)]
     pub clean: bool,

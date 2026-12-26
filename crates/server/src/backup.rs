@@ -4,17 +4,16 @@ use std::{
     path::{Path as FsPath, PathBuf},
     process::Stdio,
     sync::Arc,
-    time::{Duration, UNIX_EPOCH},
+    time::Duration,
 };
 
 use axum::{
     Extension, Json,
     body::Body,
     extract::{Path, Query, State},
-    http::{HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
+    http::StatusCode,
+    response::Response,
 };
-use futures_util::StreamExt;
 use pgmote_core::connect::{ConnParams, SslMode};
 use pgmote_shared::{BackupFile, BackupRequest, Empty, Items, JobInfo, RestoreRequest, ToolInfo};
 use serde::Deserialize;
@@ -27,10 +26,11 @@ use tokio::{
 
 use crate::{
     audit,
-    auth::{Actor, Owner},
+    auth::{Account, Actor, Owner},
     clock,
     config::Config,
     error::{ApiErr, ApiJson, ApiResult},
+    files::{self, Space},
     jobs::{Job, Stop},
     links::Link,
     state::AppState,
@@ -93,22 +93,6 @@ pub async fn tools(State(state): State<AppState>) -> Json<Items<ToolInfo>> {
         items.push(ToolInfo { name: name.into(), path: path.map(|p| p.display().to_string()), version });
     }
     Json(Items { items })
-}
-
-fn backup_dir(config: &Config) -> ApiResult<PathBuf> {
-    let dir = config.data_dir.join("backups");
-    std::fs::create_dir_all(&dir).map_err(ApiErr::internal)?;
-    storage::tighten(&dir, 0o700).map_err(ApiErr::internal)?;
-    Ok(dir)
-}
-
-/// 檔名只允許英數、點、減號、底線，不可是 . 開頭
-fn name_ok(name: &str) -> ApiResult<&str> {
-    let ok = !name.is_empty()
-        && name.len() <= 200
-        && !name.starts_with('.')
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b));
-    if ok { Ok(name) } else { Err(ApiErr::field("name", "檔名只能有英數、點、減號、底線，且不可以點開頭")) }
 }
 
 /// 檔名只留英數、減號、底線；全是其他文字時用固定名稱
@@ -495,6 +479,7 @@ fn start_job(state: &AppState, owner: [u8; 32], kind: &'static str, title: Strin
 pub async fn backup(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
+    Extension(account): Extension<Account>,
     Extension(who): Extension<Actor>,
     Path(lid): Path<String>,
     ApiJson(request): ApiJson<BackupRequest>,
@@ -558,20 +543,23 @@ pub async fn backup(
     if !matches!(request.scope.as_str(), "database" | "server") && section != "all" {
         return Err(ApiErr::field("section", "全域物件備份沒有結構與資料之分"));
     }
+    let folder = request.folder.as_deref().unwrap_or(files::BACKUPS);
+    files::reach(&account, folder)?;
     let path = tool(&state.config, tool_name)?;
-    let dir = backup_dir(&state.config)?;
+    let space = Space::open(&state.config, account.id)?;
+    let dir = space.folder("folder", folder)?;
+    space.room().await?;
     let stamp = clock::now().replace([':', '-'], "").replace('T', "-").trim_end_matches('Z').to_owned();
     let label = if request.scope == "database" { safe_part(&database) } else { request.scope.clone() };
     // 同一秒內的多份備份靠隨機尾碼區分
     let suffix = crate::crypto::b64url(&crate::crypto::random_bytes::<3>()).replace(['-', '_'], "x");
     let file_name = format!("{}-{label}-{stamp}-{suffix}.{ext}", safe_part(&link.info.name));
     let target = dir.join(&file_name);
-    if target.exists() {
-        return Err(ApiErr::conflict("同名備份檔已存在，請稍後再試"));
-    }
+    let place = if folder.is_empty() { file_name.clone() } else { format!("{folder}/{file_name}") };
 
     let params = link.params.with_database(&database);
-    let (env, temps, forward) = tool_env(&params, &dir)?;
+    let (env, temps, forward) = tool_env(&params, &space.partial_dir())?;
+    let partial = space.partial()?;
     let mut command = Command::new(&path);
     command.env_clear();
     for key in ["PATH", "HOME", "LANG", "SYSTEMROOT", "TEMP", "TMP"] {
@@ -580,7 +568,7 @@ pub async fn backup(
         }
     }
     command.envs(env);
-    command.arg("--verbose").arg("--file").arg(&target);
+    command.arg("--verbose").arg("--file").arg(&partial);
     match tool_name {
         "pg_dump" => {
             command.arg(format!("--format={}", &request.format[..1])).arg("--dbname").arg(dbname(&database));
@@ -632,17 +620,23 @@ pub async fn backup(
     let info = job.info();
     let link_name = link.info.name.clone();
     tokio::spawn(async move {
-        let result = run_tool(&job, &notify, command, None).await;
+        let written = tokio::select! {
+            result = run_tool(&job, &notify, command, None) => result,
+            error = space.overflow() => Err(error.body.message),
+        };
         drop(forward);
         for temp in temps {
             let _ = std::fs::remove_file(temp);
         }
-        if result.is_err() {
-            let _ = std::fs::remove_file(&target);
-        }
+        let result = match written {
+            Ok(()) => space.place(&partial, &target, false).await.map_err(|e| e.body.message),
+            Err(e) => Err(e),
+        };
+        // 成功時已經搬走，這裡找不到檔案
+        let _ = std::fs::remove_file(&partial);
         let ok = result.is_ok();
-        job.finish(result.map(|_| format!("已寫入 {file_name}")));
-        audit::record(&state, "backup.created", ok, who, Some(link_name), Some(format!("{} {file_name}", request.scope))).await;
+        job.finish(result.map(|_| format!("已寫入 {place}")));
+        audit::record(&state, "backup.created", ok, who, Some(link_name), Some(format!("{} {place}", request.scope))).await;
     });
     Ok((StatusCode::ACCEPTED, Json(info)))
 }
@@ -650,12 +644,16 @@ pub async fn backup(
 pub async fn restore(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
+    Extension(account): Extension<Account>,
     Extension(who): Extension<Actor>,
     Path(lid): Path<String>,
     ApiJson(request): ApiJson<RestoreRequest>,
 ) -> ApiResult<(StatusCode, Json<JobInfo>)> {
     let link = state.links.get(&owner, &lid)?;
-    let name = name_ok(&request.name)?.to_owned();
+    let name = request.file.clone();
+    files::reach(&account, &name)?;
+    let space = Space::open(&state.config, account.id)?;
+    let source = space.file("file", &name)?;
     let database = request.database.clone();
     if database.is_empty() || database.len() > 63 || database.contains('\0') {
         return Err(ApiErr::field("database", "資料庫名稱必須是 1 到 63 位元組"));
@@ -684,11 +682,6 @@ pub async fn restore(
             picked.push(name);
         }
     }
-    let dir = backup_dir(&state.config)?;
-    let source = dir.join(&name);
-    if !source.is_file() {
-        return Err(ApiErr::not_found());
-    }
     // 自訂與 tar 格式的檔頭分別是 PGDMP 與 ustar
     let mut head = [0u8; 512];
     let read = {
@@ -697,7 +690,7 @@ pub async fn restore(
     };
     let archive = head[..read.min(5)] == *b"PGDMP" || (read >= 262 && &head[257..262] == b"ustar");
     if !archive && (section != "all" || request.clean || request.no_owner || !extra.is_empty() || !picked.is_empty()) {
-        return Err(ApiErr::field("name", "純文字 SQL 備份只能整份執行，不能選內容、先刪除或設定其他選項"));
+        return Err(ApiErr::field("file", "純文字 SQL 備份只能整份執行，不能選內容、先刪除或設定其他選項"));
     }
     let path = tool(&state.config, if archive { "pg_restore" } else { "psql" })?;
     let old_server = numbers(&link.info.server_version).0 < 17;
@@ -714,7 +707,7 @@ pub async fn restore(
     }
 
     let params = link.params.with_database(&database);
-    let (env, temps, forward) = tool_env(&params, &dir)?;
+    let (env, temps, forward) = tool_env(&params, &space.partial_dir())?;
     let clean = |path: &FsPath| {
         let mut command = Command::new(path);
         command.env_clear();
@@ -776,68 +769,36 @@ pub async fn restore(
     Ok((StatusCode::ACCEPTED, Json(info)))
 }
 
-pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Items<BackupFile>>> {
-    let dir = backup_dir(&state.config)?;
-    let mut items: Vec<BackupFile> = std::fs::read_dir(&dir)
-        .map_err(ApiErr::internal)?
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let meta = entry.metadata().ok().filter(|m| m.is_file())?;
-            name_ok(&name).ok()?;
-            let secs = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_secs();
-            Some(BackupFile { name, size: meta.len(), modified_at: clock::format(secs) })
-        })
-        .collect();
+pub async fn list(State(state): State<AppState>, Extension(account): Extension<Account>) -> ApiResult<Json<Items<BackupFile>>> {
+    let space = Space::open(&state.config, account.id)?;
+    let mut items = Vec::new();
+    for (name, meta) in space.files_under(files::BACKUPS)? {
+        items.push(BackupFile { name, size: meta.len(), modified_at: files::modified(&meta) });
+    }
     items.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
     Ok(Json(Items { items }))
 }
 
-pub async fn download(State(state): State<AppState>, Path(name): Path<String>) -> ApiResult<Response> {
-    let name = name_ok(&name)?.to_owned();
-    let path = backup_dir(&state.config)?.join(&name);
-    let file = tokio::fs::File::open(&path).await.map_err(|_| ApiErr::not_found())?;
-    let stream = tokio_util_stream(file);
-    let mut response = Body::from_stream(stream).into_response();
-    let headers = response.headers_mut();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/octet-stream"));
-    headers.insert(
-        header::CONTENT_DISPOSITION,
-        HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")).map_err(ApiErr::internal)?,
-    );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    Ok(response)
-}
-
-/// 把檔案切成區塊串流
-fn tokio_util_stream(file: tokio::fs::File) -> impl futures_util::Stream<Item = std::io::Result<Vec<u8>>> {
-    futures_util::stream::unfold(file, |mut file| async move {
-        use tokio::io::AsyncReadExt;
-        let mut buffer = vec![0u8; 64 * 1024];
-        match file.read(&mut buffer).await {
-            Ok(0) => None,
-            Ok(n) => {
-                buffer.truncate(n);
-                Some((Ok(buffer), file))
-            }
-            Err(e) => Some((Err(e), file)),
-        }
-    })
+pub async fn download(
+    State(state): State<AppState>,
+    Extension(account): Extension<Account>,
+    Path(name): Path<String>,
+) -> ApiResult<Response> {
+    let space = Space::open(&state.config, account.id)?;
+    files::api::attachment(&space.file("name", &format!("{}/{name}", files::BACKUPS))?).await
 }
 
 pub async fn remove(
     State(state): State<AppState>,
+    Extension(account): Extension<Account>,
     Extension(who): Extension<Actor>,
     Path(name): Path<String>,
 ) -> ApiResult<Json<Empty>> {
-    let name = name_ok(&name)?.to_owned();
-    let path = backup_dir(&state.config)?.join(&name);
-    if !path.is_file() {
-        return Err(ApiErr::not_found());
-    }
+    let space = Space::open(&state.config, account.id)?;
+    let path = space.file("name", &format!("{}/{name}", files::BACKUPS))?;
     let result = std::fs::remove_file(&path);
     audit::record(&state, "backup.deleted", result.is_ok(), who, None, Some(name)).await;
-    result.map_err(ApiErr::internal)?;
+    result.map_err(files::io_error)?;
     Ok(Json(Empty {}))
 }
 
@@ -848,45 +809,12 @@ pub struct UploadQuery {
 
 pub async fn upload(
     State(state): State<AppState>,
+    Extension(account): Extension<Account>,
     Query(query): Query<UploadQuery>,
     body: Body,
 ) -> ApiResult<(StatusCode, Json<BackupFile>)> {
-    let name = name_ok(&query.name)?.to_owned();
-    let dir = backup_dir(&state.config)?;
-    let path = dir.join(&name);
-    let partial = dir.join(format!(".part-{}", crate::crypto::b64url(&crate::crypto::random_bytes::<12>())));
-    let mut options = tokio::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = options.open(&partial).await.map_err(ApiErr::internal)?;
-    let limit = state.config.import_body_limit;
-    let mut total = 0usize;
-    let mut stream = body.into_data_stream();
-    let written: ApiResult<()> = async {
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(|_| ApiErr::new(StatusCode::BAD_REQUEST, "upload_failed", "檔案上傳中斷"))?;
-            total += chunk.len();
-            if total > limit {
-                return Err(ApiErr::new(StatusCode::PAYLOAD_TOO_LARGE, "body_too_large", "檔案超過上傳上限"));
-            }
-            file.write_all(&chunk).await.map_err(ApiErr::internal)?;
-        }
-        file.flush().await.map_err(ApiErr::internal)?;
-        file.sync_all().await.map_err(ApiErr::internal)?;
-        Ok(())
-    }
-    .await;
-    drop(file);
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&partial);
-        return Err(e);
-    }
-    // 不覆蓋既有檔案
-    if path.exists() {
-        let _ = std::fs::remove_file(&partial);
-        return Err(ApiErr::conflict("同名備份檔已存在"));
-    }
-    std::fs::rename(&partial, &path).map_err(ApiErr::internal)?;
-    Ok((StatusCode::CREATED, Json(BackupFile { name, size: total as u64, modified_at: clock::now() })))
+    let space = Space::open(&state.config, account.id)?;
+    let target = space.target("name", &files::api::join(files::BACKUPS, &query.name)?, false)?;
+    let entry = files::api::receive(&state, &space, &target, false, body).await?;
+    Ok((StatusCode::CREATED, Json(BackupFile { name: entry.name, size: entry.size, modified_at: entry.modified_at })))
 }

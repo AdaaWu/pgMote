@@ -15,7 +15,7 @@ use crate::{
     clock,
     crypto::Key,
     error::{ApiErr, ApiJson, ApiResult, Fields},
-    shares,
+    files, shares,
     state::AppState,
 };
 
@@ -277,7 +277,7 @@ pub async fn delete(
     if id == account.id {
         return Err(ApiErr::conflict("不能刪除自己"));
     }
-    let (target, gone) = state
+    let (target, username, gone) = state
         .store
         .call(move |conn| {
             let tx = conn.transaction()?;
@@ -301,9 +301,9 @@ pub async fn delete(
             tx.commit()?;
             let target = match heir {
                 Some(user) => format!("{} → {}", old.username, user.username),
-                None => old.username,
+                None => old.username.clone(),
             };
-            Ok(Ok((target, gone)))
+            Ok(Ok((target, old.username, gone)))
         })
         .await??;
 
@@ -311,6 +311,10 @@ pub async fn delete(
     // 一起刪掉的連線可能正被別人共用
     for (connection, name) in gone {
         state.revoke_connection(connection, &name, |_| false);
+    }
+    // 帳號已經刪掉，失敗時檔案留在原處
+    if let Err(e) = files::hand_over(&state.config, id, &username, request.transfer_to) {
+        eprintln!("帳號 {username} 的檔案沒有處理完：{e}");
     }
     audit::record(&state, "user.deleted", true, who, None, Some(target)).await;
     Ok(Json(IdResponse { id }))

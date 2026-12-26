@@ -71,6 +71,7 @@ fn rule(method: &Method, route: &str) -> Option<Rule> {
         ("GET", "/links/{lid}/db/{db}/erd") => Login,
         ("POST", "/links/{lid}/db/{db}/erd/sql" | "/links/{lid}/db/{db}/erd/apply") => Login,
         ("GET", "/links/{lid}/db/{db}/tables/{oid}/export") => Login,
+        // 匯入檔案空間裡的檔案時另外檢查
         ("POST", "/links/{lid}/db/{db}/tables/{oid}/import" | "/links/{lid}/db/{db}/query-exports") => Login,
         ("GET", "/query-exports/{id}") => Login,
 
@@ -90,6 +91,11 @@ fn rule(method: &Method, route: &str) -> Option<Rule> {
         ("POST", "/links/{lid}/db/{db}/debug" | "/debug/{id}/command") => Needs(Debugger),
         ("GET" | "DELETE", "/debug/{id}") => Needs(Debugger),
 
+        ("GET" | "DELETE", "/files") | ("GET", "/files/download") => Needs(Files),
+        ("POST", "/files/upload" | "/files/mkdir" | "/files/rename") => Needs(Files),
+        ("POST", "/links/{lid}/db/{db}/tables/{oid}/export") => Needs(Files),
+
+        // 只碰得到備份資料夾；其他位置在端點裡另外檢查
         ("GET" | "POST", "/backups") | ("GET" | "DELETE", "/backups/{name}") => Needs(Backup),
         ("POST", "/links/{lid}/backup" | "/links/{lid}/restore") => Needs(Backup),
 

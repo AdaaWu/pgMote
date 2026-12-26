@@ -8,10 +8,11 @@ use crate::clock;
 /// 首次設定與 reset-admin 使用的帳號名稱
 pub const ADMIN: &str = "admin";
 
-const DEVELOPER: [Permission; 5] = [
+const DEVELOPER: [Permission; 6] = [
     Permission::ConnectionsManage,
     Permission::ConnectionsShare,
     Permission::Backup,
+    Permission::Files,
     Permission::Terminal,
     Permission::Debugger,
 ];
@@ -92,6 +93,16 @@ pub fn clear_secrets(conn: &Connection) -> rusqlite::Result<()> {
     // 留下 SSH 設定只清憑證；整筆刪掉的話，走通道的連線會改成直接連
     conn.execute("UPDATE ssh_profiles SET secret_enc = x''", [])?;
     Ok(())
+}
+
+/// 首次設定的管理員；已經改名或刪除時用編號最小的管理員
+pub fn admin_id(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id WHERE u.username = ?1 OR r.builtin = 'admin'
+         ORDER BY u.username = ?1 DESC, u.id LIMIT 1",
+        [ADMIN],
+        |row| row.get(0),
+    )
 }
 
 /// 清掉 admin 的密碼並恢復成啟用中的管理員，帳號不在就重建；回傳是否一併清除了已存密文

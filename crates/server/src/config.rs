@@ -37,6 +37,7 @@ pub struct Config {
     pub tools_dir: Option<PathBuf>,
     /// 網頁版 psql 終端機開關，預設關閉
     pub terminal_enabled: bool,
+    pub files_quota: u64,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +55,7 @@ struct RawConfig {
     tls: RawTls,
     tools: RawTools,
     terminal: RawTerminal,
+    files: RawFiles,
 }
 
 #[derive(Deserialize, Default)]
@@ -66,6 +68,18 @@ struct RawTools {
 #[serde(deny_unknown_fields, default)]
 struct RawTerminal {
     enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct RawFiles {
+    quota: String,
+}
+
+impl Default for RawFiles {
+    fn default() -> Self {
+        Self { quota: "50GiB".into() }
+    }
 }
 
 #[derive(Deserialize)]
@@ -91,6 +105,7 @@ impl Default for RawConfig {
             tls: RawTls::default(),
             tools: RawTools::default(),
             terminal: RawTerminal::default(),
+            files: RawFiles::default(),
         }
     }
 }
@@ -195,6 +210,7 @@ impl Config {
             data_dir,
             tools_dir: Some(raw.tools.bin_dir.trim()).filter(|d| !d.is_empty()).map(PathBuf::from),
             terminal_enabled: raw.terminal.enabled,
+            files_quota: parse_size("files.quota", &raw.files.quota)? as u64,
         })
     }
 

@@ -18,6 +18,7 @@ mod data;
 mod ddl_ops;
 mod erd;
 mod error;
+mod files;
 mod groups;
 mod guard;
 mod hba_file;
@@ -122,7 +123,7 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/db/{db}/editable", post(data::editable))
         .route("/links/{lid}/db/{db}/create/preview", post(create::preview))
         .route("/links/{lid}/db/{db}/create/apply", post(create::apply))
-        .route("/links/{lid}/db/{db}/tables/{oid}/export", get(transfer::export))
+        .route("/links/{lid}/db/{db}/tables/{oid}/export", get(transfer::export).post(transfer::export_to_file))
         .route("/links/{lid}/db/{db}/tables/{oid}/import", post(transfer::import))
         .route("/links/{lid}/db/{db}/query-exports", post(transfer::prepare_query_export))
         .route("/query-exports/{id}", get(transfer::query_export))
@@ -147,6 +148,11 @@ fn app(state: AppState) -> Router {
         .route("/debug", get(debugger::api::list))
         .route("/debug/{id}", get(debugger::api::state).delete(debugger::api::close))
         .route("/debug/{id}/command", post(debugger::api::command))
+        .route("/files", get(files::api::list).delete(files::api::remove))
+        .route("/files/download", get(files::api::download))
+        .route("/files/upload", post(files::api::upload))
+        .route("/files/mkdir", post(files::api::mkdir))
+        .route("/files/rename", post(files::api::rename))
         .route("/tools", get(backup::tools))
         .route("/backups", get(backup::list).post(backup::upload))
         .route("/backups/{name}", get(backup::download).delete(backup::remove))
@@ -241,6 +247,7 @@ pub async fn run(config: Config) -> Result<(), String> {
         println!("尚未設定管理員。請開啟上方網址，輸入這組一次性設定碼：\n\n    {}\n", grouped.join("-"));
     }
 
+    files::prepare(&config, &store)?;
     let state = AppState::new(config, store, auth, assets::inline_script_hashes());
     spawn_background(state.clone());
 
