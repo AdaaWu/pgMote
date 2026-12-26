@@ -149,6 +149,14 @@ fn Cell(row: EdRow, index: usize, column: EdColumn, editing: RwSignal<Option<(us
         }
     });
 
+    let is_bool = matches!(column.type_name.as_str(), "boolean" | "bool");
+    let first = NodeRef::<html::Button>::new();
+    Effect::new(move |_| {
+        if let Some(el) = first.get() {
+            let _ = el.focus();
+        }
+    });
+
     view! {
         <td
             class="cell"
@@ -162,7 +170,26 @@ fn Cell(row: EdRow, index: usize, column: EdColumn, editing: RwSignal<Option<(us
             }
         >
             {move || {
-                if editing.get() == Some(here) {
+                if editing.get() == Some(here) && is_bool {
+                    // 查詢結果用 t、f，資料分頁用 true、false；照原本的寫法才不會誤判成有改
+                    let brief = row.with_value(|r| r.current.with_untracked(|v| matches!(v[index].as_deref(), Some("t" | "f"))));
+                    let (yes, no) = if brief { ("t", "f") } else { ("true", "false") };
+                    view! {
+                        <span
+                            class="cell-edit"
+                            on:keydown=move |e: ev::KeyboardEvent| {
+                                if e.key() == "Escape" {
+                                    editing.set(None);
+                                }
+                            }
+                        >
+                            <button class="btn tiny" node_ref=first on:click=move |_| commit(Some(yes.into()))>"true"</button>
+                            <button class="btn tiny" on:click=move |_| commit(Some(no.into()))>"false"</button>
+                            <button class="btn tiny" title=t("設為 NULL") on:click=move |_| commit(None)>"NULL"</button>
+                        </span>
+                    }
+                        .into_any()
+                } else if editing.get() == Some(here) {
                     let initial = row.with_value(|r| r.current.with_untracked(|v| v[index].clone().unwrap_or_default()));
                     view! {
                         <span class="cell-edit">

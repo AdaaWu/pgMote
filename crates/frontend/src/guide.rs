@@ -71,6 +71,7 @@ pub const WORKSPACE: Guide = Guide {
         "臨時連線不會儲存，關閉後要重新填寫",
         "連線側欄右邊的邊線可以拖曳調整寬度，點兩下還原；左上的按鈕可收起",
         "SQL 分頁用 Ctrl+Enter 執行游標所在語句，Ctrl+Shift+Enter 執行全部",
+        "結果表格可拖曳選取，Ctrl+C 複製、Ctrl+Shift+C 連欄名一起複製",
     ],
 };
 

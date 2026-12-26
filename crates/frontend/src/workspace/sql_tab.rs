@@ -737,6 +737,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                         }
                         Some(set) => {
                             let rows = set.rows.clone();
+                            let source = set.rows.clone();
                             let incomplete = set.discarded;
                             view! {
                                 {(incomplete > 0)
@@ -751,6 +752,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                                     <Grid
                                         rows=set.rows.len()
                                         columns=(*set.columns).clone()
+                                        raw=move |(r, c): (usize, usize)| source[r].values.get(c).cloned().flatten().unwrap_or_default()
                                         cell=move |(r, c): (usize, usize)| {
                                             let row = &rows[r];
                                             match row.values.get(c).cloned().flatten() {

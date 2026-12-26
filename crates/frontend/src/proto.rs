@@ -13,7 +13,7 @@ pub fn GridProto() -> impl IntoView {
 
     view! {
         <div class="proto-grid">
-            <Grid rows=ROWS columns=columns cell=|(row, col): (usize, usize)| (format!("r{}:c{}", row + 1, col), CellStyle::Plain) />
+            <Grid rows=ROWS columns=columns raw=|(row, col): (usize, usize)| format!("r{}:c{}", row + 1, col) cell=|(row, col): (usize, usize)| (format!("r{}:c{}", row + 1, col), CellStyle::Plain) />
         </div>
     }
 }

@@ -3854,6 +3854,39 @@ table.data td.wrap {
   background: var(--line-strong);
 }
 
+/* 結果表格的選取與複製 */
+.grid-box {
+  position: relative;
+  height: 100%;
+}
+
+.grid-viewport:focus-visible {
+  outline-offset: -2px;
+}
+
+.grid-body .grid-cell {
+  user-select: none;
+  cursor: cell;
+}
+
+.grid-cell.picked {
+  background: var(--accent-soft);
+}
+
+.grid-picked {
+  position: absolute;
+  right: 22px;
+  bottom: 18px;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow);
+}
+
 /* 標題與頁籤旁的數量 */
 h2 .count,
 .nav-btn .count {
