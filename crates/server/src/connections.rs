@@ -1,5 +1,7 @@
 //! 連線設定的增修刪查、密碼加解密、測試連線
 
+use std::{sync::Arc, time::Duration};
+
 use axum::{
     Extension, Json,
     extract::{Path, State},
@@ -7,11 +9,12 @@ use axum::{
 };
 use pgmote_core::{
     connect::{self, ConnParams, SslMode},
-    passfile, tls,
+    ident, passfile, service, tls,
 };
 use pgmote_ops::doctor;
-use pgmote_shared::{ConnectionInfo, ConnectionInput, IdResponse, Items, TestRequest, TestResult};
+use pgmote_shared::{ConnectionExtra, ConnectionInfo, ConnectionInput, IdResponse, Items, TestRequest, TestResult};
 use rusqlite::{Connection, OptionalExtension, params};
+use tokio::io::AsyncReadExt;
 use zeroize::Zeroizing;
 
 use crate::{
@@ -20,10 +23,15 @@ use crate::{
     clock,
     crypto::{self, Key},
     error::{ApiErr, ApiJson, ApiResult, Fields},
+    ssh::{self, Profile},
     state::AppState,
+    tunnel::Tunnel,
 };
 
 const PEM_LIMIT: usize = 64 * 1024;
+/// 密碼檔與服務檔的大小上限
+const FILE_LIMIT: u64 = 1024 * 1024;
+const PARAM_LIMIT: usize = 50;
 
 /// 本地儲存中的一筆連線設定
 struct Row {
@@ -35,7 +43,9 @@ struct Row {
 }
 
 const COLUMNS: &str = "id, name, host, port, database, username, password_mode, passfile_path, ssl_mode,
-    ssl_root_cert, ssl_client_cert, created_at, updated_at, password_enc, ssl_client_key_enc";
+    ssl_root_cert, ssl_client_cert, created_at, updated_at, password_enc, ssl_client_key_enc,
+    service_file, service_name, connect_timeout, role, params,
+    COALESCE((SELECT s.tunnel FROM ssh_profiles s WHERE s.connection_id = connections.id), 0)";
 
 fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
     let root_cert: Option<String> = row.get(9)?;
@@ -55,6 +65,17 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
             has_client_cert: client_cert.is_some(),
             ssl_root_cert: root_cert.clone(),
             ssl_client_cert: client_cert.clone(),
+            extra: ConnectionExtra {
+                service_file: row.get(15)?,
+                service_name: row.get(16)?,
+                connect_timeout: row.get(17)?,
+                role: row.get(18)?,
+                params: row
+                    .get::<_, Option<String>>(19)?
+                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .unwrap_or_default(),
+            },
+            ssh_tunnel: row.get(20)?,
             created_at: row.get(11)?,
             updated_at: row.get(12)?,
         },
@@ -90,6 +111,12 @@ fn normalize(mut input: ConnectionInput) -> ConnectionInput {
     input.ssl_root_cert = none_if_blank(input.ssl_root_cert);
     input.ssl_client_cert = none_if_blank(input.ssl_client_cert);
     input.ssl_client_key = none_if_blank(input.ssl_client_key);
+    let trimmed = |value: Option<String>| none_if_blank(value).map(|text| text.trim().to_owned());
+    let extra = &mut input.extra;
+    extra.service_file = trimmed(extra.service_file.take());
+    extra.service_name = trimmed(extra.service_name.take());
+    extra.role = trimmed(extra.role.take());
+    extra.params = extra.params.iter().map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()).collect();
     input
 }
 
@@ -101,6 +128,52 @@ struct Check {
     has_stored_password: bool,
     /// 既有設定已經有用戶端私鑰
     has_stored_key: bool,
+    /// 這條連線走 SSH 通道
+    tunnel: bool,
+}
+
+impl Check {
+    fn fresh(named: bool) -> Self {
+        Self { named, has_stored_password: false, has_stored_key: false, tunnel: false }
+    }
+
+    fn existing(named: bool, row: &Row) -> Self {
+        Self {
+            named,
+            has_stored_password: row.info.password_mode == "stored" && row.password_enc.is_some(),
+            has_stored_key: row.client_key_enc.is_some(),
+            tunnel: row.info.ssh_tunnel,
+        }
+    }
+}
+
+fn params_json(params: &[String]) -> Option<String> {
+    if params.is_empty() { None } else { serde_json::to_string(params).ok() }
+}
+
+fn validate_extra(extra: &ConnectionExtra, fields: &mut Fields) {
+    if extra.service_file.is_some() || extra.service_name.is_some() {
+        let absolute = extra.service_file.as_deref().is_some_and(|path| std::path::Path::new(path).is_absolute());
+        fields.check(absolute, "service_file", "服務檔要填絕對路徑");
+        let named = extra.service_name.as_deref().is_some_and(|name| name.len() <= 200 && !name.contains(['[', ']', '\n']));
+        fields.check(named, "service_name", "服務名稱必填，最多 200 位元組，不含方括號");
+    }
+    if let Some(seconds) = extra.connect_timeout {
+        fields.check((1..=300).contains(&seconds), "connect_timeout", "連線逾時必須是 1 到 300 秒");
+    }
+    if let Some(role) = &extra.role {
+        fields.check(role.len() <= 63 && !role.contains('\0'), "role", "必須是 1 到 63 個位元組");
+    }
+    fields.check(extra.params.len() <= PARAM_LIMIT, "params", "參數最多 50 項");
+    for param in &extra.params {
+        let ok = param.split_once('=').is_some_and(|(name, value)| {
+            ident::is_setting(name.trim()) && value.len() <= 1000 && !value.contains('\0')
+        });
+        if !ok {
+            fields.add("params", format!("「{param}」要寫成 名稱=值，名稱只能用英數、底線、句點"));
+            break;
+        }
+    }
 }
 
 fn validate(input: &ConnectionInput, check: &Check) -> ApiResult<()> {
@@ -110,12 +183,19 @@ fn validate(input: &ConnectionInput, check: &Check) -> ApiResult<()> {
         let length = input.name.chars().count();
         fields.check((1..=64).contains(&length), "name", "名稱必須是 1 到 64 個字元");
     }
-    let host_ok =
-        (1..=255).contains(&input.host.len()) && !input.host.chars().any(|c| c.is_whitespace() || c.is_control());
+    // 有服務檔時，留空的欄位由服務檔補上
+    let service = input.extra.service_name.is_some();
+    let host_ok = (service && input.host.is_empty())
+        || ((1..=255).contains(&input.host.len())
+            && !input.host.chars().any(|c| c.is_whitespace() || c.is_control()));
     fields.check(host_ok, "host", "主機必須是 1 到 255 個字元，不含空白");
-    fields.check((1..=65535).contains(&input.port), "port", "埠號必須在 1 到 65535 之間");
+    if check.tunnel && input.host.starts_with('/') {
+        fields.add("host", "走 SSH 通道時主機不能是 socket 目錄");
+    }
+    let port_ok = (1..=65535).contains(&input.port) || (service && input.port == 0);
+    fields.check(port_ok, "port", "埠號必須在 1 到 65535 之間");
     for (field, value) in [("database", &input.database), ("username", &input.username)] {
-        let ok = (1..=63).contains(&value.len()) && !value.contains('\0');
+        let ok = ((1..=63).contains(&value.len()) && !value.contains('\0')) || (service && value.is_empty());
         fields.check(ok, field, "必須是 1 到 63 個位元組");
     }
 
@@ -129,7 +209,8 @@ fn validate(input: &ConnectionInput, check: &Check) -> ApiResult<()> {
         "passfile" => {
             fields.check(input.password.is_none(), "password", "密碼檔模式不可填密碼");
             let absolute = input.passfile_path.as_deref().is_some_and(|path| std::path::Path::new(path).is_absolute());
-            fields.check(absolute, "passfile_path", "密碼檔模式必須填絕對路徑");
+            let from_service = service && input.passfile_path.is_none();
+            fields.check(absolute || from_service, "passfile_path", "密碼檔模式必須填絕對路徑");
         }
         _ => fields.add("password_mode", "必須是 stored、prompt、passfile 之一"),
     }
@@ -159,6 +240,7 @@ fn validate(input: &ConnectionInput, check: &Check) -> ApiResult<()> {
         fields.add("ssl_client_key", "用戶端憑證與私鑰必須同時提供");
     }
 
+    validate_extra(&input.extra, &mut fields);
     fields.finish()
 }
 
@@ -189,7 +271,7 @@ pub async fn create(
     ApiJson(input): ApiJson<ConnectionInput>,
 ) -> ApiResult<(StatusCode, Json<ConnectionInfo>)> {
     let input = normalize(input);
-    validate(&input, &Check { named: true, has_stored_password: false, has_stored_key: false })?;
+    validate(&input, &Check::fresh(true))?;
     let key = dek(&state)?;
 
     let name = input.name.clone();
@@ -200,8 +282,9 @@ pub async fn create(
             let now = clock::now();
             tx.execute(
                 "INSERT INTO connections (name, host, port, database, username, password_mode, passfile_path,
-                    ssl_mode, ssl_root_cert, ssl_client_cert, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                    ssl_mode, ssl_root_cert, ssl_client_cert, created_at, updated_at,
+                    service_file, service_name, connect_timeout, role, params)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14, ?15, ?16)",
                 params![
                     input.name,
                     input.host,
@@ -213,7 +296,12 @@ pub async fn create(
                     input.ssl_mode,
                     input.ssl_root_cert,
                     input.ssl_client_cert,
-                    now
+                    now,
+                    input.extra.service_file,
+                    input.extra.service_name,
+                    input.extra.connect_timeout,
+                    input.extra.role,
+                    params_json(&input.extra.params)
                 ],
             )?;
             let id = tx.last_insert_rowid();
@@ -246,12 +334,7 @@ pub async fn update(
 ) -> ApiResult<Json<ConnectionInfo>> {
     let input = normalize(input);
     let existing = state.store.call(move |conn| find(conn, id)).await?.ok_or_else(ApiErr::not_found)?;
-    let check = Check {
-        named: true,
-        has_stored_password: existing.info.password_mode == "stored" && existing.password_enc.is_some(),
-        has_stored_key: existing.client_key_enc.is_some(),
-    };
-    validate(&input, &check)?;
+    validate(&input, &Check::existing(true, &existing))?;
     let key = dek(&state)?;
 
     let old = &existing.info;
@@ -273,6 +356,11 @@ pub async fn update(
     note("ssl_root_cert", existing.root_cert != input.ssl_root_cert);
     note("ssl_client_cert", existing.client_cert != input.ssl_client_cert);
     note("ssl_client_key", input.ssl_client_key.is_some());
+    note("service_file", old.extra.service_file != input.extra.service_file);
+    note("service_name", old.extra.service_name != input.extra.service_name);
+    note("connect_timeout", old.extra.connect_timeout != input.extra.connect_timeout);
+    note("role", old.extra.role != input.extra.role);
+    note("params", old.extra.params != input.extra.params);
 
     let password_enc = match (input.password_mode.as_str(), &input.password) {
         ("stored", Some(password)) => Some(crypto::seal(&key, &aad(id, "password"), password.as_bytes())),
@@ -293,7 +381,8 @@ pub async fn update(
                 "UPDATE connections
                  SET name = ?1, host = ?2, port = ?3, database = ?4, username = ?5, password_mode = ?6,
                      password_enc = ?7, passfile_path = ?8, ssl_mode = ?9, ssl_root_cert = ?10,
-                     ssl_client_cert = ?11, ssl_client_key_enc = ?12, updated_at = ?13
+                     ssl_client_cert = ?11, ssl_client_key_enc = ?12, updated_at = ?13,
+                     service_file = ?15, service_name = ?16, connect_timeout = ?17, role = ?18, params = ?19
                  WHERE id = ?14",
                 params![
                     input.name,
@@ -309,7 +398,12 @@ pub async fn update(
                     input.ssl_client_cert,
                     key_enc,
                     clock::now(),
-                    id
+                    id,
+                    input.extra.service_file,
+                    input.extra.service_name,
+                    input.extra.connect_timeout,
+                    input.extra.role,
+                    params_json(&input.extra.params)
                 ],
             )?;
             Ok(find(conn, id)?.map(|row| row.info))
@@ -342,14 +436,67 @@ pub async fn delete(
     Ok(Json(IdResponse { id }))
 }
 
+/// 讀使用者指定的設定檔；只讀一般檔案，超過上限就拒絕
+async fn read_config(path: &str, field: &str, label: &str) -> ApiResult<Zeroizing<String>> {
+    let failed = |e: std::io::Error| ApiErr::field(field, format!("讀不到{label}：{}", e.kind()));
+    let file = tokio::fs::File::open(path).await.map_err(failed)?;
+    let meta = file.metadata().await.map_err(failed)?;
+    if !meta.is_file() || meta.len() > FILE_LIMIT {
+        return Err(ApiErr::field(field, format!("{label}必須是一般檔案，最多 1 MiB")));
+    }
+    let mut content = Zeroizing::new(String::new());
+    file.take(FILE_LIMIT).read_to_string(&mut content).await.map_err(failed)?;
+    Ok(content)
+}
+
 /// 讀密碼檔並找出符合的密碼
 async fn passfile_password(path: &str, input: &ConnectionInput) -> ApiResult<Zeroizing<String>> {
-    let content = tokio::fs::read_to_string(path)
-        .await
-        .map(Zeroizing::new)
-        .map_err(|e| ApiErr::field("passfile_path", format!("讀不到密碼檔：{}", e.kind())))?;
+    let content = read_config(path, "passfile_path", "密碼檔").await?;
     passfile::lookup(&content, &input.host, input.port as u16, &input.database, &input.username)
         .ok_or_else(|| ApiErr::field("passfile_path", "密碼檔中沒有符合這個主機、埠號、資料庫、使用者的項目"))
+}
+
+/// 用服務檔補上留空的欄位，回傳檔內的密碼；TLS 模式取較嚴格的一個
+async fn fill_from_service(input: &mut ConnectionInput) -> ApiResult<Option<Zeroizing<String>>> {
+    let (Some(path), Some(name)) = (&input.extra.service_file, &input.extra.service_name) else { return Ok(None) };
+    let content = read_config(path, "service_file", "服務檔").await?;
+    let found = service::lookup(&content, name)
+        .ok_or_else(|| ApiErr::field("service_name", format!("服務檔裡沒有「{name}」這個服務")))?;
+
+    let invalid = |key: &str| ApiErr::field("service_name", format!("服務檔裡這個服務的 {key} 格式不對"));
+    if input.host.is_empty() {
+        input.host = found.host.unwrap_or_default();
+    }
+    if input.port == 0 {
+        input.port = match &found.port {
+            Some(port) => port.parse().map_err(|_| invalid("port"))?,
+            None => 5432,
+        };
+    }
+    if input.username.is_empty() {
+        input.username = found.username.unwrap_or_default();
+    }
+    if input.database.is_empty() {
+        input.database = found.database.unwrap_or_else(|| input.username.clone());
+    }
+    if let Some(mode) = found.ssl_mode {
+        let theirs = if mode == "allow" { Some(SslMode::Prefer) } else { SslMode::parse(&mode) };
+        if theirs.ok_or_else(|| invalid("sslmode"))? > SslMode::parse(&input.ssl_mode).unwrap_or(SslMode::Prefer) {
+            input.ssl_mode = mode;
+        }
+    }
+    if let (None, Some(seconds)) = (input.extra.connect_timeout, &found.connect_timeout) {
+        // 服務檔寫 0 代表不限時，這裡沿用預設值
+        input.extra.connect_timeout = Some(seconds.parse().map_err(|_| invalid("connect_timeout"))?).filter(|s| *s != 0);
+    }
+    for (value, field, key) in
+        [(&input.host, "host", "host"), (&input.username, "username", "user"), (&input.database, "database", "dbname")]
+    {
+        if value.is_empty() {
+            return Err(ApiErr::field(field, format!("服務檔沒有寫 {key}，請在這裡填")));
+        }
+    }
+    Ok(found.password)
 }
 
 /// 可用來連線的參數，以及它的來源
@@ -357,17 +504,37 @@ pub struct Resolved {
     pub params: ConnParams,
     pub name: String,
     pub connection_id: Option<i64>,
+    pub tunnel: Option<Arc<Tunnel>>,
 }
 
-/// 由未儲存的輸入內容組出連線參數
-pub async fn resolve_input(input: ConnectionInput, named: bool) -> ApiResult<Resolved> {
-    let mut input = normalize(input);
-    validate(&input, &Check { named, has_stored_password: false, has_stored_key: false })?;
-
+/// 把輸入內容、密碼、私鑰、SSH 設定組成連線參數
+async fn assemble(
+    mut input: ConnectionInput,
+    password: Option<Zeroizing<String>>,
+    client_key: Option<Zeroizing<String>>,
+    profile: Option<Profile>,
+    connection_id: Option<i64>,
+) -> ApiResult<Resolved> {
+    let service_password = fill_from_service(&mut input).await?;
+    if input.extra.service_name.is_some() {
+        validate(&input, &Check { named: false, has_stored_password: true, has_stored_key: true, tunnel: profile.is_some() })?;
+    }
     let password = match input.password_mode.as_str() {
-        "passfile" => Some(passfile_password(input.passfile_path.as_deref().unwrap_or(""), &input).await?),
-        _ => input.password.take().map(Zeroizing::new),
+        "passfile" => match (service_password, &input.passfile_path) {
+            (Some(password), _) => Some(password),
+            (None, Some(path)) => Some(passfile_password(path, &input).await?),
+            (None, None) => return Err(ApiErr::field("passfile_path", "服務檔沒有寫密碼，請填密碼檔")),
+        },
+        _ => password,
     };
+    let tunnel = profile.map(|profile| Tunnel::new(profile, &input.host));
+    let settings = input
+        .extra
+        .params
+        .iter()
+        .filter_map(|param| param.split_once('='))
+        .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
+        .collect();
     Ok(Resolved {
         params: ConnParams {
             host: input.host,
@@ -375,14 +542,28 @@ pub async fn resolve_input(input: ConnectionInput, named: bool) -> ApiResult<Res
             database: input.database,
             username: input.username,
             password,
-            ssl_mode: SslMode::parse(&input.ssl_mode).expect("已驗證"),
+            ssl_mode: SslMode::parse(&input.ssl_mode).unwrap_or(SslMode::Prefer),
             root_cert: input.ssl_root_cert,
             client_cert: input.ssl_client_cert,
-            client_key: input.ssl_client_key.map(Zeroizing::new),
+            client_key,
+            connect_timeout: input.extra.connect_timeout.map(|s| Duration::from_secs(s.unsigned_abs())),
+            settings,
+            role: input.extra.role,
+            dialer: tunnel.clone().map(|tunnel| tunnel as _),
         },
         name: input.name,
-        connection_id: None,
+        connection_id,
+        tunnel,
     })
+}
+
+/// 由未儲存的輸入內容組出連線參數
+pub async fn resolve_input(input: ConnectionInput, named: bool) -> ApiResult<Resolved> {
+    let mut input = normalize(input);
+    validate(&input, &Check::fresh(named))?;
+    let password = input.password.take().map(Zeroizing::new);
+    let client_key = input.ssl_client_key.take().map(Zeroizing::new);
+    assemble(input, password, client_key, None, None).await
 }
 
 fn decrypt(key: &Key, id: i64, what: &str, sealed: &[u8]) -> ApiResult<Zeroizing<String>> {
@@ -390,60 +571,83 @@ fn decrypt(key: &Key, id: i64, what: &str, sealed: &[u8]) -> ApiResult<Zeroizing
     String::from_utf8(plain.to_vec()).map(Zeroizing::new).map_err(ApiErr::internal)
 }
 
+/// 這條連線啟用通道時的 SSH 設定
+async fn tunnel_profile(state: &AppState, id: i64) -> ApiResult<Option<Profile>> {
+    Ok(ssh::load(state, id).await?.filter(|profile| profile.tunnel))
+}
+
+/// 由編輯中的內容組出連線參數，沒重填的密碼與私鑰沿用已儲存的
+async fn resolve_edited(state: &AppState, id: i64, input: ConnectionInput) -> ApiResult<Resolved> {
+    let mut input = normalize(input);
+    let row = state.store.call(move |conn| find(conn, id)).await?.ok_or_else(ApiErr::not_found)?;
+    validate(&input, &Check::existing(false, &row))?;
+    let password = match (input.password.take(), &row.password_enc) {
+        (Some(password), _) => Some(Zeroizing::new(password)),
+        (None, Some(sealed)) if input.password_mode == "stored" => Some(decrypt(&dek(state)?, id, "password", sealed)?),
+        _ => None,
+    };
+    let client_key = match (input.ssl_client_key.take(), &row.client_key_enc) {
+        (Some(pem), _) => Some(Zeroizing::new(pem)),
+        (None, Some(sealed)) if input.ssl_client_cert.is_some() => Some(decrypt(&dek(state)?, id, "client_key", sealed)?),
+        _ => None,
+    };
+    let profile = tunnel_profile(state, id).await?;
+    assemble(input, password, client_key, profile, Some(id)).await
+}
+
 /// 由已儲存的連線設定組出連線參數
 pub async fn resolve_stored(state: &AppState, id: i64, given: Option<String>) -> ApiResult<Resolved> {
     let given = given.filter(|text| !text.is_empty()).map(Zeroizing::new);
     let row = state.store.call(move |conn| find(conn, id)).await?.ok_or_else(ApiErr::not_found)?;
-    let info = &row.info;
-
-    let password = match info.password_mode.as_str() {
-        "stored" => match &row.password_enc {
-            Some(sealed) => Some(decrypt(&dek(state)?, id, "password", sealed)?),
-            None => None,
-        },
-        "prompt" => Some(given.ok_or_else(|| ApiErr::field("password", "這個連線每次都要輸入密碼"))?),
-        _ => {
-            let lookup = ConnectionInput {
-                host: info.host.clone(),
-                port: i64::from(info.port),
-                database: info.database.clone(),
-                username: info.username.clone(),
-                ..ConnectionInput::default()
-            };
-            Some(passfile_password(info.passfile_path.as_deref().unwrap_or(""), &lookup).await?)
-        }
+    let password = match (row.info.password_mode.as_str(), &row.password_enc) {
+        ("stored", Some(sealed)) => Some(decrypt(&dek(state)?, id, "password", sealed)?),
+        ("prompt", _) => Some(given.ok_or_else(|| ApiErr::field("password", "這個連線每次都要輸入密碼"))?),
+        _ => None,
     };
     let client_key = match &row.client_key_enc {
         Some(sealed) => Some(decrypt(&dek(state)?, id, "client_key", sealed)?),
         None => None,
     };
+    let profile = tunnel_profile(state, id).await?;
+    let info = row.info;
+    let input = ConnectionInput {
+        name: info.name,
+        host: info.host,
+        port: i64::from(info.port),
+        database: info.database,
+        username: info.username,
+        password_mode: info.password_mode,
+        passfile_path: info.passfile_path,
+        ssl_mode: info.ssl_mode,
+        ssl_root_cert: row.root_cert,
+        ssl_client_cert: row.client_cert,
+        extra: info.extra,
+        ..ConnectionInput::default()
+    };
+    assemble(input, password, client_key, profile, Some(id)).await
+}
 
-    Ok(Resolved {
-        params: ConnParams {
-            host: info.host.clone(),
-            port: info.port,
-            database: info.database.clone(),
-            username: info.username.clone(),
-            password,
-            ssl_mode: SslMode::parse(&info.ssl_mode).unwrap_or(SslMode::Prefer),
-            root_cert: row.root_cert.clone(),
-            client_cert: row.client_cert.clone(),
-            client_key,
-        },
-        name: info.name.clone(),
-        connection_id: Some(id),
-    })
+/// 走 SSH 通道的連線先登入 SSH，主機金鑰與帳密的問題在這裡回報
+pub async fn prepare_tunnel(state: &AppState, resolved: &Resolved, ip: std::net::IpAddr) -> ApiResult<()> {
+    let Some(tunnel) = &resolved.tunnel else { return Ok(()) };
+    match tunnel.ready().await {
+        Ok(()) => Ok(()),
+        Err(e) => Err(e.into_api(state, ip, &resolved.name).await),
+    }
 }
 
 pub async fn test(
     State(state): State<AppState>,
+    Extension(ClientIp(ip)): Extension<ClientIp>,
     ApiJson(request): ApiJson<TestRequest>,
 ) -> ApiResult<Json<TestResult>> {
     let resolved = match (request.connection_id, request.params) {
         (Some(id), None) => resolve_stored(&state, id, request.password).await?,
+        (Some(id), Some(params)) => resolve_edited(&state, id, params).await?,
         (None, Some(params)) => resolve_input(params, false).await?,
-        _ => return Err(ApiErr::field("connection_id", "connection_id 與 params 必須恰好提供一個")),
+        (None, None) => return Err(ApiErr::field("connection_id", "connection_id 與 params 至少要提供一個")),
     };
+    prepare_tunnel(&state, &resolved, ip).await?;
 
     let result = match connect::connect(&resolved.params).await {
         Ok(connected) => TestResult {

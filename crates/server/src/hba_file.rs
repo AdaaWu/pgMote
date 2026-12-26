@@ -58,6 +58,10 @@ async fn locate(link: &Link) -> ApiResult<Located> {
     };
     drop(client);
 
+    // 通道另一頭是別台機器，不可去動本機同路徑的檔案
+    if link.params.dialer.is_some() {
+        return Ok(Located::SqlOnly { path: Some(path), reason: "ssh_tunnel" });
+    }
     let local = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == ErrorKind::NotFound => {

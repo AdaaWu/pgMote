@@ -159,6 +159,27 @@ pub fn diagnose(failure: &ConnectFailure, params: &ConnParams) -> Diagnosis {
                 "確認連線用的主機名稱與憑證上的名稱相同；只需驗證憑證鏈時可改用 verify-ca",
             ]),
         ),
+        (Stage::Tunnel, Cause::TcpRefused) => build(
+            "tcp",
+            "tunnel_target",
+            "SSH 主機連不到資料庫",
+            &[
+                format!("確認資料庫主機與 {port} 埠是從 SSH 主機看出去的位置；資料庫就在 SSH 主機上時填 localhost"),
+                "確認 PostgreSQL 已啟動，且 SSH 伺服器允許轉送連線（AllowTcpForwarding）".to_owned(),
+            ],
+        ),
+        (Stage::Tunnel, _) => build(
+            "tcp",
+            "tunnel_failed",
+            "SSH 通道建立失敗",
+            &steps(&["確認 SSH 主機開著，且這條連線的 SSH 帳號、私鑰或密碼還能登入", "主機金鑰有變更時，到連線設定重新確認指紋"]),
+        ),
+        (Stage::Setup, _) => build(
+            "auth",
+            "setup_failed",
+            "連得上，但設定角色或參數失敗",
+            &steps(&["到連線設定的進階參數，檢查下方訊息提到的那一項", "切換角色需要先被授予那個角色"]),
+        ),
         (Stage::Server, Cause::Server) => return from_server(failure),
         (Stage::Server, Cause::Timeout) => build(
             "server",

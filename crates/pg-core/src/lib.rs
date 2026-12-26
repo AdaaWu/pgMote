@@ -15,6 +15,7 @@ pub mod passfile;
 pub mod pool;
 pub mod query;
 pub mod script;
+pub mod service;
 pub mod sqlscan;
 pub mod stats;
 pub mod settings;

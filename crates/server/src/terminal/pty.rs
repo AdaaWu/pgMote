@@ -15,7 +15,7 @@ use std::{
 use pgmote_shared::TerminalOutput;
 use tokio::{process::Command, sync::Notify};
 
-use crate::backup::ToolEnv;
+use crate::{backup::ToolEnv, tunnel::Forward};
 
 /// 輸出緩衝保留的位元組數
 const KEEP: usize = 1024 * 1024;
@@ -134,6 +134,7 @@ pub struct Terminal {
     child: Mutex<tokio::process::Child>,
     home: PathBuf,
     temps: Vec<PathBuf>,
+    forward: Mutex<Option<Forward>>,
 }
 
 fn cloexec(fd: i32) {
@@ -176,7 +177,7 @@ fn open_pty() -> Result<(OwnedFd, OwnedFd), String> {
 
 impl Terminal {
     /// 啟動 psql；env 與暫存檔來自 `backup::tool_env`，HOME 為資料目錄下 `terminals/<id>`
-    pub fn open(psql: &Path, data_dir: &Path, id: &str, (env, temps): ToolEnv, database: &str) -> Result<Self, String> {
+    pub fn open(psql: &Path, data_dir: &Path, id: &str, (env, temps, forward): ToolEnv, database: &str) -> Result<Self, String> {
         let home = data_dir.join("terminals").join(id);
         let mut dirs = std::fs::DirBuilder::new();
         dirs.recursive(true).mode(0o700);
@@ -188,7 +189,7 @@ impl Terminal {
                 let notify = Arc::new(Notify::new());
                 let reader = master.try_clone();
                 // 先組好終端機，之後失敗時由 Drop 結束子程序並清掉暫存
-                let terminal = Self { buffer, notify, writer: Mutex::new(master), child: Mutex::new(child), home, temps };
+                let terminal = Self { buffer, notify, writer: Mutex::new(master), child: Mutex::new(child), home, temps, forward: Mutex::new(forward) };
                 let mut reader = reader.map_err(|e| e.to_string())?;
                 let (thread_buffer, thread_notify) = (terminal.buffer.clone(), terminal.notify.clone());
                 std::thread::Builder::new()
@@ -307,9 +308,15 @@ impl Terminal {
         matches!(lock(&self.child).try_wait(), Ok(None))
     }
 
+    /// 關掉走 SSH 通道用的本機臨時埠
+    pub fn close_forward(&self) {
+        lock(&self.forward).take();
+    }
+
     /// 結束子程序並刪除 HOME 與憑證暫存檔；可重複呼叫
     pub fn shutdown(&self) {
         let _ = lock(&self.child).start_kill();
+        self.close_forward();
         let _ = std::fs::remove_dir_all(&self.home);
         for temp in &self.temps {
             let _ = std::fs::remove_file(temp);

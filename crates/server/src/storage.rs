@@ -108,6 +108,14 @@ INSERT INTO preferences_new SELECT key, value FROM preferences;
 DROP TABLE preferences;
 ALTER TABLE preferences_new RENAME TO preferences;
 ",
+    "
+ALTER TABLE connections ADD COLUMN service_file TEXT;
+ALTER TABLE connections ADD COLUMN service_name TEXT;
+ALTER TABLE connections ADD COLUMN connect_timeout INTEGER;
+ALTER TABLE connections ADD COLUMN role TEXT;
+ALTER TABLE connections ADD COLUMN params TEXT;
+ALTER TABLE ssh_profiles ADD COLUMN tunnel INTEGER NOT NULL DEFAULT 0;
+",
 ];
 
 /// 單一連線加互斥鎖，在阻塞執行緒池執行

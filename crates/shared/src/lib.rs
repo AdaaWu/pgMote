@@ -144,6 +144,23 @@ pub struct ConnectionInput {
     pub ssl_root_cert: Option<String>,
     pub ssl_client_cert: Option<String>,
     pub ssl_client_key: Option<String>,
+    #[serde(flatten)]
+    pub extra: ConnectionExtra,
+}
+
+/// 進階連線參數，新增、編輯、回傳共用
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConnectionExtra {
+    /// 連線服務檔的絕對路徑與服務名稱；主機、資料庫、使用者留空時由服務檔補上
+    pub service_file: Option<String>,
+    pub service_name: Option<String>,
+    /// 連線逾時秒數，1 到 300
+    pub connect_timeout: Option<i64>,
+    /// 連入後切換成這個角色
+    pub role: Option<String>,
+    /// 連入後設定的伺服器參數，每項寫成 名稱=值
+    #[serde(default)]
+    pub params: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,10 +179,16 @@ pub struct ConnectionInfo {
     /// 憑證是公開資料，回傳內容供編輯時帶回；私鑰不回傳
     pub ssl_root_cert: Option<String>,
     pub ssl_client_cert: Option<String>,
+    #[serde(flatten)]
+    pub extra: ConnectionExtra,
+    /// 經由 SSH 通道連線
+    #[serde(default)]
+    pub ssh_tunnel: bool,
     pub created_at: String,
     pub updated_at: String,
 }
 
+/// 兩者都給時測試 params，並沿用該連線的 SSH 通道、已儲存的密碼與私鑰
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct TestRequest {
     pub connection_id: Option<i64>,
@@ -201,6 +224,9 @@ pub struct LinkInfo {
     pub server_version: String,
     pub tls: bool,
     pub ssl_downgraded: bool,
+    /// 經由 SSH 通道連線
+    #[serde(default)]
+    pub ssh_tunnel: bool,
     pub opened_at: String,
 }
 

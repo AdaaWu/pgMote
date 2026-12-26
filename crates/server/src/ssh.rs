@@ -29,6 +29,7 @@ use crate::{
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+const KEEPALIVE: Duration = Duration::from_secs(20);
 const KEY_LIMIT: usize = 64 * 1024;
 
 /// 加密儲存的憑證，離開作用域時清掉記憶體
@@ -55,6 +56,8 @@ pub struct Profile {
     auth: String,
     secret: Secret,
     fingerprint: Option<String>,
+    /// 資料庫連線也走這條 SSH
+    pub tunnel: bool,
 }
 
 #[derive(Serialize)]
@@ -67,6 +70,7 @@ pub struct SshInfo {
     has_passphrase: bool,
     has_password: bool,
     fingerprint: Option<String>,
+    tunnel: bool,
 }
 
 #[derive(Deserialize)]
@@ -79,6 +83,8 @@ pub struct SshInput {
     private_key: Option<String>,
     passphrase: Option<String>,
     password: Option<String>,
+    #[serde(default)]
+    tunnel: bool,
 }
 
 #[derive(Serialize)]
@@ -113,11 +119,12 @@ struct Raw {
     auth: String,
     secret_enc: Vec<u8>,
     fingerprint: Option<String>,
+    tunnel: bool,
 }
 
 fn find(conn: &Connection, id: i64) -> rusqlite::Result<Option<Raw>> {
     conn.query_row(
-        "SELECT host, port, username, auth, secret_enc, fingerprint FROM ssh_profiles WHERE connection_id = ?1",
+        "SELECT host, port, username, auth, secret_enc, fingerprint, tunnel FROM ssh_profiles WHERE connection_id = ?1",
         [id],
         |row| {
             Ok(Raw {
@@ -127,6 +134,7 @@ fn find(conn: &Connection, id: i64) -> rusqlite::Result<Option<Raw>> {
                 auth: row.get(3)?,
                 secret_enc: row.get(4)?,
                 fingerprint: row.get(5)?,
+                tunnel: row.get(6)?,
             })
         },
     )
@@ -147,6 +155,7 @@ pub async fn load(state: &AppState, id: i64) -> ApiResult<Option<Profile>> {
         auth: raw.auth,
         secret,
         fingerprint: raw.fingerprint,
+        tunnel: raw.tunnel,
     }))
 }
 
@@ -160,6 +169,7 @@ fn info(profile: &Profile) -> SshInfo {
         has_passphrase: profile.secret.passphrase.is_some(),
         has_password: profile.secret.password.is_some(),
         fingerprint: profile.fingerprint.clone(),
+        tunnel: profile.tunnel,
     }
 }
 
@@ -197,7 +207,7 @@ pub async fn put(
     Path(id): Path<i64>,
     ApiJson(input): ApiJson<SshInput>,
 ) -> ApiResult<Json<SshInfo>> {
-    let (conn_name, _) = connection_row(&state, id).await?;
+    let (conn_name, db_host) = connection_row(&state, id).await?;
     let existing = load(&state, id).await?;
     let host = input.host.trim().to_owned();
     let username = input.username.trim().to_owned();
@@ -217,6 +227,10 @@ pub async fn put(
         "username",
         "帳號必須是 1 到 64 個字元",
     );
+    if input.tunnel {
+        fields.check(!db_host.starts_with('/'), "tunnel", "資料庫主機是 socket 目錄，不能走 SSH 通道");
+        fields.check(!host.is_empty() || !db_host.is_empty(), "host", "資料庫主機由服務檔提供，SSH 主機要另外填");
+    }
 
     let mut secret = Secret::default();
     match input.auth.as_str() {
@@ -258,17 +272,17 @@ pub async fn put(
         crypto::seal(&key, &aad(id), &bytes)
     };
     let keep_fingerprint = existing.as_ref().filter(|p| p.host == host && i64::from(p.port) == port).is_some();
-    let auth = input.auth.clone();
+    let (auth, tunnel) = (input.auth.clone(), input.tunnel);
     state
         .store
         .call(move |conn| {
             conn.execute(
-                "INSERT INTO ssh_profiles (connection_id, host, port, username, auth, secret_enc, fingerprint, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7)
+                "INSERT INTO ssh_profiles (connection_id, host, port, username, auth, secret_enc, fingerprint, updated_at, tunnel)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?9)
                  ON CONFLICT (connection_id) DO UPDATE SET
-                    host = ?2, port = ?3, username = ?4, auth = ?5, secret_enc = ?6, updated_at = ?7,
+                    host = ?2, port = ?3, username = ?4, auth = ?5, secret_enc = ?6, updated_at = ?7, tunnel = ?9,
                     fingerprint = CASE WHEN ?8 THEN fingerprint ELSE NULL END",
-                params![id, host, port, username, auth, sealed, clock::now(), keep_fingerprint],
+                params![id, host, port, username, auth, sealed, clock::now(), keep_fingerprint, tunnel],
             )
         })
         .await?;
@@ -302,6 +316,17 @@ pub enum SshErr {
 }
 
 impl SshErr {
+    /// 背景重新登入失敗時的說明
+    pub fn text(&self) -> String {
+        match self {
+            SshErr::Unknown { .. } => "尚未確認這台主機的金鑰指紋".into(),
+            SshErr::Changed { .. } => "主機金鑰與先前確認的不同，已中斷連線，沒有送出任何憑證".into(),
+            SshErr::Connect(message) => (*message).into(),
+            SshErr::Auth => "SSH 驗證失敗，請檢查帳號與私鑰或密碼".into(),
+            SshErr::Sftp(message) => message.clone(),
+        }
+    }
+
     /// 轉成 API 錯誤，主機金鑰不符時寫稽核
     pub async fn into_api(self, state: &AppState, ip: std::net::IpAddr, name: &str) -> ApiErr {
         match self {
@@ -330,7 +355,7 @@ impl SshErr {
 type Seen = Arc<Mutex<Option<(String, String)>>>;
 
 /// 金鑰交換時比對主機金鑰；指紋不同就回 false，連線在送出憑證前中斷
-struct Checker {
+pub struct Checker {
     expected: Option<String>,
     seen: Seen,
 }
@@ -365,7 +390,9 @@ impl Conn {
 async fn handshake(host: &str, port: u16, expected: Option<String>) -> (Result<Handle<Checker>, ()>, Option<(String, String)>) {
     let seen: Seen = Arc::default();
     let handler = Checker { expected, seen: seen.clone() };
-    let config = Arc::new(client::Config::default());
+    // 定期確認對方還在，通道中斷時才能及早發現
+    let config = client::Config { keepalive_interval: Some(KEEPALIVE), nodelay: true, ..client::Config::default() };
+    let config = Arc::new(config);
     let result = match tokio::time::timeout(TIMEOUT, client::connect(config, (host, port), handler)).await {
         Ok(Ok(handle)) => Ok(handle),
         _ => Err(()),
@@ -382,8 +409,8 @@ pub async fn probe_host(host: &str, port: u16) -> Result<(String, String), SshEr
     }
 }
 
-/// 比對已確認的指紋後登入並開啟 SFTP
-pub async fn open(db_host: &str, profile: &Profile) -> Result<Conn, SshErr> {
+/// 比對已確認的指紋後登入
+pub async fn login(db_host: &str, profile: &Profile) -> Result<Handle<Checker>, SshErr> {
     let host = profile.target_host(db_host);
     let (result, seen) = handshake(host, profile.port, profile.fingerprint.clone()).await;
     let mut handle = match (result, seen) {
@@ -425,7 +452,12 @@ pub async fn open(db_host: &str, profile: &Profile) -> Result<Conn, SshErr> {
         let _ = handle.disconnect(russh::Disconnect::ByApplication, "", "en").await;
         return Err(SshErr::Auth);
     }
+    Ok(handle)
+}
 
+/// 登入並開啟 SFTP
+pub async fn open(db_host: &str, profile: &Profile) -> Result<Conn, SshErr> {
+    let handle = login(db_host, profile).await?;
     let sftp = tokio::time::timeout(TIMEOUT, async {
         let channel = handle.channel_open_session().await.ok()?;
         channel.request_subsystem(true, "sftp").await.ok()?;

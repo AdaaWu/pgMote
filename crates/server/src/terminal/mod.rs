@@ -170,6 +170,7 @@ mod table {
                 _ = tokio::time::sleep(CHECK) => {}
             }
             if !entry.terminal.running() {
+                entry.terminal.close_forward();
                 return;
             }
             if entry.idle() >= IDLE {

@@ -80,6 +80,7 @@ pub fn ConnectionDialog(
         ssl_root_cert: optional(root_cert),
         ssl_client_cert: optional(client_cert),
         ssl_client_key: optional(client_key),
+        extra: Default::default(),
     };
 
     let run_test = move |_| {

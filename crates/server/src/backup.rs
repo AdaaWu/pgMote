@@ -34,6 +34,7 @@ use crate::{
     links::Link,
     state::AppState,
     storage,
+    tunnel::Forward,
 };
 
 const TOOLS: [&str; 4] = ["pg_dump", "pg_dumpall", "pg_restore", "psql"];
@@ -114,18 +115,51 @@ fn safe_part(text: &str) -> String {
     part.chars().take(40).collect()
 }
 
-/// 環境變數清單與要在結束後刪除的暫存檔
-pub(crate) type ToolEnv = (Vec<(String, String)>, Vec<PathBuf>);
+/// 環境變數清單、要在結束後刪除的暫存檔、走 SSH 通道時的本機臨時埠
+pub(crate) type ToolEnv = (Vec<(String, String)>, Vec<PathBuf>, Option<Forward>);
+
+/// 連線參數與角色寫成工具的啟動選項；空白與反斜線要跳脫
+fn pg_options(params: &ConnParams) -> String {
+    let role = params.role.iter().map(|role| ("role", role.as_str()));
+    params
+        .settings
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .chain(role)
+        .map(|(name, value)| {
+            let value: String =
+                value.chars().flat_map(|c| (c == '\\' || c.is_whitespace()).then_some('\\').into_iter().chain([c])).collect();
+            format!("-c {name}={value}")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
 
 /// 交給工具的連線環境變數；憑證內容寫成暫存檔，回傳的暫存檔要在結束後刪除
 pub(crate) fn tool_env(params: &ConnParams, temp_dir: &FsPath) -> ApiResult<ToolEnv> {
     let mut env = vec![
         ("PGHOST".to_owned(), params.host.clone()),
-        ("PGPORT".to_owned(), params.port.to_string()),
         ("PGUSER".to_owned(), params.username.clone()),
-        ("PGAPPNAME".to_owned(), "pgMote".to_owned()),
-        ("PGCONNECT_TIMEOUT".to_owned(), "10".to_owned()),
+        ("PGCONNECT_TIMEOUT".to_owned(), params.connect_timeout.map_or(10, |t| t.as_secs()).to_string()),
     ];
+    if !params.settings.iter().any(|(name, _)| name == "application_name") {
+        env.push(("PGAPPNAME".to_owned(), "pgMote".to_owned()));
+    }
+    let options = pg_options(params);
+    if !options.is_empty() {
+        env.push(("PGOPTIONS".to_owned(), options));
+    }
+    // 主機名稱照原樣，驗證憑證才會比對到正確的名字
+    let forward = match &params.dialer {
+        Some(dialer) => {
+            let forward = Forward::open(dialer.clone(), params.host.clone(), params.port).map_err(ApiErr::internal)?;
+            env.push(("PGHOSTADDR".to_owned(), "127.0.0.1".to_owned()));
+            Some(forward)
+        }
+        None => None,
+    };
+    let port = forward.as_ref().map_or(params.port, |forward| forward.port);
+    env.push(("PGPORT".to_owned(), port.to_string()));
     if let Some(password) = &params.password {
         env.push(("PGPASSWORD".to_owned(), password.to_string()));
     }
@@ -156,7 +190,7 @@ pub(crate) fn tool_env(params: &ConnParams, temp_dir: &FsPath) -> ApiResult<Tool
         write("PGSSLCERT", cert, &mut env, &mut temps)?;
         write("PGSSLKEY", key, &mut env, &mut temps)?;
     }
-    Ok((env, temps))
+    Ok((env, temps, forward))
 }
 
 /// 執行工具：stderr 與 stdout 逐行寫進輸出，收到終止通知就結束子程序
@@ -259,7 +293,7 @@ pub async fn backup(
     }
 
     let params = link.params.with_database(&database);
-    let (env, temps) = tool_env(&params, &dir)?;
+    let (env, temps, forward) = tool_env(&params, &dir)?;
     let mut command = Command::new(&path);
     command.env_clear();
     for key in ["PATH", "HOME", "LANG", "SYSTEMROOT", "TEMP", "TMP"] {
@@ -309,6 +343,7 @@ pub async fn backup(
     let link_name = link.info.name.clone();
     tokio::spawn(async move {
         let result = run_tool(&job, &notify, command).await;
+        drop(forward);
         for temp in temps {
             let _ = std::fs::remove_file(temp);
         }
@@ -357,7 +392,7 @@ pub async fn restore(
     let path = tool(&state.config, if archive { "pg_restore" } else { "psql" })?;
 
     let params = link.params.with_database(&database);
-    let (env, temps) = tool_env(&params, &dir)?;
+    let (env, temps, forward) = tool_env(&params, &dir)?;
     let mut command = Command::new(&path);
     command.env_clear();
     for key in ["PATH", "HOME", "LANG", "SYSTEMROOT", "TEMP", "TMP"] {
@@ -400,6 +435,7 @@ pub async fn restore(
     let link_name = link.info.name.clone();
     tokio::spawn(async move {
         let result = run_tool(&job, &notify, command).await;
+        drop(forward);
         for temp in temps {
             let _ = std::fs::remove_file(temp);
         }

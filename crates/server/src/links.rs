@@ -21,7 +21,7 @@ use crate::{
     audit,
     auth::{ClientIp, Owner, SessionId},
     clock,
-    connections::{resolve_input, resolve_stored},
+    connections::{prepare_tunnel, resolve_input, resolve_stored},
     crypto,
     error::{ApiErr, ApiJson, ApiResult},
     state::AppState,
@@ -121,6 +121,10 @@ pub async fn open(
         return Err(ApiErr::limit_reached("已開啟的連線數達到上限，請先關閉不用的連線"));
     }
 
+    if let Err(error) = prepare_tunnel(&state, &resolved, ip).await {
+        audit::record(&state, "link.opened", false, ip, Some(resolved.name), Some(error.body.code.clone())).await;
+        return Err(error);
+    }
     let params = resolved.params;
     let connected = match connect::connect(&params).await {
         Ok(connected) => connected,
@@ -141,7 +145,9 @@ pub async fn open(
         username: params.username.clone(),
         server_version: connected.server_version.clone(),
         tls: connected.tls,
+        // 走通道時主機是從 SSH 主機看出去的位置，兩台之間由 SSH 加密
         ssl_downgraded: params.ssl_mode < SslMode::VerifyFull && !params.is_local(),
+        ssh_tunnel: params.dialer.is_some(),
         opened_at: clock::now(),
     };
     let link = Link { info: info.clone(), owner, pools: Mutex::new(HashMap::new()), params };

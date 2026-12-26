@@ -35,6 +35,7 @@ mod tabs;
 mod debugger;
 mod terminal;
 mod transfer;
+mod tunnel;
 mod wizard;
 
 use std::{io::Write, time::Duration};
