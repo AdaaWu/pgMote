@@ -51,6 +51,7 @@ docker logs pgmote   # 看設定碼
 - `[tls] mode`：`off`、`self_signed`（首次啟動自動產生自簽憑證）或 `files`（搭配 `cert_file`、`key_file`）。
 - `[tools] bin_dir`：備份還原用的 `pg_dump`、`pg_restore`、`psql` 所在目錄；空白時自動偵測。
 - `[files] quota`：每個帳號的檔案空間上限，預設 `50GiB`。
+- `[auth] require_mfa`：設為 `true` 時每個帳號都要啟用兩階段驗證，預設 `false`。
 
 ## 功能
 
