@@ -97,7 +97,7 @@ cat <<EOF
 ✅ pgMote 開發環境就緒：$url
    ① 打開網址，開發模式會自動登入
    ② 左側點「PG18 本機」開始用
-   需要密碼時：pbcopy < $admin_file
+   需要登入時：帳號 admin，密碼用 pbcopy < $admin_file 複製
    按 Ctrl+C 關閉伺服器（資料庫容器保留）
 EOF
 [ -f "$admin_file" ] || echo "   ⚠️ 找不到 $admin_file：把你設定的管理員密碼存進這個檔（權限 600）才能自動登入"
