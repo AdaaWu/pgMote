@@ -214,17 +214,19 @@ flowchart TD
 | `users.manage` | 帳號與角色管理；能把任何角色給任何人，等同管理員 |
 | `audit.view` | 看稽核紀錄 |
 | `connections.manage` | 新增、修改、刪除自己的連線與 SSH 設定；開臨時連線；測試未儲存的內容 |
+| `connections.share` | 把自己的連線共用給帳號或角色 |
 | `host.files` | 連線使用 pgMote 主機上的密碼檔與服務檔 |
 | `hba.apply` | 讀寫同機的規則檔、精靈直接套用、讀寫遠端設定檔 |
 | `server.ops` | 套用伺服器參數、重載、還原點、重播、改密碼、取消或終止其他 session |
-| `backup` | 備份、還原、備份檔管理 |
+| `backup` | 備份、還原、管理自己檔案空間裡 `backups` 底下的檔案 |
+| `files` | 使用自己的整個檔案空間；匯入匯出、備份還原、SQL 分頁都能選裡面的檔案 |
 | `terminal` | 網頁版 psql |
 | `debugger` | 預存程序除錯器 |
 
 | 內建角色 | 權限 |
 | --- | --- |
 | 管理員 | 全部，之後新增的權限也自動包含 |
-| 開發者 | `connections.manage`、`backup`、`terminal`、`debugger` |
+| 開發者 | `connections.manage`、`connections.share`、`backup`、`files`、`terminal`、`debugger` |
 | 一般使用者 | 無；能用別人共用的連線做查詢與瀏覽 |
 
 - pgMote 的權限只管功能。能不能改資料由連線使用的 PostgreSQL 角色決定；要真正唯讀，就用唯讀的資料庫帳號。
@@ -522,10 +524,12 @@ flowchart TD
 | `ddl.created` | 執行建立語句成功或失敗 | 物件種類與名稱 |
 | `ddl.changed` | 執行物件操作語句成功或失敗 | 操作名稱、物件種類與名稱 |
 | `data.imported` | 匯入資料成功或失敗 | 資料表名稱與寫入列數 |
-| `data.exported` | 開始匯出資料 | 物件名稱與格式 |
+| `data.exported` | 開始匯出資料 | 物件名稱與格式；存到檔案空間時附路徑 |
 | `backup.created` | 備份完成或失敗 | 範圍、資料庫、檔名 |
 | `backup.restored` | 還原完成或失敗 | 檔名與目標資料庫 |
 | `backup.deleted` | 刪除備份檔 | 檔名 |
+| `file.renamed` | 檔案空間裡改名或搬移 | 原路徑與新路徑 |
+| `file.deleted` | 刪除檔案空間裡的檔案或資料夾 | 路徑 |
 | `settings.changed` | 套用伺服器參數 | 參數名稱清單 |
 | `session.cancelled` | 取消其他 session 的語句 | pid 與使用者 |
 | `session.terminated` | 終止其他 session | pid 與使用者 |
@@ -760,6 +764,13 @@ flowchart TD
 | 132 | PUT | `/api/connections/{id}/my-credentials` | 被共用的人記住自己的資料庫帳密（P5） | 40.4 |
 | 133 | GET、POST | `/api/connections/export`、`/api/connections/import` | 連線清單匯出、匯入（P5） | 40.6、40.7 |
 | 134 | POST | `/api/batch` | 對多條連線測試或執行同一個唯讀查詢（P5） | 40.8、40.9 |
+| 153 | GET | `/api/files?path=` | 列出檔案空間的一個資料夾與用量（P5） | 43.1、43.3 |
+| 154 | GET | `/api/files/download?path=` | 下載檔案（P5） | 43.1 |
+| 155 | POST | `/api/files/upload?path=&name=` | 上傳檔案（P5） | 43.1、43.4 |
+| 156 | POST | `/api/files/mkdir` | 建資料夾（P5） | 43.1 |
+| 157 | POST | `/api/files/rename` | 改名或搬移（P5） | 43.1 |
+| 158 | DELETE | `/api/files?path=` | 刪除檔案或資料夾（P5） | 43.1 |
+| 185 | POST | `/api/links/{lid}/db/{db}/tables/{oid}/export` | 匯出資料表到檔案空間（P5） | 43.10 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`、`aggregate`、`operator`。
 
@@ -2183,6 +2194,8 @@ Content-Type: text/csv
 - `force_not_null`、`force_null`：逗號分隔的欄位，只用於 csv；`default`：代表預設值的字串，需要 PostgreSQL 16 以上。
 - 不提供 `FREEZE`：它只能用在同一個交易裡剛建立或清空的資料表，單獨匯入一定失敗。
 
+- `file`：檔案空間裡的路徑；有給就讀這個檔案、不看請求本體，要有 `files` 權限（P5）。
+
 **Request**：檔案本體，以 `COPY 資料表 (欄位) FROM STDIN` 串流寫入；超過 `import_body_limit` 時中止，整批不寫入。
 
 **Response (200)**：
@@ -2247,25 +2260,27 @@ POST /api/links/{lid}/db/{db}/ddl/job
 - 範圍（選填）：`schemas`、`tables`、`exclude_schemas`、`exclude_tables`、`exclude_table_data`（只留結構）、`with_children`（連同分割區與子表）；`server` 可用 `exclude_databases`。
 - `flags`：固定清單內的開關，名稱同官方工具的長選項，例如 `no-comments`、`inserts`、`clean`；清單外的回 `422`。
 - 其他（選填）：`role`、`encoding`、`compress`（0 到 9，自訂格式）、`rows_per_insert`、`lock_wait`（秒）、`extra_float_digits`。
-- 檔名由伺服器產生：`連線-資料庫-時間.副檔名`，寫在資料目錄的 `backups`，只有擁有者可讀寫。
+- 檔名由伺服器產生：`連線-資料庫-時間.副檔名`，寫進自己檔案空間的 `folder`（選填，預設 `backups`），只有擁有者可讀寫；`backups` 以外的資料夾要有 `files` 權限（P5）。
+- 先寫在暫存位置，成功才搬到目的地，清單上不會出現寫到一半的檔案。寫入期間超過容量上限就中止。
 - 工具以參數陣列執行、不經過 shell；密碼以環境變數交給工具；連線的憑證內容寫成暫存檔（只有擁有者可讀寫），結束後刪除。
 - 工具的 `--verbose` 訊息成為背景程序輸出；終止時結束工具程序並刪除未完成的檔案。
 
-**Response (202)**：背景程序資訊，`kind` 為 `backup`。**狀態碼**：`202`／`401`／`404`／`422`（含找不到工具）／`429`
+**Response (202)**：背景程序資訊，`kind` 為 `backup`。**狀態碼**：`202`／`401`／`403`／`404`／`413 quota_exceeded`／`422`（含找不到工具）／`429`
 
 #### 61–64 備份檔
 
-- 61 回傳 `{ "items": [ { "name": "…", "size": 1234, "modified_at": "…" } ] }`，新的在前。
-- 62 以附件下載；63 刪除並回 `{}`；64 以串流上傳，`name` 只允許英數、`.`、`-`、`_`，已存在回 409，上限沿用 `import_body_limit`。
-- 檔名參數一律檢查字元，不接受路徑分隔與 `..`。
+- 只碰得到自己檔案空間的 `backups`，有 `backup` 權限就能用；路徑規則與容量上限同 153 到 158。
+- 61 回傳 `{ "items": [ { "name": "每日/shop.dump", "size": 1234, "modified_at": "…" } ] }`，新的在前；`name` 是相對於 `backups` 的路徑，包含子資料夾裡的檔案。
+- 62 以附件下載；63 刪除並回 `{}`；64 以串流上傳到 `backups`，已存在回 409，上限沿用 `import_body_limit`。62 與 63 的路徑要做 URL 編碼。
 
 #### 65 以背景程序還原（P3）
 
 ```json
-{ "name": "dev-shop-20261211-080000.dump", "database": "shop_copy", "clean": false,
+{ "file": "backups/dev-shop-20261211-080000.dump", "database": "shop_copy", "clean": false,
   "no_owner": false, "single_transaction": true, "section": "all" }
 ```
 
+- `file` 是檔案空間裡的路徑；`backups` 以外的檔案要有 `files` 權限（P5）。
 - 自訂與 tar 格式用 pg_restore；純文字 SQL 用 psql，加上遇錯即停。
 - `clean` 會先刪除同名物件（危險操作，畫面要確認）。
 - 純文字 SQL 從標準輸入送進受限模式的 psql，檔案裡的反斜線指令一律拒絕；只有官方工具寫法的切換資料庫會放行（D88）。psql 要 13.22、14.19、15.14、16.10、17.6 以上或 18，太舊回 `422`。
@@ -2895,6 +2910,54 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 | 422 | 欄位格式；分組不是自己的；共用對象不存在或是自己；共用用服務檔的連線；匯入內容不是支援的格式 |
 | 423 | 記憶體中沒有 DEK |
 
+#### 153–158、185 檔案空間（P5）
+
+**用途**：每個帳號在伺服器上有一塊自己的檔案空間，放備份、匯入匯出的資料與 SQL 檔。
+
+**153 Response (200)**：資料夾在前，依名稱排序；`path` 空白代表最上層。
+
+```json
+{ "path": "backups/每日", "used": 1048576, "quota": 53687091200,
+  "items": [ { "name": "shop.dump", "dir": false, "size": 1048576, "modified_at": "2026-12-26T08:00:00Z" } ] }
+```
+
+**154 Response (200)**：檔案串流，一律當附件下載。
+
+**155 Request**：檔案本體；`path` 是資料夾，`name` 是檔名；`overwrite=true` 才會覆蓋同名檔案。**Response (201)**：`items` 的一筆。
+
+**156 Request**：`{ "path": "匯出/12 月" }`，上一層要存在；**Response (201)**：`{}`。
+
+**157 Request**：`{ "from": "a.sql", "to": "匯出/b.sql" }`，不覆蓋既有檔案；**Response (200)**：`{}`。
+
+**158**：資料夾有內容時要帶 `recursive=true`；**Response (200)**：`{}`。
+
+**185 Query**：與端點 52 相同，另有 `file`（檔案空間裡的路徑，含檔名）與 `overwrite`；**Response (202)**：背景程序資訊。
+
+**路徑規則**
+
+- 一律相對於自己的檔案空間，用 `/` 分隔，全長最多 600 位元組。
+- 每一段 1 到 200 位元組，只允許各國文字、數字、空白、點、減號、底線、括號；不可以點或空白開頭或結尾，不可是 Windows 的保留名稱。
+- 每一層都檢查，遇到符號連結就拒絕；清單略過符號連結與名稱不合規則的檔案。
+- 所有端點、備份、還原、匯入、匯出都用同一個檢查函式。
+
+**儲存與容量**
+
+- 放在資料目錄的 `files/<帳號 id>`；`files` 本身可以由主機管理者換成指向其他磁碟的連結。
+- 上傳、備份、匯出先寫進空間裡看不到的暫存資料夾，完成才搬到目的地；啟動時清掉上次沒寫完的檔案。
+- 用量即時加總，包含還在寫的檔案；寫入前、每寫 16 MiB、完成時各檢查一次。備份由外部工具寫入，改成每 5 秒檢查。
+- 舊版的共用備份目錄在啟動時搬到 `admin` 的 `backups`，只做一次；舊目錄是符號連結時不搬，印出要手動處理的說明。
+- 刪除帳號時，檔案跟著連線的選擇走：轉移就搬到對方的 `from-<帳號>`，一起刪除就刪掉。
+
+**錯誤**
+
+| 狀態 | 情況 |
+| --- | --- |
+| 403 | 沒有 `files` 權限 |
+| 404 | 路徑或上一層資料夾不存在 |
+| 409 | 名稱已存在；資料夾裡還有檔案 |
+| 413 | 超過容量上限（`quota_exceeded`）；超過單檔上限（`body_too_large`） |
+| 422 | 路徑不合規則、經過符號連結、把資料夾搬進自己裡面 |
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -3128,6 +3191,10 @@ bin_dir = ""
 [terminal]
 # 網頁版 psql 終端機，預設關閉
 enabled = false
+
+[files]
+# 每個帳號檔案空間的容量上限，備份檔也算在內
+quota = "50GiB"
 ```
 
 環境變數：
@@ -3700,6 +3767,23 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 40.10 | 取消共用 | dev 開著的 link、分頁、終端機立刻關閉，連線從清單消失 |
 | 40.11 | 擁有者改主機後，dev 再開啟 | 要重新輸入密碼，不會把記住的密碼送到新主機 |
 | 40.12 | 沒有 `connections.share` 的帳號設定共用 | 403 |
+
+### 43 檔案管理（P5）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 43.1 | 建資料夾、上傳、下載、改名、移動、刪除 | 都成功；下載內容與上傳的 sha256 相同；刪除有內容的資料夾要另外確認 |
+| 43.2 | 路徑 `../x`、`a/../../x`、`/etc/passwd`、`a\..\x`、含空字元、以點開頭、結尾是點或空白 | 422 |
+| 43.3 | 在空間裡手動放一個指向別處的符號連結 | 清單略過它；下載、上傳到裡面、改名、刪除都回 422 |
+| 43.4 | 超過容量上傳；備份寫到一半超過容量 | 413；背景程序失敗並說明原因；都沒有留下檔案 |
+| 43.5 | dev 列出檔案；用 admin 的檔案路徑存取 | 看不到；404 |
+| 43.6 | 備份到 `backups/每日`，再從這個檔還原 | 檔案出現在該資料夾；還原成功 |
+| 43.7 | 匯入檔案空間裡的 CSV | 匯入成功，筆數相同 |
+| 43.8 | SQL 分頁存到伺服器，再從伺服器開啟 | 內容相同；同名檔案要確認才覆蓋 |
+| 43.9 | 用舊版的資料目錄啟動 | 舊備份檔出現在 `admin` 的 `backups` |
+| 43.10 | 把資料表匯出到檔案空間 | 內容與直接下載的相同；中途失敗不留檔案 |
+| 43.11 | 只有 `backup` 權限的帳號：備份、還原、存取 `backups` 以外的路徑 | 前兩項成功；最後一項 403 |
+| 43.12 | 刪除帳號並轉給 admin；另一次選一起刪除 | 檔案搬到 admin 的 `from-<帳號>`；一起刪除時檔案不存在 |
 
 ### 49 對照 pgAdmin 補上的功能（P1–P3）
 
