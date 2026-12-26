@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, Query, State},
 };
 use pgmote_core::monitor;
-use pgmote_shared::{MonitorActivity, MonitorStats, ServerLog, SessionActionResult};
+use pgmote_shared::{MonitorActivity, MonitorStats, ReplicationStatus, ServerLog, SessionActionResult};
 use serde::Deserialize;
 
 use crate::{
@@ -31,6 +31,15 @@ pub async fn activity(
 ) -> ApiResult<Json<MonitorActivity>> {
     let client = state.links.get(&owner, &lid)?.default_client().await?;
     Ok(Json(monitor::activity(&client).await.map_err(|e| ApiErr::pg(&e))?))
+}
+
+pub async fn replication(
+    State(state): State<AppState>,
+    Extension(Owner(owner)): Extension<Owner>,
+    Path(lid): Path<String>,
+) -> ApiResult<Json<ReplicationStatus>> {
+    let client = state.links.get(&owner, &lid)?.default_client().await?;
+    Ok(Json(monitor::replication(&client).await.map_err(|e| ApiErr::pg(&e))?))
 }
 
 pub async fn signal(

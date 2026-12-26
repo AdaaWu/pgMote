@@ -1,6 +1,9 @@
 //! 即時監控：統計快照、session、鎖定、預備交易、伺服器日誌
 
-use pgmote_shared::{ConnectionCounts, LockItem, MonitorActivity, MonitorStats, PreparedItem, ServerLog, SessionItem};
+use pgmote_shared::{
+    ConnectionCounts, LockItem, MonitorActivity, MonitorStats, PreparedItem, ReceiverInfo, ReplicaItem, ReplicationStatus,
+    ServerLog, SessionItem, SlotItem, SubscriptionStat,
+};
 use tokio_postgres::{Client, Error};
 
 /// 時間欄位一律轉成 UTC 的 RFC 3339 文字
@@ -149,6 +152,126 @@ pub async fn signal(client: &Client, pid: i32, terminate: bool) -> Result<(bool,
     };
     let ok: bool = client.query_one(sql, &[&pid]).await?.get(0);
     Ok((ok, user))
+}
+
+/// 複寫狀態；落後量以這台目前的 WAL 位置為準，逐段計算
+pub async fn replication(client: &Client) -> Result<ReplicationStatus, Error> {
+    let ts = |col: &str| format!("pg_catalog.to_char({col} AT TIME ZONE 'UTC', '{TS}')");
+    let head = client
+        .query_one(
+            "SELECT r.on, pg_catalog.current_setting('wal_level'), l.lsn::text
+             FROM (SELECT pg_catalog.pg_is_in_recovery() AS on) r,
+                  LATERAL (SELECT CASE WHEN r.on
+                                       THEN COALESCE(pg_catalog.pg_last_wal_receive_lsn(), pg_catalog.pg_last_wal_replay_lsn())
+                                       ELSE pg_catalog.pg_current_wal_lsn() END AS lsn) l",
+            &[],
+        )
+        .await?;
+    let in_recovery: bool = head.get(0);
+    let lsn: Option<String> = head.get(2);
+    let diff = |a: &str, b: &str| format!("pg_catalog.pg_wal_lsn_diff({a}, {b})::bigint");
+
+    let replicas = client
+        .query(
+            &format!(
+                "SELECT r.pid, r.usename::text, NULLIF(r.application_name, ''), pg_catalog.host(r.client_addr), r.state, r.sync_state, {},
+                        r.sent_lsn::text, r.replay_lsn::text, {}, {}, {}, {},
+                        extract(epoch FROM r.replay_lag)::float8
+                 FROM pg_catalog.pg_stat_replication r
+                 ORDER BY r.application_name, r.pid",
+                ts("r.backend_start"),
+                diff("$1::text::pg_lsn", "r.sent_lsn"),
+                diff("r.sent_lsn", "r.write_lsn"),
+                diff("r.write_lsn", "r.flush_lsn"),
+                diff("r.flush_lsn", "r.replay_lsn"),
+            ),
+            &[&lsn],
+        )
+        .await?
+        .iter()
+        .map(|r| ReplicaItem {
+            pid: r.get(0),
+            user: r.get(1),
+            application: r.get(2),
+            client: r.get(3),
+            state: r.get(4),
+            sync_state: r.get(5),
+            started: r.get(6),
+            sent_lsn: r.get(7),
+            replay_lsn: r.get(8),
+            sent_lag: r.get(9),
+            write_lag: r.get(10),
+            flush_lag: r.get(11),
+            replay_lag: r.get(12),
+            replay_seconds: r.get(13),
+        })
+        .collect();
+    let slots = client
+        .query(
+            &format!(
+                "SELECT s.slot_name::text, s.slot_type, s.plugin::text, s.database::text, s.active, s.temporary,
+                        s.restart_lsn::text, {}, s.wal_status
+                 FROM pg_catalog.pg_replication_slots s ORDER BY s.slot_name",
+                diff("$1::text::pg_lsn", "s.restart_lsn")
+            ),
+            &[&lsn],
+        )
+        .await?
+        .iter()
+        .map(|r| SlotItem {
+            name: r.get(0),
+            slot_type: r.get(1),
+            plugin: r.get(2),
+            database: r.get(3),
+            active: r.get(4),
+            temporary: r.get(5),
+            restart_lsn: r.get(6),
+            retained: r.get(7),
+            wal_status: r.get(8),
+        })
+        .collect();
+    let receiver = if in_recovery {
+        // 接收與重播的位置相同時沒有落後，不看最後一筆交易的時間
+        let row = client
+            .query_one(
+                "SELECT w.status, w.sender_host, w.sender_port, w.slot_name::text, p.received::text, p.replayed::text,
+                        pg_catalog.pg_wal_lsn_diff(p.received, p.replayed)::bigint,
+                        CASE WHEN p.received = p.replayed THEN 0
+                             ELSE extract(epoch FROM pg_catalog.now() - pg_catalog.pg_last_xact_replay_timestamp()) END::float8,
+                        pg_catalog.pg_is_wal_replay_paused()
+                 FROM (SELECT pg_catalog.pg_last_wal_receive_lsn() AS received, pg_catalog.pg_last_wal_replay_lsn() AS replayed) p
+                 LEFT JOIN pg_catalog.pg_stat_wal_receiver w ON true",
+                &[],
+            )
+            .await?;
+        Some(ReceiverInfo {
+            status: row.get(0),
+            sender_host: row.get(1),
+            sender_port: row.get(2),
+            slot: row.get(3),
+            received_lsn: row.get(4),
+            replayed_lsn: row.get(5),
+            replay_lag: row.get(6),
+            replay_seconds: row.get(7),
+            paused: row.get(8),
+        })
+    } else {
+        None
+    };
+    let subscriptions = client
+        .query(
+            &format!(
+                "SELECT s.subname::text, s.pid, s.received_lsn::text, {}
+                 FROM pg_catalog.pg_stat_subscription s WHERE s.relid IS NULL ORDER BY s.subname, s.pid",
+                ts("s.last_msg_receipt_time")
+            ),
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|r| SubscriptionStat { name: r.get(0), pid: r.get(1), received_lsn: r.get(2), last_message: r.get(3) })
+        .collect();
+    Ok(ReplicationStatus { in_recovery, wal_level: head.get(1), lsn, replicas, slots, receiver, subscriptions })
 }
 
 /// 讀目前日誌檔的最後幾個位元組

@@ -135,6 +135,7 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/monitor/activity", get(monitor::activity))
         .route("/links/{lid}/monitor/sessions/{pid}/{action}", post(monitor::signal))
         .route("/links/{lid}/monitor/log", get(monitor::log))
+        .route("/links/{lid}/monitor/replication", get(monitor::replication))
         .route("/links/{lid}/server/status", get(server_ops::status))
         .route("/links/{lid}/server/reload", post(server_ops::reload))
         .route("/links/{lid}/server/restore-point", post(server_ops::restore_point))
