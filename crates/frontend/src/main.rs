@@ -24,6 +24,7 @@ use pgmote_shared::{AuthStage, AuthState};
 
 use crate::pages::{
     auth::{FirstPassword, Login, Setup},
+    mfa::{MfaLoginPage, MfaSetup},
     shell::Shell,
 };
 
@@ -56,6 +57,7 @@ fn Main() -> impl IntoView {
 
     // 管理員設的密碼只能用來換成自己的，換好才進得去
     let must_change = Memo::new(move |_| ctx.user.with(|user| user.as_ref().is_some_and(|user| user.must_change_password)));
+    let must_set_mfa = Memo::new(move |_| ctx.user.with(|user| user.as_ref().is_some_and(|user| user.mfa_setup_required)));
     move || match ctx.stage.get() {
         None => view! {
             <main class="auth-page">
@@ -65,7 +67,9 @@ fn Main() -> impl IntoView {
         .into_any(),
         Some(AuthStage::SetupRequired) => view! { <Setup /> }.into_any(),
         Some(AuthStage::LoginRequired) => view! { <Login /> }.into_any(),
+        Some(AuthStage::MfaRequired) => view! { <MfaLoginPage /> }.into_any(),
         Some(AuthStage::Authenticated) if must_change.get() => view! { <FirstPassword /> }.into_any(),
+        Some(AuthStage::Authenticated) if must_set_mfa.get() => view! { <MfaSetup /> }.into_any(),
         Some(AuthStage::Authenticated) => view! { <Shell /> }.into_any(),
     }
 }

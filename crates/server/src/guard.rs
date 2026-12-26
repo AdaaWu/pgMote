@@ -45,6 +45,7 @@ fn is_public(method: &Method, path: &str) -> bool {
     matches!(
         (method.as_str(), path),
         ("GET", "/api/health") | ("GET", "/api/auth/state") | ("POST", "/api/auth/setup") | ("POST", "/api/auth/login")
+            | ("POST", "/api/auth/mfa")
     )
 }
 
@@ -54,7 +55,16 @@ fn allowed_before_password_change(method: &Method, path: &str) -> bool {
         || matches!((method.as_str(), path), ("POST", "/api/auth/password") | ("POST", "/api/auth/logout"))
 }
 
-fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+/// 規定要啟用但還沒設定的帳號，另外只能設定兩階段驗證
+fn allowed_before_mfa_setup(method: &Method, path: &str) -> bool {
+    allowed_before_password_change(method, path)
+        || matches!(
+            (method.as_str(), path),
+            ("GET", "/api/me/mfa") | ("POST", "/api/me/mfa/totp") | ("POST", "/api/me/mfa/totp/verify")
+        )
+}
+
+pub fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get_all(COOKIE).iter().filter_map(|value| value.to_str().ok()).flat_map(|line| line.split(';')).find_map(
         |pair| {
             let (key, value) = pair.trim().split_once('=')?;
@@ -119,6 +129,9 @@ fn check(state: &AppState, req: &mut Request) -> Result<(), ApiErr> {
         Some((id, account)) => {
             if account.must_change_password && !allowed_before_password_change(&method, &path) {
                 return Err(ApiErr::password_change_required());
+            }
+            if account.mfa_setup_required && !allowed_before_mfa_setup(&method, &path) {
+                return Err(ApiErr::mfa_setup_required());
             }
             // 沒有對到路由的請求接著會回 404，不必檢查
             let route = req.extensions().get::<MatchedPath>().cloned();

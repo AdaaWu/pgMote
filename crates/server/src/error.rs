@@ -46,6 +46,10 @@ impl ApiErr {
         Self::new(StatusCode::FORBIDDEN, "password_change_required", "請先變更密碼")
     }
 
+    pub fn mfa_setup_required() -> Self {
+        Self::new(StatusCode::FORBIDDEN, "mfa_setup_required", "請先設定兩階段驗證")
+    }
+
     pub fn not_found() -> Self {
         Self::new(StatusCode::NOT_FOUND, "not_found", "找不到這個資源")
     }

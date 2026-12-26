@@ -18,6 +18,7 @@ use crate::{
         erd::ErdView,
         files::FilesView,
         jobs::JobsView,
+        mfa::MfaDialog,
         server::ServerView,
         terminal::TerminalView,
         users::{UsersView, role_label},
@@ -147,7 +148,7 @@ fn ThemeButton() -> impl IntoView {
 }
 
 #[component]
-fn AccountMenu(changing_password: RwSignal<bool>) -> impl IntoView {
+fn AccountMenu(changing_password: RwSignal<bool>, mfa: RwSignal<bool>) -> impl IntoView {
     let prefs = expect_context::<Prefs>();
     let open = RwSignal::new(false);
     let outside = window_event_listener(ev::mousedown, move |_| open.set(false));
@@ -160,9 +161,9 @@ fn AccountMenu(changing_password: RwSignal<bool>) -> impl IntoView {
         outside.remove();
         escape.remove();
     });
-    let pick = move |action: fn(Prefs, RwSignal<bool>)| {
+    let show = move |dialog: RwSignal<bool>| {
         open.set(false);
-        action(prefs, changing_password);
+        dialog.set(true);
     };
     let user = ctx().user;
     let name = move || user.with(|user| user.as_ref().map(|user| user.display_name.clone()).unwrap_or_default());
@@ -189,16 +190,20 @@ fn AccountMenu(changing_password: RwSignal<bool>) -> impl IntoView {
                         <span class="muted">{who}</span>
                     </p>
                     <hr />
-                    <button class="menu-item" role="menuitem" on:click=move |_| pick(|prefs, _| prefs.dialog.set(true))>
+                    <button class="menu-item" role="menuitem" on:click=move |_| show(prefs.dialog)>
                         <Icon name="settings" />
                         {t("偏好設定")}
                     </button>
-                    <button class="menu-item" role="menuitem" on:click=move |_| pick(|_, changing| changing.set(true))>
+                    <button class="menu-item" role="menuitem" on:click=move |_| show(changing_password)>
                         <Icon name="key" />
                         {t("變更密碼")}
                     </button>
+                    <button class="menu-item" role="menuitem" on:click=move |_| show(mfa)>
+                        <Icon name="shield" />
+                        {t("兩階段驗證")}
+                    </button>
                     <hr />
-                    <button class="menu-item" role="menuitem" on:click=move |_| pick(|_, _| logout())>
+                    <button class="menu-item" role="menuitem" on:click=move |_| logout()>
                         <Icon name="logout" />
                         {t("登出")}
                     </button>
@@ -235,6 +240,7 @@ fn report_activity() {
 pub fn Shell() -> impl IntoView {
     let route = ctx().route;
     let changing_password = RwSignal::new(false);
+    let mfa = RwSignal::new(false);
     let prefs = Prefs::new();
     let ws = Ws::new();
     provide_context(prefs);
@@ -266,7 +272,7 @@ pub fn Shell() -> impl IntoView {
                         <Icon name="tour" />
                         <span>{t("教學")}</span>
                     </button>
-                    <AccountMenu changing_password=changing_password />
+                    <AccountMenu changing_password=changing_password mfa=mfa />
                 </div>
             </header>
             <TourOverlay tour=tour />
@@ -342,6 +348,9 @@ pub fn Shell() -> impl IntoView {
             </Show>
             <Show when=move || changing_password.get()>
                 <PasswordDialog on_close=move |_| changing_password.set(false) />
+            </Show>
+            <Show when=move || mfa.get()>
+                <MfaDialog on_close=move |_| mfa.set(false) />
             </Show>
         </div>
     }

@@ -11,7 +11,7 @@ import sys
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "crates/server/src")
 METHODS = "GET|POST|PUT|DELETE"
 # 不用登入就能呼叫，由登入檢查處理
-PUBLIC = {("GET", "/health"), ("GET", "/auth/state"), ("POST", "/auth/setup"), ("POST", "/auth/login")}
+PUBLIC = {("GET", "/health"), ("GET", "/auth/state"), ("POST", "/auth/setup"), ("POST", "/auth/login"), ("POST", "/auth/mfa")}
 
 
 def read(name):

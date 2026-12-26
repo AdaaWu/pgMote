@@ -23,6 +23,8 @@ fn rule(method: &Method, route: &str) -> Option<Rule> {
     let method = if method == Method::HEAD { "GET" } else { method.as_str() };
     Some(match (method, route) {
         ("POST", "/auth/logout" | "/auth/password") => Login,
+        ("GET", "/me/mfa") | ("POST", "/me/mfa/totp" | "/me/mfa/totp/verify") => Login,
+        ("DELETE", "/me/mfa/totp") => Login,
         ("GET" | "PUT", "/preferences") => Login,
         ("GET" | "DELETE", "/history") => Login,
         ("GET" | "POST", "/snippets") => Login,

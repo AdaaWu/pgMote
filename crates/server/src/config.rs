@@ -38,6 +38,8 @@ pub struct Config {
     /// 網頁版 psql 終端機開關，預設關閉
     pub terminal_enabled: bool,
     pub files_quota: u64,
+    /// 每個帳號都要啟用兩階段驗證
+    pub require_mfa: bool,
 }
 
 #[derive(Deserialize)]
@@ -56,6 +58,13 @@ struct RawConfig {
     tools: RawTools,
     terminal: RawTerminal,
     files: RawFiles,
+    auth: RawAuth,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct RawAuth {
+    require_mfa: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -106,6 +115,7 @@ impl Default for RawConfig {
             tools: RawTools::default(),
             terminal: RawTerminal::default(),
             files: RawFiles::default(),
+            auth: RawAuth::default(),
         }
     }
 }
@@ -211,6 +221,7 @@ impl Config {
             tools_dir: Some(raw.tools.bin_dir.trim()).filter(|d| !d.is_empty()).map(PathBuf::from),
             terminal_enabled: raw.terminal.enabled,
             files_quota: parse_size("files.quota", &raw.files.quota)? as u64,
+            require_mfa: raw.auth.require_mfa,
         })
     }
 

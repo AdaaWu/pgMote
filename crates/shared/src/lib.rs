@@ -70,7 +70,18 @@ pub struct Diagnosis {
 pub enum AuthStage {
     SetupRequired,
     LoginRequired,
+    /// 密碼已通過，還要輸入驗證碼
+    MfaRequired,
     Authenticated,
+}
+
+/// 兩階段驗證的方式
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MfaMethod {
+    Totp,
+    /// 備用碼
+    Recovery,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +90,54 @@ pub struct AuthState {
     /// 登入後才有
     #[serde(default)]
     pub user: Option<CurrentUser>,
+    /// 等待驗證碼時可以用的方式
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub methods: Vec<MfaMethod>,
+}
+
+impl AuthState {
+    pub fn login_required() -> Self {
+        Self { state: AuthStage::LoginRequired, user: None, methods: Vec::new() }
+    }
+}
+
+/// 登入的第二步
+#[derive(Clone, Serialize, Deserialize)]
+pub struct MfaLogin {
+    pub method: MfaMethod,
+    pub code: String,
+}
+
+/// 開始設定或移除前確認是本人
+#[derive(Clone, Serialize, Deserialize)]
+pub struct MfaPassword {
+    pub password: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MfaStatus {
+    pub totp: bool,
+    /// 還沒用過的備用碼數量
+    pub recovery_left: i64,
+    /// 設定檔規定每個帳號都要啟用
+    pub required: bool,
+}
+
+/// 驗證器 App 要登記的密鑰
+#[derive(Clone, Serialize, Deserialize)]
+pub struct TotpSecret {
+    pub secret: String,
+    pub uri: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct MfaCode {
+    pub code: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RecoveryCodes {
+    pub recovery_codes: Vec<String>,
 }
 
 /// 功能權限，和 PostgreSQL 的權限無關
@@ -150,6 +209,8 @@ pub struct CurrentUser {
     pub role_name: String,
     pub permissions: Vec<Permission>,
     pub must_change_password: bool,
+    /// 規定要啟用兩階段驗證，這個帳號還沒設定
+    pub mfa_setup_required: bool,
 }
 
 impl CurrentUser {
@@ -168,6 +229,8 @@ pub struct UserInfo {
     pub role_name: String,
     pub disabled: bool,
     pub must_change_password: bool,
+    /// 啟用了兩階段驗證
+    pub mfa: bool,
     /// 擁有的連線數，刪除帳號前提醒用
     pub connections: i64,
     pub created_at: String,
@@ -187,6 +250,9 @@ pub struct UserUpdate {
     pub display_name: String,
     pub role_id: i64,
     pub disabled: bool,
+    /// 清掉對方的兩階段驗證
+    #[serde(default)]
+    pub reset_mfa: bool,
 }
 
 /// 管理員替別人重設密碼

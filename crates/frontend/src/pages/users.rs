@@ -161,7 +161,20 @@ fn UserTable(accounts: Accounts) -> impl IntoView {
                     <span class="muted mono">{user.username.clone()}</span>
                 </td>
                 <td>{role_label(&user.role_name)}</td>
-                <td>{status_tag(&user)}</td>
+                <td>
+                    {status_tag(&user)}
+                    {user
+                        .mfa
+                        .then(|| {
+                            view! {
+                                " "
+                                <span class="tag info" title=t("已啟用兩階段驗證")>
+                                    <Icon name="shield" />
+                                    <span class="sr-only">{t("已啟用兩階段驗證")}</span>
+                                </span>
+                            }
+                        })}
+                </td>
                 <td>{user.connections}</td>
                 <td>{user.last_login_at.as_deref().map_or_else(|| t("還沒登入過").to_owned(), local_time)}</td>
                 <td class="row-actions">
@@ -265,6 +278,8 @@ fn UserForm(accounts: Accounts, user: Option<UserInfo>) -> impl IntoView {
     });
     let role = RwSignal::new(user.as_ref().map(|user| user.role_id).or(least).unwrap_or_default());
     let disabled = RwSignal::new(user.as_ref().is_some_and(|user| user.disabled));
+    let has_mfa = user.as_ref().is_some_and(|user| user.mfa);
+    let reset_mfa = RwSignal::new(false);
     let password = RwSignal::new(String::new());
     let error = RwSignal::new(None::<ApiError>);
     let busy = RwSignal::new(false);
@@ -277,7 +292,12 @@ fn UserForm(accounts: Accounts, user: Option<UserInfo>) -> impl IntoView {
         spawn_local(async move {
             let result = match id {
                 Some(id) => {
-                    let body = UserUpdate { display_name, role_id, disabled: disabled.get_untracked() };
+                    let body = UserUpdate {
+                        display_name,
+                        role_id,
+                        disabled: disabled.get_untracked(),
+                        reset_mfa: reset_mfa.get_untracked(),
+                    };
                     api::put::<_, UserInfo>(&format!("/api/users/{id}"), &body).await
                 }
                 None => {
@@ -347,7 +367,16 @@ fn UserForm(accounts: Accounts, user: Option<UserInfo>) -> impl IntoView {
                                 <input type="checkbox" bind:checked=disabled />
                                 {t("停用這個帳號")}
                             </label>
-                            <p class="notice info">{t("換角色或停用會立刻登出對方，沒存檔的內容會消失。")}</p>
+                            {has_mfa
+                                .then(|| {
+                                    view! {
+                                        <label class="check">
+                                            <input type="checkbox" bind:checked=reset_mfa />
+                                            {t("清掉對方的兩階段驗證（手機遺失時用）")}
+                                        </label>
+                                    }
+                                })}
+                            <p class="notice info">{t("換角色、停用或清掉兩階段驗證會立刻登出對方，沒存檔的內容會消失。")}</p>
                         }
                     })}
                 <ErrorBox error=error />

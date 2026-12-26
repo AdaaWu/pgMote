@@ -13,7 +13,7 @@ pub const MAIN: TourDef = TourDef {
         Step { target: "sidebar-conns", title: "開啟連線", body: "點一下連線名稱就會連上資料庫：下面出現依用途分類的物件樹，右邊出現這個資料庫的總覽。", act: Act::None },
         Step { target: "tab-overview", title: "總覽", body: "開啟連線後，這裡用地圖呈現整個資料庫：方塊越大資料越多，顏色越深讀取越多。點方塊就開啟那張表。", act: Act::None },
         Step { target: "topbar-nav", title: "切換功能頁", body: "左側功能列依用途分成「資料」「設計」「開發」「維運」。最下面的「收合」只留圖示。每頁第一次打開都有自己的教學。", act: Act::None },
-        Step { target: "topbar-prefs", title: "你的帳號", body: "這裡顯示目前登入的帳號。點開後「偏好設定」可換語言與主題、設定查詢結果最多顯示幾列；變更密碼與登出也在這裡。", act: Act::None },
+        Step { target: "topbar-prefs", title: "你的帳號", body: "這裡顯示目前登入的帳號。點開後「偏好設定」可換語言與主題、設定查詢結果最多顯示幾列；變更密碼、兩階段驗證與登出也在這裡。", act: Act::None },
         Step { target: "topbar-tour", title: "教學目錄", body: "按這裡打開教學目錄：可以繼續完整導覽，或挑一章重看。每頁標題旁的 ⓘ 是說明手冊，滑過就顯示，點一下固定。", act: Act::None },
     ],
 };

@@ -2,7 +2,7 @@
 
 use crate::i18n::t;
 use leptos::{ev, prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, AuthStage, AuthState, LoginRequest, PasswordChangeRequest, SetupRequest};
+use pgmote_shared::{ApiError, AuthState, LoginRequest, PasswordChangeRequest, SetupRequest};
 
 use crate::{
     api,
@@ -15,7 +15,7 @@ fn mismatch() -> ApiError {
 }
 
 #[component]
-fn AuthCard(#[prop(into)] title: String, #[prop(into)] lead: String, children: Children) -> impl IntoView {
+pub fn AuthCard(#[prop(into)] title: String, #[prop(into)] lead: String, children: Children) -> impl IntoView {
     view! {
         <main class="auth-page">
             <section class="auth-card">
@@ -230,6 +230,6 @@ pub fn FirstPassword() -> impl IntoView {
 pub fn logout() {
     spawn_local(async move {
         let _ = api::post::<_, AuthState>("/api/auth/logout", &pgmote_shared::Empty {}).await;
-        ctx().signed(AuthState { state: AuthStage::LoginRequired, user: None });
+        ctx().signed(AuthState::login_required());
     });
 }

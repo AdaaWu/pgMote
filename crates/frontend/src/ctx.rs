@@ -3,7 +3,7 @@
 use std::cell::Cell;
 
 use leptos::prelude::*;
-use pgmote_shared::{AuthStage, AuthState, CurrentUser, Permission};
+use pgmote_shared::{AuthStage, AuthState, CurrentUser, MfaMethod, Permission};
 use wasm_bindgen::JsValue;
 
 #[derive(Clone, Copy)]
@@ -11,6 +11,8 @@ pub struct Ctx {
     /// 尚未查到登入階段時為 None
     pub stage: RwSignal<Option<AuthStage>>,
     pub user: RwSignal<Option<CurrentUser>>,
+    /// 等待驗證碼時可以用的方式
+    pub methods: RwSignal<Vec<MfaMethod>>,
     pub route: RwSignal<String>,
 }
 
@@ -23,7 +25,12 @@ fn current_path() -> String {
 }
 
 pub fn init() -> Ctx {
-    let ctx = Ctx { stage: RwSignal::new(None), user: RwSignal::new(None), route: RwSignal::new(current_path()) };
+    let ctx = Ctx {
+        stage: RwSignal::new(None),
+        user: RwSignal::new(None),
+        methods: RwSignal::new(Vec::new()),
+        route: RwSignal::new(current_path()),
+    };
     CTX.with(|cell| cell.set(Some(ctx)));
 
     let back = window_event_listener(leptos::ev::popstate, move |_| ctx.route.set(current_path()));
@@ -60,6 +67,7 @@ impl Ctx {
         if self.user.with_untracked(|user| *user != state.user) {
             self.user.set(state.user);
         }
+        self.methods.set(state.methods);
         if self.stage.get_untracked() != Some(state.state) {
             self.stage.set(Some(state.state));
         }
@@ -87,6 +95,6 @@ pub fn navigate(path: &str) {
 pub fn session_lost() {
     let ctx = ctx();
     if ctx.stage.get_untracked() == Some(AuthStage::Authenticated) {
-        ctx.signed(AuthState { state: AuthStage::LoginRequired, user: None });
+        ctx.signed(AuthState::login_required());
     }
 }

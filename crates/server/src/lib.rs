@@ -26,6 +26,7 @@ mod hba_view;
 mod history;
 mod jobs;
 mod links;
+mod mfa;
 mod monitor;
 mod net;
 mod overview;
@@ -76,6 +77,10 @@ fn app(state: AppState) -> Router {
         .route("/auth/login", post(auth::login))
         .route("/auth/logout", post(auth::logout))
         .route("/auth/password", post(auth::change_password))
+        .route("/auth/mfa", post(auth::mfa_login))
+        .route("/me/mfa", get(mfa::status))
+        .route("/me/mfa/totp", post(mfa::totp_start).delete(mfa::totp_remove))
+        .route("/me/mfa/totp/verify", post(mfa::totp_verify))
         .route("/audit", get(audit::list))
         .route("/users", get(users::list).post(users::create))
         .route("/users/{id}", put(users::update).delete(users::delete))
@@ -266,7 +271,7 @@ pub fn reset_admin(config: &Config) -> Result<(), String> {
     let store = Store::open(&config.data_dir)?;
 
     println!("這個動作會：");
-    println!("  - 清掉 admin 的密碼並恢復成啟用中的管理員，下次啟動重新走首次設定");
+    println!("  - 清掉 admin 的密碼與兩階段驗證並恢復成啟用中的管理員，下次啟動重新走首次設定");
     println!("  - 沒有其他帳號時，清除所有已儲存的連線密碼、用戶端私鑰與 SSH 憑證，之後要重新輸入");
     println!("  - 有其他帳號時，已儲存的密碼保留；等其他帳號登入後，admin 再登入一次就能使用");
     println!("其他帳號、連線設定與稽核紀錄都會保留。請先停止執行中的 pgMote。");

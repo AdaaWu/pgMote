@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use zeroize::Zeroizing;
 
 use crate::{
-    audit,
+    accounts, audit,
     auth::{self, Account, Actor},
     clock,
     crypto::Key,
@@ -22,7 +22,8 @@ use crate::{
 const NAME_LIMIT: usize = 64;
 
 const COLUMNS: &str = "u.id, u.username, u.display_name, u.role_id, r.name, u.disabled, u.must_change_password,
-    (SELECT count(*) FROM connections c WHERE c.owner_user_id = u.id), u.created_at, u.last_login_at
+    (SELECT count(*) FROM connections c WHERE c.owner_user_id = u.id), u.created_at, u.last_login_at,
+    EXISTS (SELECT 1 FROM user_mfa m WHERE m.user_id = u.id)
     FROM users u JOIN roles r ON r.id = u.role_id";
 
 fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserInfo> {
@@ -37,6 +38,7 @@ fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserInfo> {
         connections: row.get(7)?,
         created_at: row.get(8)?,
         last_login_at: row.get(9)?,
+        mfa: row.get(10)?,
     })
 }
 
@@ -161,6 +163,9 @@ pub async fn update(
     if id == account.id && (request.disabled || request.role_id != old.role_id) {
         return Err(ApiErr::conflict("不能停用自己，也不能換自己的角色"));
     }
+    if id == account.id && request.reset_mfa {
+        return Err(ApiErr::conflict("自己的兩階段驗證請在帳號選單移除，要先輸入密碼"));
+    }
 
     let new_name = display_name.clone();
     let info = state
@@ -177,6 +182,9 @@ pub async fn update(
             if !admin_remains(&tx)? {
                 return Ok(Err(last_admin()));
             }
+            if request.reset_mfa {
+                accounts::clear_mfa(&tx, id)?;
+            }
             let info = find(&tx, id)?;
             tx.commit()?;
             Ok(info.ok_or_else(ApiErr::not_found))
@@ -184,7 +192,7 @@ pub async fn update(
         .await??;
 
     // 只改顯示名稱不必把對方登出
-    if info.role_id != old.role_id || info.disabled != old.disabled {
+    if info.role_id != old.role_id || info.disabled != old.disabled || request.reset_mfa {
         end_sessions(&state, id);
     } else {
         state.auth().rename(id, &display_name);
@@ -193,6 +201,7 @@ pub async fn update(
         ("display_name", info.display_name != old.display_name),
         ("role", info.role_id != old.role_id),
         ("disabled", info.disabled != old.disabled),
+        ("mfa", info.mfa != old.mfa),
     ];
     let changed = changed.iter().filter(|(_, differs)| *differs).map(|(name, _)| *name).collect::<Vec<_>>();
     let target = format!("{} · {}", info.username, changed.join(","));

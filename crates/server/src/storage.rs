@@ -254,6 +254,22 @@ CREATE TABLE shared_credentials (
     PRIMARY KEY (connection_id, user_id)
 );
 ",
+    // 兩階段驗證與備用碼
+    "
+CREATE TABLE user_mfa (
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    method TEXT NOT NULL,
+    secret_enc BLOB,
+    last_step INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, method)
+);
+CREATE TABLE recovery_codes (
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    code_hash BLOB NOT NULL,
+    PRIMARY KEY (user_id, code_hash)
+);
+",
 ];
 
 /// 單一連線加互斥鎖，在阻塞執行緒池執行

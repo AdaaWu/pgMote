@@ -12,10 +12,11 @@ use axum::{
     Extension, Json,
     extract::State,
     http::{HeaderMap, HeaderValue, StatusCode, header::SET_COOKIE},
-    response::{IntoResponse, Response},
+    response::{AppendHeaders, IntoResponse, Response},
 };
 use pgmote_shared::{
-    AuthStage, AuthState, CurrentUser, Empty, LoginRequest, PasswordChangeRequest, Permission, SetupRequest,
+    AuthStage, AuthState, CurrentUser, Empty, LoginRequest, MfaLogin, MfaMethod, PasswordChangeRequest, Permission,
+    SetupRequest,
 };
 use rusqlite::params;
 use subtle::ConstantTimeEq;
@@ -26,12 +27,18 @@ use crate::{
     config::Config,
     crypto::{self, Key},
     error::{ApiErr, ApiJson, ApiResult},
+    guard::cookie_value,
+    mfa,
     state::AppState,
 };
 
 pub const COOKIE_NAME: &str = "pgmote_session";
+const MFA_COOKIE: &str = "pgmote_mfa";
 const DEK_AAD: &[u8] = b"pgmote:dek";
 const MAX_SESSIONS_PER_USER: usize = 5;
+/// 通過密碼後多久內要輸入驗證碼，也是設定驗證器的期限
+pub const MFA_WINDOW: Duration = Duration::from_secs(600);
+const MAX_MFA_TRIES: u32 = 5;
 /// 帳號不存在時拿來比對的雜湊，讓回應時間和密碼錯誤一樣
 const NO_ACCOUNT_HASH: &str =
     "$argon2id$v=19$m=65536,t=3,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -76,6 +83,19 @@ struct Session {
     account: Account,
     created: Instant,
     last_seen: Instant,
+}
+
+/// 密碼已通過、還沒輸入驗證碼的登入
+struct Pending {
+    verified: Verified,
+    created: Instant,
+    tries: u32,
+}
+
+/// 還沒確認的驗證器密鑰
+struct Enrolling {
+    secret: Zeroizing<Vec<u8>>,
+    created: Instant,
 }
 
 #[derive(Default)]
@@ -164,12 +184,22 @@ pub struct Auth {
     sessions: HashMap<SessionId, Session>,
     dek: Option<Key>,
     throttle: Throttle,
+    pending: HashMap<SessionId, Pending>,
+    enrolling: HashMap<i64, Enrolling>,
 }
 
 impl Auth {
     pub fn new(needs_setup: bool) -> Self {
         let setup_code = needs_setup.then(|| crypto::base32(&crypto::random_bytes::<20>()));
-        Self { needs_setup, setup_code, sessions: HashMap::new(), dek: None, throttle: Throttle::default() }
+        Self {
+            needs_setup,
+            setup_code,
+            sessions: HashMap::new(),
+            dek: None,
+            throttle: Throttle::default(),
+            pending: HashMap::new(),
+            enrolling: HashMap::new(),
+        }
     }
 
     pub fn setup_code(&self) -> Option<&str> {
@@ -215,6 +245,42 @@ impl Auth {
         (crypto::b64url(&raw), id, evicted)
     }
 
+    /// 記下通過密碼的人，回傳 cookie 值；同一個帳號太多時作廢最舊的
+    fn add_pending(&mut self, verified: Verified) -> String {
+        let user = verified.account.user.id;
+        let own = self.pending.iter().filter(|(_, p)| p.verified.account.user.id == user);
+        let mut own = own.map(|(id, p)| (p.created, *id)).collect::<Vec<_>>();
+        own.sort_unstable();
+        let excess = (own.len() + 1).saturating_sub(MAX_SESSIONS_PER_USER);
+        for (_, id) in own.into_iter().take(excess) {
+            self.pending.remove(&id);
+        }
+        let raw = crypto::random_bytes::<32>();
+        self.pending.insert(crypto::sha256(&raw), Pending { verified, created: Instant::now(), tries: 0 });
+        crypto::b64url(&raw)
+    }
+
+    fn pending(&mut self, id: &SessionId) -> Option<&mut Pending> {
+        self.pending.get_mut(id).filter(|p| p.created.elapsed() < MFA_WINDOW && p.tries < MAX_MFA_TRIES)
+    }
+
+    pub fn start_enrolling(&mut self, user: i64, secret: Zeroizing<Vec<u8>>) {
+        self.enrolling.insert(user, Enrolling { secret, created: Instant::now() });
+    }
+
+    pub fn enrolling(&self, user: i64) -> Option<Zeroizing<Vec<u8>>> {
+        self.enrolling.get(&user).filter(|e| e.created.elapsed() < MFA_WINDOW).map(|e| e.secret.clone())
+    }
+
+    /// 啟用或移除後更新這個帳號的登入狀態
+    pub fn mfa_changed(&mut self, id: i64, setup_required: bool) {
+        self.enrolling.remove(&id);
+        for session in self.sessions.values_mut().filter(|s| s.account.id == id) {
+            let user = CurrentUser { mfa_setup_required: setup_required, ..(*session.account).clone() };
+            session.account = Account(Arc::new(user));
+        }
+    }
+
     fn lock_if_empty(&mut self) {
         if self.sessions.is_empty() {
             self.dek = None;
@@ -247,6 +313,7 @@ impl Auth {
         for id in &ended {
             self.sessions.remove(id);
         }
+        self.pending.retain(|_, p| !matches(&p.verified.account.user));
         self.lock_if_empty();
         ended
     }
@@ -272,25 +339,35 @@ impl Auth {
             self.sessions.remove(id);
         }
         self.lock_if_empty();
+        self.pending.retain(|_, p| p.created.elapsed() < MFA_WINDOW);
+        self.enrolling.retain(|_, e| e.created.elapsed() < MFA_WINDOW);
         self.throttle.cleanup(now);
         expired
     }
 }
 
-fn session_cookie(config: &Config, value: &str, clear: bool) -> HeaderValue {
-    let mut cookie = format!("{COOKIE_NAME}={value}; HttpOnly; SameSite=Strict; Path=/");
+fn cookie(config: &Config, name: &str, value: &str, max_age: Option<u64>) -> HeaderValue {
+    let mut cookie = format!("{name}={value}; HttpOnly; SameSite=Strict; Path=/");
     if config.tls_enabled() {
         cookie.push_str("; Secure");
     }
-    if clear {
-        cookie.push_str("; Max-Age=0");
+    if let Some(secs) = max_age {
+        cookie.push_str(&format!("; Max-Age={secs}"));
     }
     HeaderValue::from_str(&cookie).expect("cookie 只含可見字元")
 }
 
+fn session_cookie(config: &Config, value: &str, clear: bool) -> HeaderValue {
+    cookie(config, COOKIE_NAME, value, clear.then_some(0))
+}
+
 fn respond(status: StatusCode, user: Option<CurrentUser>, cookie: HeaderValue) -> Response {
     let state = if user.is_some() { AuthStage::Authenticated } else { AuthStage::LoginRequired };
-    (status, [(SET_COOKIE, cookie)], Json(AuthState { state, user })).into_response()
+    (status, [(SET_COOKIE, cookie)], Json(AuthState { state, user, methods: Vec::new() })).into_response()
+}
+
+fn mfa_required(methods: Vec<MfaMethod>) -> Json<AuthState> {
+    Json(AuthState { state: AuthStage::MfaRequired, user: None, methods })
 }
 
 /// 帳號密碼規則：12 到 128 字元，不可全為同一字元
@@ -410,10 +487,33 @@ async fn adopt_dek(state: &AppState, id: i64, kek: Key, shared: Option<Key>) -> 
         .map_err(ApiErr::from)
 }
 
-/// 建立登入狀態後重讀帳號；這段期間被停用、換角色、改密碼就作廢，不會留下舊權限
+/// 要本人再輸入一次密碼才能做的事；回傳解開的資料金鑰
+pub async fn confirm_password(
+    state: &AppState,
+    who: Actor,
+    account: &Account,
+    password: String,
+    action: &'static str,
+) -> ApiResult<Option<Key>> {
+    let subject = (who.ip, account.username.to_ascii_lowercase());
+    throttle_gate(state, &subject).await?;
+    let id = account.id;
+    let stored = state.store.call(move |conn| accounts::by_id(conn, id)).await?;
+    let Some(verified) = verify(state, stored, Zeroizing::new(password)).await? else {
+        record_failure(state, who, subject).await;
+        audit::record(state, action, false, who, None, None).await;
+        return Err(invalid_credentials("密碼不正確"));
+    };
+    state.auth().throttle.success(&subject);
+    Ok(verified.dek)
+}
+
+/// 建立登入狀態後重讀帳號；這段期間被停用、換角色、改密碼、動過兩階段驗證就作廢，不會留下舊權限
+/// 啟用了兩階段驗證的帳號，呼叫前要先驗過
 async fn start_session(state: &AppState, verified: Verified) -> ApiResult<Option<(String, CurrentUser)>> {
     let Verified { account, dek } = verified;
-    let user = account.user.clone();
+    let mut user = account.user.clone();
+    user.mfa_setup_required = state.config.require_mfa && !account.mfa;
     let (token, session, evicted) = {
         let mut auth = state.auth();
         if let Some(dek) = dek {
@@ -432,7 +532,8 @@ async fn start_session(state: &AppState, verified: Verified) -> ApiResult<Option
         })
         .await;
     let unchanged = matches!(&fresh, Ok(Some(fresh))
-        if !fresh.disabled && fresh.user == user && fresh.password_hash == account.password_hash);
+        if !fresh.disabled && fresh.user == account.user && fresh.password_hash == account.password_hash
+            && fresh.mfa == account.mfa);
     if !unchanged {
         state.auth().remove(&session);
         fresh?;
@@ -462,6 +563,9 @@ async fn dev_login(state: &AppState, headers: &HeaderMap, who: Actor) -> Option<
     }
     let password = dev_password(&state.config)?;
     let account = state.store.call(|conn| accounts::by_name(conn, accounts::ADMIN)).await.ok()?;
+    if account.as_ref().is_some_and(|account| account.mfa) {
+        return None;
+    }
     let (token, user) = start_session(state, verify(state, account, password).await.ok()??).await.ok()??;
     let who = Actor { user: Some(user.id), ..who };
     audit::record(state, "auth.login", true, who, None, Some("dev".into())).await;
@@ -478,8 +582,14 @@ pub async fn state_handler(
     let stage = if needs_setup {
         AuthStage::SetupRequired
     } else if let Some(account) = current.0 {
-        return Json(AuthState { state: AuthStage::Authenticated, user: Some((*account).clone()) }).into_response();
+        let user = Some((*account).clone());
+        return Json(AuthState { state: AuthStage::Authenticated, user, methods: Vec::new() }).into_response();
     } else {
+        if let Ok((_, waiting)) = pending_login(&state, &headers)
+            && let Ok(methods) = mfa::methods(&state, waiting.user).await
+        {
+            return mfa_required(methods).into_response();
+        }
         #[cfg(debug_assertions)]
         if let Some(response) = dev_login(&state, &headers, who).await {
             return response;
@@ -488,7 +598,7 @@ pub async fn state_handler(
         let _ = (&headers, who);
         AuthStage::LoginRequired
     };
-    Json(AuthState { state: stage, user: None }).into_response()
+    Json(AuthState { state: stage, user: None, methods: Vec::new() }).into_response()
 }
 
 pub async fn setup(
@@ -568,6 +678,13 @@ pub async fn login(
     // 只有帳號存在才記名稱，免得把誤填在帳號欄的密碼寫進紀錄
     let who = Actor { user: account.as_ref().map(|a| a.user.id), ..who };
     let started = match verify(&state, account, password).await? {
+        // 失敗次數留到驗證碼也通過才歸零，否則重新登入就能一直猜
+        Some(verified) if verified.account.mfa => {
+            let methods = mfa::methods(&state, verified.account.user.id).await?;
+            let token = state.auth().add_pending(verified);
+            let cookie = cookie(&state.config, MFA_COOKIE, &token, Some(MFA_WINDOW.as_secs()));
+            return Ok(([(SET_COOKIE, cookie)], mfa_required(methods)).into_response());
+        }
         Some(verified) => start_session(&state, verified).await?,
         None => None,
     };
@@ -580,6 +697,59 @@ pub async fn login(
     audit::record(&state, "auth.login", true, who, None, None).await;
 
     Ok(respond(StatusCode::OK, Some(user), session_cookie(&state.config, &token, false)))
+}
+
+/// 待驗證的登入裡，第二步需要的資料
+struct Waiting {
+    user: i64,
+    username: String,
+    dek: Option<Key>,
+}
+
+fn pending_login(state: &AppState, headers: &HeaderMap) -> ApiResult<(SessionId, Waiting)> {
+    let raw = cookie_value(headers, MFA_COOKIE).and_then(crypto::b64url_decode);
+    let id = crypto::sha256(&raw.ok_or_else(mfa_expired)?);
+    let mut auth = state.auth();
+    let pending = auth.pending(&id).ok_or_else(mfa_expired)?;
+    let account = &pending.verified.account.user;
+    let username = account.username.to_ascii_lowercase();
+    Ok((id, Waiting { user: account.id, username, dek: pending.verified.dek.clone() }))
+}
+
+fn mfa_expired() -> ApiErr {
+    ApiErr::new(StatusCode::UNAUTHORIZED, "unauthenticated", "等待驗證碼的時間過了，或試了太多次，請重新輸入帳號與密碼")
+}
+
+pub async fn mfa_login(
+    State(state): State<AppState>,
+    Extension(who): Extension<Actor>,
+    headers: HeaderMap,
+    ApiJson(request): ApiJson<MfaLogin>,
+) -> ApiResult<Response> {
+    let (id, waiting) = pending_login(&state, &headers)?;
+    let who = Actor { user: Some(waiting.user), ..who };
+    let subject = (who.ip, waiting.username);
+    throttle_gate(&state, &subject).await?;
+    // 先記次數再比對，同時送出多個請求也不會超過上限
+    state.auth().pending(&id).ok_or_else(mfa_expired)?.tries += 1;
+
+    let method = mfa::name(request.method);
+    if !mfa::check(&state, waiting.user, waiting.dek, request.method, &request.code).await? {
+        record_failure(&state, who, subject).await;
+        audit::record(&state, "auth.mfa", false, who, None, Some(method.into())).await;
+        return Err(ApiErr::new(StatusCode::UNAUTHORIZED, "invalid_code", "驗證碼不正確，或已經用過"));
+    }
+    let pending = state.auth().pending.remove(&id).ok_or_else(mfa_expired)?;
+    let (token, user) = start_session(&state, pending.verified).await?.ok_or_else(mfa_expired)?;
+    state.auth().throttle.success(&subject);
+    if request.method == MfaMethod::Recovery {
+        audit::record(&state, "auth.mfa", true, who, None, Some(method.into())).await;
+    }
+    audit::record(&state, "auth.login", true, who, None, None).await;
+
+    let clear = cookie(&state.config, MFA_COOKIE, "", Some(0));
+    let signed = respond(StatusCode::OK, Some(user), session_cookie(&state.config, &token, false));
+    Ok((AppendHeaders([(SET_COOKIE, clear)]), signed).into_response())
 }
 
 pub async fn logout(
