@@ -227,6 +227,14 @@ impl Auth {
         removed
     }
 
+    /// 顯示名稱改了就更新登入狀態裡的那一份
+    pub fn rename(&mut self, id: i64, display_name: &str) {
+        for session in self.sessions.values_mut().filter(|s| s.account.id == id) {
+            let user = CurrentUser { display_name: display_name.into(), ..(*session.account).clone() };
+            session.account = Account(Arc::new(user));
+        }
+    }
+
     /// 結束符合條件的帳號的所有登入狀態
     pub fn end_sessions(&mut self, matches: impl Fn(&CurrentUser) -> bool) -> Vec<SessionId> {
         let ended =

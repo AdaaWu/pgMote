@@ -27,6 +27,7 @@ mod net;
 mod overview;
 mod permissions;
 mod preferences;
+mod roles;
 mod server_ops;
 mod settings;
 mod ssh;
@@ -38,6 +39,7 @@ mod debugger;
 mod terminal;
 mod transfer;
 mod tunnel;
+mod users;
 mod wizard;
 
 use std::{io::Write, time::Duration};
@@ -70,6 +72,11 @@ fn app(state: AppState) -> Router {
         .route("/auth/logout", post(auth::logout))
         .route("/auth/password", post(auth::change_password))
         .route("/audit", get(audit::list))
+        .route("/users", get(users::list).post(users::create))
+        .route("/users/{id}", put(users::update).delete(users::delete))
+        .route("/users/{id}/password", post(users::reset_password))
+        .route("/roles", get(roles::list).post(roles::create))
+        .route("/roles/{id}", put(roles::update).delete(roles::delete))
         .route("/compare", post(compare::run))
         .route("/preferences", get(preferences::get).put(preferences::put))
         .route("/history", get(history::list).delete(history::clear))
