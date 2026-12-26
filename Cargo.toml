@@ -21,6 +21,10 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
+# 第三方依賴不產生除錯資訊，縮小 target 體積
+[profile.dev.package."*"]
+debug = false
+
 # 開發建置時密碼雜湊也要夠快，否則每次登入要等數秒
 [profile.dev.package.argon2]
 opt-level = 3
