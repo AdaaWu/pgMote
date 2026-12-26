@@ -16,6 +16,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: 權限表涵蓋每條路由、語系檔沒有缺漏
+        run: python3 scripts/perm_check.py && python3 scripts/i18n.py check
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
