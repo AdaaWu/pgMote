@@ -1041,15 +1041,29 @@ table.data tr:last-child td {
 
 .side-head h2 {
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-/* 側欄窄時「臨時」只留圖示 */
+/* 側欄窄時「臨時」只留圖示，英文標題較長時「新增」也是 */
 .sidebar .side-head {
   container-type: inline-size;
 }
 
 @container (max-width: 380px) {
   .temp-label {
+    display: none;
+  }
+
+  .sidebar .side-head .btn.small {
+    padding: 3px 7px;
+  }
+}
+
+@container (max-width: 330px) {
+  :lang(en) .add-label {
     display: none;
   }
 }

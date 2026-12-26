@@ -316,9 +316,9 @@ pub fn Sidebar() -> impl IntoView {
                         <Icon name="clock" />
                         <span class="temp-label">{t("臨時")}</span>
                     </button>
-                    <button class="btn small primary" data-tour="sidebar-add" on:click=move |_| dialog.set(Dialog::Form(Mode::New))>
+                    <button class="btn small primary" data-tour="sidebar-add" title=t("新增連線") on:click=move |_| dialog.set(Dialog::Form(Mode::New))>
                         <Icon name="add" />
-                        {t("新增")}
+                        <span class="add-label">{t("新增")}</span>
                     </button>
                 </Show>
                 <span data-tour="sidebar-more">
