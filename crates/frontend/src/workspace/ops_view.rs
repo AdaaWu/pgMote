@@ -25,6 +25,8 @@ enum Ty {
     Bool,
     /// 不變、是、否
     Tri,
+    /// 預設、是、否
+    Auto,
     /// 下拉選單，第一項為預設值；空字串送 null
     Pick(&'static [(&'static str, &'static str)]),
     /// 每行一項
@@ -136,6 +138,7 @@ const CREATE_ROLE: Op = op(
         f("connection_limit", "連線上限（-1 不限）", Ty::Num),
         f("valid_until", "密碼有效期限，例如 2027-12-31", Ty::Opt),
         f("member_of", "加入的群組（逗號分隔）", Ty::Csv),
+        m("inherit", "繼承群組權限", Ty::Auto),
     ],
 );
 const ALTER_ROLE: Op = op(
@@ -157,9 +160,22 @@ const SET_PASSWORD: Op = op("set_password", "變更密碼", &[f("password", "新
 const GRANT_MEMBERSHIP: Op = op(
     "grant_membership",
     "加入群組",
-    &[f("roles", "群組角色（逗號分隔）", Ty::Csv), f("admin", "可再授予他人（WITH ADMIN OPTION）", Ty::Bool)],
+    &[
+        f("roles", "群組角色（逗號分隔）", Ty::Csv),
+        f("admin", "可再授予他人（WITH ADMIN OPTION）", Ty::Bool),
+        m("inherit", "自動繼承權限（PostgreSQL 16 起）", Ty::Auto),
+        m("set", "可以切換成這個角色（PostgreSQL 16 起）", Ty::Auto),
+        m("reverse", "反過來：把上面填的角色加入這個角色", Ty::Bool),
+    ],
 );
-const REVOKE_MEMBERSHIP: Op = op("revoke_membership", "移出群組", &[f("roles", "群組角色（逗號分隔）", Ty::Csv)]);
+const REVOKE_MEMBERSHIP: Op = op(
+    "revoke_membership",
+    "移出群組",
+    &[
+        f("roles", "群組角色（逗號分隔）", Ty::Csv),
+        m("reverse", "反過來：把上面填的角色移出這個角色", Ty::Bool),
+    ],
+);
 const REASSIGN_OWNED: Op =
     op("reassign_owned", "轉移擁有的物件（此資料庫）", &[f("role", "接手的角色", Ty::Text)]);
 const DROP_OWNED: Op = Op {
@@ -198,6 +214,22 @@ pub const CREATE_DATABASE: Op = op(
         m("locale", "地區設定，例如 C 或 zh_TW.UTF-8", Ty::Opt),
         TABLESPACE,
         m("connection_limit", "連線上限（-1 不限）", Ty::Num),
+        m(
+            "locale_provider",
+            "地區設定提供者（PostgreSQL 15 起）",
+            Ty::Pick(&[("", "預設"), ("libc", "libc"), ("icu", "icu"), ("builtin", "builtin（PostgreSQL 17 起）")]),
+        ),
+        m("icu_locale", "icu 地區設定，例如 zh-Hant-TW", Ty::Opt),
+        m("icu_rules", "icu 自訂排序規則（PostgreSQL 16 起）", Ty::Opt),
+        m("builtin_locale", "builtin 地區設定，例如 C.UTF-8", Ty::Opt),
+        m("lc_collate", "排序規則（LC_COLLATE）", Ty::Opt),
+        m("lc_ctype", "字元分類（LC_CTYPE）", Ty::Opt),
+        m(
+            "strategy",
+            "複製樣板的方式（PostgreSQL 15 起）",
+            Ty::Pick(&[("", "預設"), ("wal_log", "寫進 WAL：樣板小時較快"), ("file_copy", "複製檔案：樣板大時較快")]),
+        ),
+        m("oid", "指定 OID（16384 以上，PostgreSQL 15 起）", Ty::Num),
     ],
 );
 const ALTER_DATABASE: Op = op(
@@ -213,6 +245,24 @@ const SET_CONFIG: Op = op(
     "set_config",
     "設定參數",
     &[f("name", "參數名稱，例如 work_mem", Ty::Text), f("value", "值（留空還原成預設）", Ty::Opt)],
+);
+const SET_CONFIG_ROLE: Op = op(
+    "set_config",
+    "設定參數",
+    &[
+        f("name", "參數名稱，例如 work_mem", Ty::Text),
+        f("value", "值（留空還原成預設）", Ty::Opt),
+        f("database", "只在這個資料庫生效（留空為全部）", Ty::Opt),
+    ],
+);
+const SET_CONFIG_DATABASE: Op = op(
+    "set_config",
+    "設定參數",
+    &[
+        f("name", "參數名稱，例如 work_mem", Ty::Text),
+        f("value", "值（留空還原成預設）", Ty::Opt),
+        f("role", "只對這個角色生效（留空為全部）", Ty::Opt),
+    ],
 );
 const SET_STORAGE: Op = op(
     "set_storage",
@@ -318,10 +368,40 @@ const CREATE_INDEX: Op = op(
         m("condition", "只索引符合條件的列，例如 deleted_at IS NULL", Ty::OptArea),
         m("fillfactor", "填充率（10 到 100）", Ty::Num),
         TABLESPACE,
+        m("nulls_not_distinct", "空值也視為重複（唯一索引用，PostgreSQL 15 起）", Ty::Bool),
+        m("only", "只建在分割表本身，不連帶建到分割區（ONLY）", Ty::Bool),
+        m("options", "索引參數（每行一個 名稱=值，例如 deduplicate_items=off、fastupdate=off、pages_per_range=64）", Ty::Lines),
     ],
 );
 const INDEX_METHODS: &[(&str, &str)] =
     &[("btree", "btree"), ("hash", "hash"), ("gist", "gist"), ("gin", "gin"), ("brin", "brin"), ("spgist", "spgist")];
+const CREATE_TABLE: Op = op(
+    "create_table",
+    "建立資料表（分割、繼承、複製結構）",
+    &[
+        NAME,
+        f("columns", "欄位（每行一個，例如 price numeric(10,2) NOT NULL DEFAULT 0）", Ty::Lines),
+        f(
+            "partition_by",
+            "分割方式",
+            Ty::Pick(&[
+                ("", "不分割"),
+                ("range", "RANGE：依範圍，例如日期"),
+                ("list", "LIST：依固定的值"),
+                ("hash", "HASH：平均分散"),
+            ]),
+        ),
+        f("partition_key", "分割依據的欄位或運算式，例如 created_at", Ty::Opt),
+        f("like", "複製這張表的結構（schema.名稱）", Ty::Opt),
+        f("including", "一起複製（逗號分隔：defaults, constraints, indexes, storage, comments, identity, generated, statistics, compression；全部填 all）", Ty::Csv),
+        m("inherits", "上層資料表（schema.名稱，逗號分隔）", Ty::Csv),
+        m("of_type", "欄位沿用這個複合型別（上面的欄位留空）", Ty::Opt),
+        m("unlogged", "不寫入 WAL（UNLOGGED，當機後資料會清空）", Ty::Bool),
+        TABLESPACE,
+        m("access_method", "資料表的存取方法（留空為 heap）", Ty::Opt),
+        m("options", "儲存參數（每行一個 名稱=值，例如 fillfactor=70、autovacuum_enabled=false）", Ty::Lines),
+    ],
+);
 pub const CREATE_VIEW: Op = op(
     "create_view",
     "建立檢視",
@@ -368,6 +448,7 @@ const ALTER_FUNCTION: Op = op(
         m("leakproof", "不洩漏參數內容（LEAKPROOF）", Ty::Tri),
         m("cost", "估計的執行成本", Ty::Num),
         m("rows", "估計的回傳列數（回傳多列的函式）", Ty::Num),
+        m("support", "協助規劃器估算的函式（SUPPORT）", Ty::Opt),
     ],
 );
 const CREATE_AGGREGATE: Op = op(
@@ -412,6 +493,33 @@ const CREATE_BASE_TYPE: Op = op(
         m("length", "長度（位元組，-1 為變動長度）", Ty::Num),
         m("receive", "二進位接收函式", Ty::Opt),
         m("send", "二進位傳送函式", Ty::Opt),
+        m("default", "預設值", Ty::Opt),
+        m("element", "陣列元素的型別", Ty::Opt),
+        m("delimiter", "陣列輸出時的分隔符號", Ty::Opt),
+        m(
+            "alignment",
+            "對齊",
+            Ty::Pick(&[("", "預設"), ("char", "char"), ("int2", "int2"), ("int4", "int4"), ("double", "double")]),
+        ),
+        m(
+            "storage",
+            "大型內容的存放方式",
+            Ty::Pick(&[
+                ("", "預設"),
+                ("plain", "PLAIN：不壓縮不搬移"),
+                ("extended", "EXTENDED：先壓縮再搬移"),
+                ("external", "EXTERNAL：搬移不壓縮"),
+                ("main", "MAIN：壓縮，盡量不搬移"),
+            ]),
+        ),
+        m("category", "類別代碼（一個字元，決定自動轉型的優先順序）", Ty::Opt),
+        m("preferred", "同類別中優先使用", Ty::Bool),
+        m("passed_by_value", "以值傳遞（PASSEDBYVALUE）", Ty::Bool),
+        m("collatable", "可指定定序（COLLATABLE）", Ty::Bool),
+        m("typmod_in", "型別修飾輸入函式", Ty::Opt),
+        m("typmod_out", "型別修飾輸出函式", Ty::Opt),
+        m("analyze", "蒐集統計的函式", Ty::Opt),
+        m("subscript", "下標存取函式", Ty::Opt),
     ],
 );
 
@@ -431,12 +539,26 @@ const CREATE_SEQUENCE: Op = op(
         f("max", "最大值", Ty::Num),
         f("cache", "快取數", Ty::Num),
         f("cycle", "到上限後循環（CYCLE）", Ty::Bool),
+        m("owned_by", "跟著這個欄位一起刪除，寫成 schema.資料表.欄位；填 none 解除", Ty::Opt),
+        m("unlogged", "不寫入 WAL（UNLOGGED，PostgreSQL 15 起）", Ty::Bool),
     ],
 );
 const CREATE_ENUM: Op = op("create_enum", "建立列舉型別", &[NAME, f("labels", "列舉值（每行一個）", Ty::Lines)]);
 const CREATE_COMPOSITE: Op =
-    op("create_composite", "建立複合型別", &[NAME, f("attributes", "屬性（每行一個：名稱 型別）", Ty::Lines)]);
-const CREATE_RANGE: Op = op("create_range", "建立範圍型別", &[NAME, f("subtype", "元素型別，例如 numeric", Ty::Text)]);
+    op("create_composite", "建立複合型別", &[NAME, f("attributes", "屬性（每行一個：名稱 型別，文字型別後面可接 COLLATE 定序）", Ty::Lines)]);
+const CREATE_RANGE: Op = op(
+    "create_range",
+    "建立範圍型別",
+    &[
+        NAME,
+        f("subtype", "元素型別，例如 numeric", Ty::Text),
+        m("collation", "定序", Ty::Opt),
+        m("subtype_diff", "計算兩個值差距的函式，建 GiST 索引會更快", Ty::Opt),
+        m("subtype_opclass", "元素型別的排序方式（運算子類別）", Ty::Opt),
+        m("canonical", "把等值範圍統一寫法的函式（要先建同名的殼型別）", Ty::Opt),
+        m("multirange_name", "多重範圍型別的名稱（留空自動命名）", Ty::Opt),
+    ],
+);
 const CREATE_DOMAIN: Op = op(
     "create_domain",
     "建立 Domain",
@@ -446,21 +568,35 @@ const CREATE_DOMAIN: Op = op(
         f("default", "預設值運算式", Ty::Opt),
         f("not_null", "不可為空（NOT NULL）", Ty::Bool),
         f("check", "檢查條件，例如 VALUE <> ''", Ty::OptArea),
+        m("check_name", "檢查條件的名稱（留空自動命名）", Ty::Opt),
+        m("collation", "定序", Ty::Opt),
     ],
 );
 const CREATE_MATVIEW: Op = op(
     "create_matview",
     "建立具體化檢視",
-    &[NAME, f("query", "查詢（SELECT …）", Ty::Area), f("no_data", "先不填入資料（WITH NO DATA）", Ty::Bool)],
+    &[
+        NAME,
+        f("query", "查詢（SELECT …）", Ty::Area),
+        f("no_data", "先不填入資料（WITH NO DATA）", Ty::Bool),
+        TABLESPACE,
+        m("access_method", "資料表的存取方法（留空為 heap）", Ty::Opt),
+        m("options", "儲存參數（每行一個 名稱=值，例如 fillfactor=70、autovacuum_enabled=false）", Ty::Lines),
+    ],
 );
 const CREATE_COLLATION: Op = op(
     "create_collation",
     "建立定序",
     &[
         NAME,
-        f("provider", "提供者", Ty::Pick(&[("icu", "icu"), ("libc", "libc")])),
-        f("locale", "地區設定，例如 zh-Hant-TW", Ty::Text),
+        f("provider", "提供者", Ty::Pick(&[("icu", "icu"), ("libc", "libc"), ("builtin", "builtin（PostgreSQL 17 起）")])),
+        f("locale", "地區設定，例如 zh-Hant-TW", Ty::Opt),
         f("nondeterministic", "非確定性比對（可忽略大小寫）", Ty::Bool),
+        f("copy_from", "或直接複製這個定序，例如 en_US（其他設定不用填）", Ty::Opt),
+        m("lc_collate", "排序規則（libc，和地區設定擇一）", Ty::Opt),
+        m("lc_ctype", "字元分類（libc，和地區設定擇一）", Ty::Opt),
+        m("rules", "自訂排序規則（icu，PostgreSQL 16 起），例如 &V << w <<< W", Ty::Opt),
+        m("version", "版本（通常留空）", Ty::Opt),
     ],
 );
 
@@ -497,9 +633,10 @@ const ADD_CONSTRAINT: Op = op(
                 ("primary_key", "主鍵"),
                 ("foreign_key", "外鍵"),
                 ("exclude", "排除"),
+                ("not_null", "不可為空（PostgreSQL 18 起）"),
             ]),
         ),
-        f("columns", "欄位（逗號分隔；唯一、主鍵、外鍵用）", Ty::Csv),
+        f("columns", "欄位（逗號分隔；唯一、主鍵、外鍵、不可為空用）", Ty::Csv),
         f("expression", "檢查條件；排除約束填「欄位 WITH 運算子」，例如 room WITH =, during WITH &&", Ty::OptArea),
         f("ref_table", "參照資料表 schema.名稱（外鍵用）", Ty::Opt),
         f("ref_columns", "參照欄位（逗號分隔，留空用主鍵）", Ty::Csv),
@@ -514,6 +651,16 @@ const ADD_CONSTRAINT: Op = op(
         m("not_valid", "不檢查既有資料（NOT VALID）", Ty::Bool),
         m("deferrable", "可延後到提交時檢查（DEFERRABLE）", Ty::Bool),
         m("initially_deferred", "預設就延後檢查（INITIALLY DEFERRED）", Ty::Bool),
+        m("no_inherit", "不套用到子資料表（檢查、不可為空用）", Ty::Bool),
+        m("not_enforced", "只記錄不強制（檢查、外鍵用，PostgreSQL 18 起）", Ty::Bool),
+        m("match_full", "多欄外鍵要全部有值或全部空值（MATCH FULL）", Ty::Bool),
+        m("period", "最後一個欄位是期間（外鍵用，PostgreSQL 18 起）", Ty::Bool),
+        m("nulls_not_distinct", "空值也視為重複（唯一用，PostgreSQL 15 起）", Ty::Bool),
+        m("without_overlaps", "最後一個欄位的範圍不可重疊（主鍵、唯一用，PostgreSQL 18 起）", Ty::Bool),
+        m("using_index", "沿用現有的唯一索引（主鍵、唯一用，欄位留空）", Ty::Opt),
+        m("include", "索引附帶欄位（逗號分隔，主鍵、唯一、排除用）", Ty::Csv),
+        m("fillfactor", "索引填充率（10 到 100）", Ty::Num),
+        m("tablespace", "索引的表空間（留空為預設）", Ty::Opt),
     ],
 );
 const CREATE_RULE: Op = op(
@@ -537,7 +684,8 @@ const CREATE_STATISTICS: Op = op(
     &[
         NAME,
         f("kinds", "統計種類（ndistinct, dependencies, mcv；留空全部）", Ty::Csv),
-        f("columns", "欄位（至少兩個，逗號分隔）", Ty::Csv),
+        f("columns", "欄位（逗號分隔，和運算式合計至少兩個）", Ty::Csv),
+        m("expressions", "運算式（每行一個，例如 lower(email)；只填一個時不用選欄位與種類）", Ty::Lines),
     ],
 );
 
@@ -551,6 +699,7 @@ const ALTER_SEQUENCE: Op = op(
         f("cache", "快取數", Ty::Num),
         f("restart", "從這個值重新開始", Ty::Num),
         f("cycle", "循環", Ty::Tri),
+        m("owned_by", "跟著這個欄位一起刪除，寫成 schema.資料表.欄位；填 none 解除", Ty::Opt),
     ],
 );
 const ADD_ENUM_VALUE: Op = op(
@@ -560,7 +709,15 @@ const ADD_ENUM_VALUE: Op = op(
 );
 const RENAME_ENUM_VALUE: Op =
     op("rename_enum_value", "改列舉值名稱", &[f("from", "原本的值", Ty::Text), f("to", "新的值", Ty::Text)]);
-const ADD_ATTRIBUTE: Op = op("add_attribute", "新增複合型別屬性", &[NAME, f("type_name", "型別", Ty::Text)]);
+const ADD_ATTRIBUTE: Op = op(
+    "add_attribute",
+    "新增複合型別屬性",
+    &[
+        NAME,
+        f("type_name", "型別", Ty::Text),
+        m("collation", "定序", Ty::Opt),
+    ],
+);
 const DROP_ATTRIBUTE: Op = Op {
     action: "drop_attribute",
     label: "刪除複合型別屬性",
@@ -569,8 +726,15 @@ const DROP_ATTRIBUTE: Op = Op {
 };
 const DOMAIN_DEFAULT: Op = op("domain_default", "設定預設值", &[f("default", "預設值運算式（留空即移除）", Ty::Opt)]);
 const DOMAIN_NOT_NULL: Op = op("domain_not_null", "設定不可為空", &[f("not_null", "不可為空（NOT NULL）", Ty::Bool)]);
-const ADD_DOMAIN_CHECK: Op =
-    op("add_domain_check", "新增檢查條件", &[NAME, f("expression", "檢查條件，例如 VALUE > 0", Ty::Area)]);
+const ADD_DOMAIN_CHECK: Op = op(
+    "add_domain_check",
+    "新增檢查條件",
+    &[
+        NAME,
+        f("expression", "檢查條件，例如 VALUE > 0", Ty::Area),
+        m("not_valid", "不檢查既有資料（NOT VALID）", Ty::Bool),
+    ],
+);
 const DROP_DOMAIN_CONSTRAINT: Op =
     Op {
         action: "drop_constraint", label: "刪除檢查條件", danger: true, fields: &[f("name", "條件名稱", Ty::Text)]
@@ -632,6 +796,13 @@ pub const CREATE_FUNCTION: Op = op(
         ),
         f("security_definer", "以擁有者權限執行（SECURITY DEFINER）", Ty::Bool),
         f("body", "本體", Ty::Area),
+        m("strict", "參數有空值就直接回傳空值（STRICT）", Ty::Bool),
+        m("parallel", "平行執行", Ty::Pick(PARALLEL)),
+        m("cost", "估計的執行成本", Ty::Num),
+        m("rows", "估計的回傳列數（回傳多列的函式）", Ty::Num),
+        m("window", "視窗函式（WINDOW，C 語言用）", Ty::Bool),
+        m("leakproof", "不洩漏參數內容（LEAKPROOF）", Ty::Bool),
+        m("support", "協助規劃器估算的函式（SUPPORT）", Ty::Opt),
     ],
 );
 const CREATE_PROCEDURE: Op = op(
@@ -642,6 +813,7 @@ const CREATE_PROCEDURE: Op = op(
         f("arguments", "參數，例如 a integer", Ty::Text),
         f("language", "語言", Ty::Pick(&[("plpgsql", "plpgsql"), ("sql", "sql")])),
         f("body", "本體", Ty::Area),
+        m("security_definer", "以擁有者權限執行（SECURITY DEFINER）", Ty::Bool),
     ],
 );
 const CREATE_TRIGGER_FUNCTION: Op = op(
@@ -667,9 +839,26 @@ const CREATE_TRIGGER: Op = op(
         f("for_each_row", "每一列觸發（不勾為每個語句）", Ty::Bool),
         f("condition", "條件（WHEN 括號內）", Ty::OptArea),
         f("function", "觸發函式 schema.名稱", Ty::Text),
+        m("columns", "UPDATE 只在這些欄位變動時觸發（逗號分隔）", Ty::Csv),
+        m("arguments", "傳給觸發函式的參數（每行一個）", Ty::Lines),
+        m("constraint", "約束觸發器（CONSTRAINT，只能 AFTER 且每一列觸發）", Ty::Bool),
+        m("deferrable", "可延後到提交時執行（DEFERRABLE，約束觸發器用）", Ty::Bool),
+        m("initially_deferred", "預設就延後執行（INITIALLY DEFERRED）", Ty::Bool),
     ],
 );
-const ENABLE_TRIGGER: Op = op("enable_trigger", "啟用或停用", &[f("enabled", "啟用（不勾即停用）", Ty::Bool)]);
+const ENABLE_MODES: &[(&str, &str)] = &[
+    ("enabled", "啟用"),
+    ("disabled", "停用"),
+    ("replica", "只在套用複寫資料時觸發（REPLICA）"),
+    ("always", "一律觸發，包含套用複寫資料時（ALWAYS）"),
+];
+const ENABLE_TRIGGER: Op = op("enable_trigger", "啟用或停用", &[f("mode", "狀態", Ty::Pick(ENABLE_MODES))]);
+const ENABLE_RULE: Op = op("enable_rule", "啟用或停用", &[f("mode", "狀態", Ty::Pick(ENABLE_MODES))]);
+const DEPENDS_ON_EXTENSION: Op = op(
+    "depends_on_extension",
+    "跟著擴充套件移除",
+    &[f("extension", "擴充套件名稱", Ty::Text), f("remove", "改成解除關係", Ty::Bool)],
+);
 const CREATE_EVENT_TRIGGER: Op = op(
     "create_event_trigger",
     "建立事件觸發器",
@@ -690,7 +879,7 @@ const CREATE_EVENT_TRIGGER: Op = op(
     ],
 );
 const ENABLE_EVENT_TRIGGER: Op =
-    op("enable_event_trigger", "啟用或停用", &[f("enabled", "啟用（不勾即停用）", Ty::Bool)]);
+    op("enable_event_trigger", "啟用或停用", &[f("mode", "狀態", Ty::Pick(ENABLE_MODES))]);
 const CREATE_LANGUAGE: Op = op(
     "create_language",
     "建立程序語言",
@@ -725,6 +914,15 @@ const CREATE_POLICY: Op = op(
         f("with_check", "WITH CHECK：寫入的新列必須符合", Ty::OptArea),
     ],
 );
+const ALTER_POLICY: Op = op(
+    "alter_policy",
+    "修改原則",
+    &[
+        f("roles", "套用角色（逗號分隔，留空不變）", Ty::Csv),
+        f("using", "USING：可看到或可改的列（留空不變）", Ty::OptArea),
+        f("with_check", "WITH CHECK：寫入的新列必須符合（留空不變）", Ty::OptArea),
+    ],
+);
 const ROW_SECURITY: Op = op(
     "row_security",
     "列層級安全",
@@ -740,6 +938,11 @@ const CREATE_PUBLICATION: Op = op(
         f("schemas", "整個 schema 的資料表（逗號分隔，PostgreSQL 15 起）", Ty::Csv),
         f("publish", "發布的變更（insert, update, delete, truncate；留空全部）", Ty::Csv),
         f("via_root", "分割表的變更以最上層資料表的名義發布", Ty::Bool),
+        m(
+            "generated",
+            "計算欄位（PostgreSQL 18 起）",
+            Ty::Pick(&[("", "預設"), ("none", "不發布"), ("stored", "發布有存放的計算欄位")]),
+        ),
     ],
 );
 const PUBLICATION_ADD: Op = op(
@@ -749,6 +952,7 @@ const PUBLICATION_ADD: Op = op(
         f("table", "資料表 schema.名稱", Ty::Text),
         f("columns", "只發布這些欄位（逗號分隔，留空全部，PostgreSQL 15 起）", Ty::Csv),
         f("filter", "只發布符合條件的列，例如 amount > 100；只能用內建型別（PostgreSQL 15 起）", Ty::OptArea),
+        m("only", "只發布這張表，不含子資料表（ONLY）", Ty::Bool),
     ],
 );
 const PUBLICATION_SCHEMA: Op = op(
@@ -762,6 +966,11 @@ const PUBLICATION_OPTIONS: Op = op(
     &[
         f("publish", "發布的變更（insert, update, delete, truncate；留空不變）", Ty::Csv),
         f("via_root", "分割表的變更以最上層資料表的名義發布", Ty::Tri),
+        m(
+            "generated",
+            "計算欄位（PostgreSQL 18 起）",
+            Ty::Pick(&[("", "不變"), ("none", "不發布"), ("stored", "發布有存放的計算欄位")]),
+        ),
     ],
 );
 const PUBLICATION_DROP: Op = Op {
@@ -778,10 +987,90 @@ const CREATE_SUBSCRIPTION: Op = op(
         f("conninfo", "來源連線字串，例如 host=10.0.0.5 dbname=shop user=repl password=…", Ty::Text),
         f("publications", "來源的發布名稱（逗號分隔）", Ty::Csv),
         f("connect", "立即連線、建立複寫槽並開始同步", Ty::Bool),
+        m("enabled", "建立後立刻啟用", Ty::Auto),
+        m("copy_data", "先複製既有資料", Ty::Auto),
+        m("create_slot", "在來源建立複寫槽", Ty::Auto),
+        m("slot_name", "來源上的複寫槽名稱（填 none 代表不綁）", Ty::Opt),
+        m(
+            "streaming",
+            "大型交易還沒提交就先傳送",
+            Ty::Pick(&[("", "預設"), ("off", "關閉"), ("on", "開啟"), ("parallel", "開啟並平行套用（PostgreSQL 16 起）")]),
+        ),
+        m(
+            "synchronous_commit",
+            "套用時的提交方式",
+            Ty::Pick(&[
+                ("", "預設"),
+                ("off", "off：最快"),
+                ("local", "local"),
+                ("remote_write", "remote_write"),
+                ("remote_apply", "remote_apply"),
+                ("on", "on：最安全"),
+            ]),
+        ),
+        m("binary", "用二進位格式傳送", Ty::Auto),
+        m("disable_on_error", "套用出錯就停用訂閱（PostgreSQL 15 起）", Ty::Auto),
+        m("two_phase", "支援兩階段提交（PostgreSQL 15 起，建立後要改需 18）", Ty::Auto),
+        m(
+            "origin",
+            "接收哪些來源的變更（PostgreSQL 16 起）",
+            Ty::Pick(&[("", "預設"), ("any", "全部"), ("none", "只收來源本身寫入的，避免雙向複寫繞圈")]),
+        ),
+        m("password_required", "連線必須用密碼（PostgreSQL 16 起）", Ty::Auto),
+        m("run_as_owner", "用訂閱擁有者的權限套用（PostgreSQL 16 起）", Ty::Auto),
+        m("failover", "複寫槽同步到備援節點（PostgreSQL 17 起）", Ty::Auto),
     ],
 );
 const ENABLE_SUBSCRIPTION: Op =
     op("enable_subscription", "啟用或停用", &[f("enabled", "啟用（不勾即停用）", Ty::Bool)]);
+const SUBSCRIPTION_CONNECTION: Op = op(
+    "subscription_connection",
+    "修改連線字串",
+    &[f("conninfo", "來源連線字串，例如 host=10.0.0.5 dbname=shop user=repl password=…", Ty::Text)],
+);
+const SUBSCRIPTION_PUBLICATIONS: Op = op(
+    "subscription_publications",
+    "改訂閱的發布",
+    &[
+        f("publications", "來源的發布名稱（逗號分隔，會取代原本的清單）", Ty::Csv),
+        f("refresh", "立刻重新讀取來源資料表清單（訂閱要在啟用狀態）", Ty::Bool),
+    ],
+);
+const SUBSCRIPTION_OPTIONS: Op = op(
+    "subscription_options",
+    "訂閱選項",
+    &[
+        f("slot_name", "來源上的複寫槽名稱（填 none 代表不綁）", Ty::Opt),
+        f(
+            "streaming",
+            "大型交易還沒提交就先傳送",
+            Ty::Pick(&[("", "不變"), ("off", "關閉"), ("on", "開啟"), ("parallel", "開啟並平行套用（PostgreSQL 16 起）")]),
+        ),
+        f(
+            "synchronous_commit",
+            "套用時的提交方式",
+            Ty::Pick(&[
+                ("", "不變"),
+                ("off", "off：最快"),
+                ("local", "local"),
+                ("remote_write", "remote_write"),
+                ("remote_apply", "remote_apply"),
+                ("on", "on：最安全"),
+            ]),
+        ),
+        f("binary", "用二進位格式傳送", Ty::Tri),
+        f("disable_on_error", "套用出錯就停用訂閱（PostgreSQL 15 起）", Ty::Tri),
+        f("two_phase", "支援兩階段提交（PostgreSQL 15 起，建立後要改需 18）", Ty::Tri),
+        f(
+            "origin",
+            "接收哪些來源的變更（PostgreSQL 16 起）",
+            Ty::Pick(&[("", "不變"), ("any", "全部"), ("none", "只收來源本身寫入的，避免雙向複寫繞圈")]),
+        ),
+        f("password_required", "連線必須用密碼（PostgreSQL 16 起）", Ty::Tri),
+        f("run_as_owner", "用訂閱擁有者的權限套用（PostgreSQL 16 起）", Ty::Tri),
+        f("failover", "複寫槽同步到備援節點（PostgreSQL 17 起）", Ty::Tri),
+    ],
+);
 const REFRESH_SUBSCRIPTION: Op = op("refresh_subscription", "重新讀取來源資料表清單", &[]);
 const DETACH_SLOT: Op = Op { action: "detach_slot", label: "解除複寫槽", danger: true, fields: &[] };
 
@@ -832,6 +1121,7 @@ const CREATE_FOREIGN_TABLE: Op = op(
         f("server", "外部伺服器", Ty::Text),
         f("columns", "欄位（每行一個：名稱 型別）", Ty::Lines),
         f("options", "選項（每行一個 名稱=值，例如 schema_name=public、table_name=orders）", Ty::Lines),
+        m("inherits", "上層資料表（schema.名稱，逗號分隔）", Ty::Csv),
     ],
 );
 const SET_OPTIONS: Op =
@@ -890,12 +1180,85 @@ const VACUUM: Op = op(
         f("full", "完全重寫並歸還空間（FULL，會鎖表）", Ty::Bool),
         f("freeze", "凍結交易編號（FREEZE）", Ty::Bool),
         VERBOSE,
+        m("skip_locked", "被鎖住的資料表直接跳過（SKIP_LOCKED）", Ty::Bool),
+        m("parallel", "清理索引用幾個平行程序（0 為不平行）", Ty::Num),
+        m("buffer_usage_limit", "緩衝用量上限，例如 256MB（PostgreSQL 16 起）", Ty::Opt),
+        m(
+            "index_cleanup",
+            "清理索引",
+            Ty::Pick(&[("", "預設"), ("auto", "自動判斷"), ("on", "一定清理"), ("off", "跳過，先趕著凍結交易編號時用")]),
+        ),
+        m("truncate", "把尾端空頁還給作業系統（會短暫鎖表）", Ty::Auto),
+        m("process_main", "處理主資料表（PostgreSQL 16 起）", Ty::Auto),
+        m("process_toast", "處理大型內容的附屬表", Ty::Auto),
+        m("disable_page_skipping", "不跳過任何頁（懷疑可見性對照表有問題時用）", Ty::Bool),
+        m("skip_database_stats", "不更新整個資料庫的凍結統計（PostgreSQL 16 起）", Ty::Bool),
+        m("only", "只處理這張表，不含子資料表與分割區（PostgreSQL 18 起）", Ty::Bool),
+    ],
+);
+const VACUUM_DATABASE: Op = op(
+    "vacuum",
+    "VACUUM 清理",
+    &[
+        f("analyze", "同時更新統計（ANALYZE）", Ty::Bool),
+        f("full", "完全重寫並歸還空間（FULL，會鎖表）", Ty::Bool),
+        f("freeze", "凍結交易編號（FREEZE）", Ty::Bool),
+        VERBOSE,
+        m("skip_locked", "被鎖住的資料表直接跳過（SKIP_LOCKED）", Ty::Bool),
+        m("parallel", "清理索引用幾個平行程序（0 為不平行）", Ty::Num),
+        m("buffer_usage_limit", "緩衝用量上限，例如 256MB（PostgreSQL 16 起）", Ty::Opt),
+        m(
+            "index_cleanup",
+            "清理索引",
+            Ty::Pick(&[("", "預設"), ("auto", "自動判斷"), ("on", "一定清理"), ("off", "跳過，先趕著凍結交易編號時用")]),
+        ),
+        m("truncate", "把尾端空頁還給作業系統（會短暫鎖表）", Ty::Auto),
+        m("process_main", "處理主資料表（PostgreSQL 16 起）", Ty::Auto),
+        m("process_toast", "處理大型內容的附屬表", Ty::Auto),
+        m("disable_page_skipping", "不跳過任何頁（懷疑可見性對照表有問題時用）", Ty::Bool),
+        m("skip_database_stats", "不更新整個資料庫的凍結統計（PostgreSQL 16 起）", Ty::Bool),
+        m("only_database_stats", "只更新整個資料庫的凍結統計，不清理資料表（PostgreSQL 16 起）", Ty::Bool),
     ],
 );
 const VERBOSE: Field = f("verbose", "輸出進度訊息（VERBOSE）", Ty::Bool);
-const ANALYZE: Op = op("analyze", "ANALYZE 更新統計", &[VERBOSE]);
-const REINDEX: Op =
-    op("reindex", "REINDEX 重建索引", &[f("concurrently", "不鎖寫入（CONCURRENTLY，較慢）", Ty::Bool), VERBOSE]);
+const ANALYZE: Op = op(
+    "analyze",
+    "ANALYZE 更新統計",
+    &[
+        VERBOSE,
+        m("skip_locked", "被鎖住的資料表直接跳過（SKIP_LOCKED）", Ty::Bool),
+        m("buffer_usage_limit", "緩衝用量上限，例如 256MB（PostgreSQL 16 起）", Ty::Opt),
+        m("only", "只處理這張表，不含子資料表與分割區（PostgreSQL 18 起）", Ty::Bool),
+    ],
+);
+const ANALYZE_DATABASE: Op = op(
+    "analyze",
+    "ANALYZE 更新統計",
+    &[
+        VERBOSE,
+        m("skip_locked", "被鎖住的資料表直接跳過（SKIP_LOCKED）", Ty::Bool),
+        m("buffer_usage_limit", "緩衝用量上限，例如 256MB（PostgreSQL 16 起）", Ty::Opt),
+    ],
+);
+const REINDEX: Op = op(
+    "reindex",
+    "REINDEX 重建索引",
+    &[
+        f("concurrently", "不鎖寫入（CONCURRENTLY，較慢）", Ty::Bool),
+        VERBOSE,
+        m("tablespace", "順便搬到這個表空間（留空不搬）", Ty::Opt),
+    ],
+);
+const REINDEX_DATABASE: Op = op(
+    "reindex",
+    "REINDEX 重建索引",
+    &[
+        f("concurrently", "不鎖寫入（CONCURRENTLY，較慢）", Ty::Bool),
+        VERBOSE,
+        m("system", "只重建系統目錄的索引（SYSTEM）", Ty::Bool),
+        m("tablespace", "順便搬到這個表空間（留空不搬）", Ty::Opt),
+    ],
+);
 const CLUSTER: Op = op("cluster", "CLUSTER 依索引重排", &[f("index", "索引名稱（留空沿用上次的叢集索引）", Ty::Opt)]);
 const TRUNCATE: Op = Op {
     action: "truncate",
@@ -915,7 +1278,7 @@ fn maintenance_for(kind: &str) -> Vec<&'static Op> {
         "matview" => vec![&VACUUM, &ANALYZE, &REINDEX, &CLUSTER, &RESET_STATS],
         "index" => vec![&REINDEX, &RESET_STATS],
         "schema" => vec![&REINDEX],
-        "database" => vec![&VACUUM, &ANALYZE, &REINDEX],
+        "database" => vec![&VACUUM_DATABASE, &ANALYZE_DATABASE, &REINDEX_DATABASE],
         "foreign_table" => vec![&ANALYZE],
         "function" => vec![&RESET_STATS],
         _ => vec![],
@@ -934,11 +1297,12 @@ fn columns_for(kind: &str) -> Vec<&'static Op> {
 /// 少用的設定
 fn advanced_for(kind: &str) -> Vec<&'static Op> {
     let mut list = match kind {
-        "database" => vec![&SET_CONFIG, &SET_TABLESPACE],
-        "role" => vec![&SET_CONFIG],
-        "function" => vec![&SET_CONFIG],
+        "database" => vec![&SET_CONFIG_DATABASE, &SET_TABLESPACE],
+        "role" => vec![&SET_CONFIG_ROLE],
+        "function" => vec![&SET_CONFIG, &DEPENDS_ON_EXTENSION],
+        "trigger" => vec![&DEPENDS_ON_EXTENSION],
         "table" => vec![&SET_STORAGE, &SET_TABLESPACE, &SET_LOGGED, &INHERIT],
-        "matview" | "index" => vec![&SET_STORAGE, &SET_TABLESPACE],
+        "matview" | "index" => vec![&SET_STORAGE, &SET_TABLESPACE, &DEPENDS_ON_EXTENSION],
         "view" | "tablespace" => vec![&SET_STORAGE],
         "foreign_table" => vec![&INHERIT],
         "sequence" => vec![&SET_LOGGED],
@@ -1026,6 +1390,7 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
         ),
         "schema" => (
             vec![
+                &CREATE_TABLE,
                 &CREATE_VIEW,
                 &CREATE_SEQUENCE,
                 &CREATE_ENUM,
@@ -1064,11 +1429,21 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
         ),
         "view" => (vec![&CREATE_TRIGGER], vec![]),
         "trigger" => (vec![], vec![&ENABLE_TRIGGER]),
+        "rule" => (vec![], vec![&ENABLE_RULE]),
+        "policy" => (vec![], vec![&ALTER_POLICY]),
         "foreign_server" => (vec![&CREATE_USER_MAPPING, &IMPORT_FOREIGN_SCHEMA], vec![&SET_OPTIONS]),
-        "fdw" | "user_mapping" | "foreign_table" | "ts_dictionary" => (vec![], vec![&SET_OPTIONS]),
+        "foreign_table" => (vec![&ADD_CONSTRAINT], vec![&SET_OPTIONS]),
+        "fdw" | "user_mapping" | "ts_dictionary" => (vec![], vec![&SET_OPTIONS]),
         "ts_config" => (vec![], vec![&TS_MAPPING]),
         "publication" => (vec![], vec![&PUBLICATION_ADD, &PUBLICATION_SCHEMA, &PUBLICATION_OPTIONS, &PUBLICATION_DROP]),
-        "subscription" => (vec![], vec![&ENABLE_SUBSCRIPTION, &REFRESH_SUBSCRIPTION, &DETACH_SLOT]),
+        "subscription" => (vec![], vec![
+                &ENABLE_SUBSCRIPTION,
+                &REFRESH_SUBSCRIPTION,
+                &SUBSCRIPTION_PUBLICATIONS,
+                &SUBSCRIPTION_CONNECTION,
+                &SUBSCRIPTION_OPTIONS,
+                &DETACH_SLOT,
+            ]),
         "event_trigger" => (vec![], vec![&ENABLE_EVENT_TRIGGER]),
         "sequence" => (vec![], vec![&ALTER_SEQUENCE]),
         "type" => (vec![], vec![&ADD_ENUM_VALUE, &RENAME_ENUM_VALUE, &ADD_ATTRIBUTE, &DROP_ATTRIBUTE]),
@@ -1146,7 +1521,7 @@ fn action_json(op: &Op, values: &[RwSignal<String>]) -> Result<Value, ApiError> 
                 }
             }
             Ty::Bool => Value::Bool(text == "true"),
-            Ty::Tri => match trimmed {
+            Ty::Tri | Ty::Auto => match trimmed {
                 "true" => Value::Bool(true),
                 "false" => Value::Bool(false),
                 _ => Value::Null,
@@ -1196,11 +1571,11 @@ fn input(field: &'static Field, value: RwSignal<String>) -> AnyView {
             </label>
         }
         .into_any(),
-        Ty::Tri => view! {
+        Ty::Tri | Ty::Auto => view! {
             <label class="field">
                 <span>{t(field.label)}</span>
                 <select prop:value=move || value.get() on:change=move |e| value.set(event_target_value(&e))>
-                    <option value="">{t("不變")}</option>
+                    <option value="">{if field.ty == Ty::Auto { t("預設") } else { t("不變") }}</option>
                     <option value="true">{t("是")}</option>
                     <option value="false">{t("否")}</option>
                 </select>

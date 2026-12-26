@@ -810,6 +810,31 @@ pub struct DdlRequest {
     pub action: DdlAction,
 }
 
+/// 訂閱的選項；沒填的沿用伺服器預設或維持不變
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SubscriptionTuning {
+    /// 填 none 代表不綁複寫槽
+    pub slot_name: Option<String>,
+    /// off、local、remote_write、remote_apply、on
+    pub synchronous_commit: Option<String>,
+    /// off、on、parallel
+    pub streaming: Option<String>,
+    pub binary: Option<bool>,
+    /// PostgreSQL 15 起
+    pub disable_on_error: Option<bool>,
+    /// PostgreSQL 15 起；建立後要改需 18
+    pub two_phase: Option<bool>,
+    /// PostgreSQL 16 起
+    pub password_required: Option<bool>,
+    /// PostgreSQL 16 起
+    pub run_as_owner: Option<bool>,
+    /// any、none；PostgreSQL 16 起
+    pub origin: Option<String>,
+    /// PostgreSQL 17 起
+    pub failover: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum DdlAction {
@@ -842,6 +867,11 @@ pub enum DdlAction {
         cache: Option<i64>,
         #[serde(default)]
         cycle: bool,
+        /// PostgreSQL 15 起
+        #[serde(default)]
+        unlogged: bool,
+        /// 資料表.欄位；填 none 解除
+        owned_by: Option<String>,
     },
     AlterSequence {
         increment: Option<i64>,
@@ -850,6 +880,8 @@ pub enum DdlAction {
         cache: Option<i64>,
         restart: Option<i64>,
         cycle: Option<bool>,
+        /// 資料表.欄位；填 none 解除
+        owned_by: Option<String>,
     },
     CreateEnum {
         name: String,
@@ -863,6 +895,11 @@ pub enum DdlAction {
     CreateRange {
         name: String,
         subtype: String,
+        subtype_opclass: Option<String>,
+        collation: Option<String>,
+        canonical: Option<String>,
+        subtype_diff: Option<String>,
+        multirange_name: Option<String>,
     },
     CreateDomain {
         name: String,
@@ -871,6 +908,8 @@ pub enum DdlAction {
         #[serde(default)]
         not_null: bool,
         check: Option<String>,
+        collation: Option<String>,
+        check_name: Option<String>,
     },
     CreateExtension {
         name: String,
@@ -884,14 +923,43 @@ pub enum DdlAction {
         query: String,
         #[serde(default)]
         no_data: bool,
+        tablespace: Option<String>,
+        access_method: Option<String>,
+        /// 儲存參數，每項寫成 名稱=值
+        #[serde(default)]
+        options: Vec<String>,
     },
     CreatePartition {
         name: String,
         bound: String,
     },
+    /// 精靈做不到的建表方式：分割表、複製結構、繼承、沿用複合型別
+    CreateTable {
+        name: String,
+        /// 每項寫成 名稱 型別，後面可接預設值與約束
+        #[serde(default)]
+        columns: Vec<String>,
+        /// range、list、hash
+        partition_by: Option<String>,
+        /// 欄位或運算式
+        partition_key: Option<String>,
+        like: Option<String>,
+        /// defaults、constraints、indexes、storage、comments、compression、generated、identity、statistics；all 全部
+        #[serde(default)]
+        including: Vec<String>,
+        #[serde(default)]
+        inherits: Vec<String>,
+        of_type: Option<String>,
+        #[serde(default)]
+        unlogged: bool,
+        access_method: Option<String>,
+        tablespace: Option<String>,
+        #[serde(default)]
+        options: Vec<String>,
+    },
     AddConstraint {
         name: String,
-        /// check、unique、primary_key、foreign_key、exclude
+        /// check、unique、primary_key、foreign_key、exclude、not_null（PostgreSQL 18 起）
         constraint_type: String,
         #[serde(default)]
         columns: Vec<String>,
@@ -910,6 +978,29 @@ pub enum DdlAction {
         /// 排除約束的索引方法與條件
         method: Option<String>,
         condition: Option<String>,
+        /// 附帶欄位
+        #[serde(default)]
+        include: Vec<String>,
+        /// PostgreSQL 15 起
+        #[serde(default)]
+        nulls_not_distinct: bool,
+        /// 最後一個欄位的範圍不可重疊，PostgreSQL 18 起
+        #[serde(default)]
+        without_overlaps: bool,
+        /// 改用這個現有的唯一索引
+        using_index: Option<String>,
+        tablespace: Option<String>,
+        fillfactor: Option<i64>,
+        #[serde(default)]
+        match_full: bool,
+        /// 外鍵的最後一個欄位是期間，PostgreSQL 18 起
+        #[serde(default)]
+        period: bool,
+        /// PostgreSQL 18 起
+        #[serde(default)]
+        not_enforced: bool,
+        #[serde(default)]
+        no_inherit: bool,
     },
     CreateRule {
         name: String,
@@ -927,11 +1018,18 @@ pub enum DdlAction {
     },
     CreateCollation {
         name: String,
-        /// icu、libc
+        /// icu、libc、builtin（PostgreSQL 17 起）
         provider: String,
-        locale: String,
+        locale: Option<String>,
         #[serde(default)]
         nondeterministic: bool,
+        /// 複製現有定序，其他設定不填
+        copy_from: Option<String>,
+        lc_collate: Option<String>,
+        lc_ctype: Option<String>,
+        /// PostgreSQL 16 起
+        rules: Option<String>,
+        version: Option<String>,
     },
     CreateCast {
         source: String,
@@ -947,6 +1045,9 @@ pub enum DdlAction {
         /// ndistinct、dependencies、mcv
         kinds: Vec<String>,
         columns: Vec<String>,
+        /// PostgreSQL 14 起
+        #[serde(default)]
+        expressions: Vec<String>,
     },
     AddEnumValue {
         label: String,
@@ -959,6 +1060,7 @@ pub enum DdlAction {
     AddAttribute {
         name: String,
         type_name: String,
+        collation: Option<String>,
     },
     DropAttribute {
         name: String,
@@ -972,6 +1074,8 @@ pub enum DdlAction {
     AddDomainCheck {
         name: String,
         expression: String,
+        #[serde(default)]
+        not_valid: bool,
     },
     DropConstraint {
         name: String,
@@ -1003,6 +1107,18 @@ pub enum DdlAction {
         volatility: Option<String>,
         #[serde(default)]
         security_definer: bool,
+        #[serde(default)]
+        strict: bool,
+        #[serde(default)]
+        leakproof: bool,
+        #[serde(default)]
+        window: bool,
+        /// safe、restricted、unsafe
+        parallel: Option<String>,
+        cost: Option<i64>,
+        rows: Option<i64>,
+        /// 協助規劃器估算的函式
+        support: Option<String>,
     },
     CreateProcedure {
         name: String,
@@ -1010,6 +1126,8 @@ pub enum DdlAction {
         arguments: String,
         language: String,
         body: String,
+        #[serde(default)]
+        security_definer: bool,
     },
     /// 以 plpgsql 撰寫、回傳 trigger 或 event_trigger 的函式
     CreateTriggerFunction {
@@ -1029,9 +1147,33 @@ pub enum DdlAction {
         condition: Option<String>,
         /// 觸發函式，例如 public.audit
         function: String,
+        /// UPDATE 只看這些欄位
+        #[serde(default)]
+        columns: Vec<String>,
+        /// 傳給觸發函式的文字
+        #[serde(default)]
+        arguments: Vec<String>,
+        /// 約束觸發器
+        #[serde(default)]
+        constraint: bool,
+        #[serde(default)]
+        deferrable: bool,
+        #[serde(default)]
+        initially_deferred: bool,
     },
     EnableTrigger {
-        enabled: bool,
+        /// enabled、disabled、replica、always
+        mode: String,
+    },
+    EnableRule {
+        /// enabled、disabled、replica、always
+        mode: String,
+    },
+    /// 移除擴充套件時一併移除這個物件
+    DependsOnExtension {
+        extension: String,
+        #[serde(default)]
+        remove: bool,
     },
     CreateEventTrigger {
         name: String,
@@ -1042,7 +1184,8 @@ pub enum DdlAction {
         function: String,
     },
     EnableEventTrigger {
-        enabled: bool,
+        /// enabled、disabled、replica、always
+        mode: String,
     },
     CreatePolicy {
         name: String,
@@ -1050,6 +1193,12 @@ pub enum DdlAction {
         command: String,
         #[serde(default = "yes")]
         permissive: bool,
+        #[serde(default)]
+        roles: Vec<String>,
+        using: Option<String>,
+        with_check: Option<String>,
+    },
+    AlterPolicy {
         #[serde(default)]
         roles: Vec<String>,
         using: Option<String>,
@@ -1076,6 +1225,8 @@ pub enum DdlAction {
         /// 分割表的變更以最上層資料表的名義發布
         #[serde(default)]
         via_root: bool,
+        /// none、stored；PostgreSQL 18 起
+        generated: Option<String>,
     },
     PublicationAddTable {
         table: String,
@@ -1085,6 +1236,9 @@ pub enum DdlAction {
         /// 只發布符合條件的列，PostgreSQL 15 起
         #[serde(default)]
         filter: Option<String>,
+        /// 不含子資料表
+        #[serde(default)]
+        only: bool,
     },
     PublicationSchema {
         schema: String,
@@ -1096,6 +1250,8 @@ pub enum DdlAction {
         publish: Vec<String>,
         #[serde(default)]
         via_root: Option<bool>,
+        /// none、stored；PostgreSQL 18 起
+        generated: Option<String>,
     },
     PublicationDropTable {
         table: String,
@@ -1107,9 +1263,27 @@ pub enum DdlAction {
         /// 建立時就連到來源、建立複寫槽並啟用
         #[serde(default)]
         connect: bool,
+        enabled: Option<bool>,
+        create_slot: Option<bool>,
+        copy_data: Option<bool>,
+        #[serde(flatten)]
+        tuning: SubscriptionTuning,
     },
     EnableSubscription {
         enabled: bool,
+    },
+    SubscriptionConnection {
+        conninfo: String,
+    },
+    SubscriptionPublications {
+        publications: Vec<String>,
+        /// 改完立刻重新讀取來源資料表清單
+        #[serde(default)]
+        refresh: bool,
+    },
+    SubscriptionOptions {
+        #[serde(flatten)]
+        tuning: SubscriptionTuning,
     },
     RefreshSubscription,
     /// 讓訂閱不再對應來源的複寫槽，之後刪除訂閱不需連到來源
@@ -1149,6 +1323,9 @@ pub enum DdlAction {
         columns: Vec<String>,
         #[serde(default)]
         options: Vec<String>,
+        /// 上層資料表
+        #[serde(default)]
+        inherits: Vec<String>,
     },
     /// 值留空代表移除該選項
     SetOptions {
@@ -1196,16 +1373,50 @@ pub enum DdlAction {
         /// 進度訊息送回輸出
         #[serde(default)]
         verbose: bool,
+        #[serde(default)]
+        skip_locked: bool,
+        #[serde(default)]
+        disable_page_skipping: bool,
+        /// 只處理上層表，PostgreSQL 18 起
+        #[serde(default)]
+        only: bool,
+        truncate: Option<bool>,
+        /// PostgreSQL 14 起
+        process_toast: Option<bool>,
+        /// PostgreSQL 16 起
+        process_main: Option<bool>,
+        /// PostgreSQL 16 起
+        #[serde(default)]
+        skip_database_stats: bool,
+        /// PostgreSQL 16 起
+        #[serde(default)]
+        only_database_stats: bool,
+        /// auto、on、off
+        index_cleanup: Option<String>,
+        parallel: Option<i64>,
+        /// 例如 256MB；PostgreSQL 16 起
+        buffer_usage_limit: Option<String>,
     },
     Analyze {
         #[serde(default)]
         verbose: bool,
+        #[serde(default)]
+        skip_locked: bool,
+        /// 只處理上層表，PostgreSQL 18 起
+        #[serde(default)]
+        only: bool,
+        /// 例如 256MB；PostgreSQL 16 起
+        buffer_usage_limit: Option<String>,
     },
     Reindex {
         #[serde(default)]
         concurrently: bool,
         #[serde(default)]
         verbose: bool,
+        /// 只重建系統目錄，限整個資料庫
+        #[serde(default)]
+        system: bool,
+        tablespace: Option<String>,
     },
     /// 不指定索引時沿用上次的叢集索引
     Cluster {
@@ -1226,6 +1437,19 @@ pub enum DdlAction {
         locale: Option<String>,
         tablespace: Option<String>,
         connection_limit: Option<i64>,
+        lc_collate: Option<String>,
+        lc_ctype: Option<String>,
+        /// libc、icu、builtin；PostgreSQL 15 起
+        locale_provider: Option<String>,
+        icu_locale: Option<String>,
+        /// PostgreSQL 16 起
+        icu_rules: Option<String>,
+        /// PostgreSQL 17 起
+        builtin_locale: Option<String>,
+        /// wal_log、file_copy；PostgreSQL 15 起
+        strategy: Option<String>,
+        /// PostgreSQL 15 起
+        oid: Option<i64>,
     },
     AlterDatabase {
         allow_connections: Option<bool>,
@@ -1236,6 +1460,10 @@ pub enum DdlAction {
     SetConfig {
         name: String,
         value: Option<String>,
+        /// 角色的參數只在這個資料庫生效
+        database: Option<String>,
+        /// 資料庫的參數只對這個角色生效
+        role: Option<String>,
     },
     /// 資料表、索引、具體化檢視、表空間的儲存參數，每項寫成 名稱=值；值為空時還原成預設
     SetStorage {
@@ -1313,6 +1541,15 @@ pub enum DdlAction {
         tablespace: Option<String>,
         #[serde(default)]
         concurrently: bool,
+        /// PostgreSQL 15 起
+        #[serde(default)]
+        nulls_not_distinct: bool,
+        /// 只建在分割表本身
+        #[serde(default)]
+        only: bool,
+        /// 索引參數，每項寫成 名稱=值
+        #[serde(default)]
+        options: Vec<String>,
     },
     CreateView {
         name: String,
@@ -1335,6 +1572,8 @@ pub enum DdlAction {
         parallel: Option<String>,
         cost: Option<i64>,
         rows: Option<i64>,
+        /// 協助規劃器估算的函式
+        support: Option<String>,
     },
     CreateAggregate {
         name: String,
@@ -1373,6 +1612,25 @@ pub enum DdlAction {
         /// 位元組數，-1 為變動長度
         length: Option<i64>,
         like: Option<String>,
+        typmod_in: Option<String>,
+        typmod_out: Option<String>,
+        analyze: Option<String>,
+        /// PostgreSQL 14 起
+        subscript: Option<String>,
+        default: Option<String>,
+        category: Option<String>,
+        #[serde(default)]
+        preferred: bool,
+        element: Option<String>,
+        delimiter: Option<String>,
+        /// char、int2、int4、double
+        alignment: Option<String>,
+        /// plain、external、extended、main
+        storage: Option<String>,
+        #[serde(default)]
+        passed_by_value: bool,
+        #[serde(default)]
+        collatable: bool,
     },
     SecurityLabel {
         provider: String,
@@ -1398,6 +1656,7 @@ pub enum DdlAction {
         valid_until: Option<String>,
         #[serde(default)]
         member_of: Vec<String>,
+        inherit: Option<bool>,
     },
     AlterRole {
         login: Option<bool>,
@@ -1417,9 +1676,19 @@ pub enum DdlAction {
         roles: Vec<String>,
         #[serde(default)]
         admin: bool,
+        /// PostgreSQL 16 起
+        inherit: Option<bool>,
+        /// PostgreSQL 16 起
+        set: Option<bool>,
+        /// 改成把 roles 加入這個角色
+        #[serde(default)]
+        reverse: bool,
     },
     RevokeMembership {
         roles: Vec<String>,
+        /// 改成把 roles 移出這個角色
+        #[serde(default)]
+        reverse: bool,
     },
     ReassignOwned {
         role: String,

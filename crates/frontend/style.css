@@ -1590,10 +1590,13 @@ button.tab {
 .subtabs {
   display: flex;
   flex: none;
-  height: 42px;
+  flex-wrap: wrap;
   margin: 10px 0 14px;
-  overflow-x: auto;
   border-bottom: 1px solid var(--line);
+}
+
+.subtabs .nav-btn {
+  height: 41px;
 }
 
 .object-body {
@@ -2119,8 +2122,9 @@ table.data-edit .row-actions {
 .create-form {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px 20px;
+  gap: 16px 20px;
   align-items: flex-end;
+  margin: 14px 0;
 }
 
 .create-columns input {
@@ -2136,6 +2140,7 @@ table.data-edit .row-actions {
 
 .chip.pick {
   padding: 4px 12px;
+  font: inherit;
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--line-strong);
@@ -2354,6 +2359,10 @@ table.data-edit .row-actions {
 .create-form .field {
   min-width: 0;
   max-width: 100%;
+  margin: 0;
+}
+.create-form .check {
+  margin: 8px 0;
 }
 .create-form .field > input,
 .create-form .field > select {

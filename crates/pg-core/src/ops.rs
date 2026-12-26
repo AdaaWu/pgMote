@@ -1,6 +1,6 @@
 //! 物件操作：由 oid 查出名稱，依操作產生單一語句
 
-use pgmote_shared::DdlAction;
+use pgmote_shared::{DdlAction, SubscriptionTuning};
 use tokio_postgres::{Client, Error};
 
 use crate::{
@@ -649,11 +649,195 @@ fn publish_ok(publish: &[String]) -> OpResult<Option<String>> {
     Ok(Some(publish.join(", ")))
 }
 
-/// 發布的列條件、欄位清單與整個 schema 從 PostgreSQL 15 開始支援
-async fn publication_15(client: &Client, field: &'static str) -> OpResult<()> {
+/// 伺服器版本不夠時指出是哪個欄位
+pub(crate) async fn since(client: &Client, field: &'static str, major: i32) -> OpResult<()> {
     let version: i32 =
         client.query_one("SELECT pg_catalog.current_setting('server_version_num')::int", &[]).await?.get(0);
-    if version < 150_000 { invalid(field, "需要 PostgreSQL 15 以上") } else { Ok(()) }
+    if version < major * 10_000 { invalid(field, format!("需要 PostgreSQL {major} 以上")) } else { Ok(()) }
+}
+
+/// 選填的固定選項，回傳清單內的寫法
+pub(crate) fn pick(field: &'static str, text: Option<&str>, allowed: &[&'static str]) -> OpResult<Option<&'static str>> {
+    let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else { return Ok(None) };
+    match allowed.iter().find(|a| **a == text) {
+        Some(found) => Ok(Some(found)),
+        None => invalid(field, format!("必須是 {} 之一", allowed.join("、"))),
+    }
+}
+
+/// 選填的短文字，包成字串常值
+fn short_text(field: &'static str, text: Option<&str>) -> OpResult<Option<String>> {
+    let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else { return Ok(None) };
+    if text.len() > 1000 || text.contains('\0') {
+        return invalid(field, "內容必須是 1 到 1000 位元組");
+    }
+    Ok(Some(literal(text)))
+}
+
+/// 可寫 schema.名稱 的選填名稱，存不存在由資料庫檢查
+fn qualified_ok(field: &'static str, text: Option<&str>) -> OpResult<Option<String>> {
+    let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else { return Ok(None) };
+    match text.split_once('.') {
+        Some((schema, name)) => Ok(Some(format!("{}.{}", name_ok(field, schema)?, name_ok(field, name)?))),
+        None => name_ok(field, text).map(Some),
+    }
+}
+
+async fn collation_ok(client: &Client, field: &'static str, text: Option<&str>) -> OpResult<Option<String>> {
+    let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else { return Ok(None) };
+    let (schema, name) = text.split_once('.').unwrap_or(("", text));
+    let found: Option<String> = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.collname)
+             FROM pg_catalog.pg_collation c JOIN pg_catalog.pg_namespace n ON n.oid = c.collnamespace
+             WHERE c.collname = $2 AND (n.nspname = $1 OR ($1 = '' AND pg_catalog.pg_collation_is_visible(c.oid)))
+             LIMIT 1",
+            &[&schema, &name],
+        )
+        .await?
+        .map(|row| row.get(0));
+    if found.is_some() { Ok(found) } else { invalid(field, format!("找不到定序「{text}」")) }
+}
+
+/// 資料表的存取方法
+async fn access_method_ok(client: &Client, text: Option<&str>) -> OpResult<Option<String>> {
+    let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else { return Ok(None) };
+    let found: Option<String> = client
+        .query_opt(
+            "SELECT pg_catalog.quote_ident(a.amname) FROM pg_catalog.pg_am a WHERE a.amtype = 't' AND a.amname = $1",
+            &[&text],
+        )
+        .await?
+        .map(|row| row.get(0));
+    if found.is_some() { Ok(found) } else { invalid("access_method", format!("找不到資料表的存取方法「{text}」")) }
+}
+
+/// 建立時的參數，沒填回傳空清單
+fn with_options(lines: &[String]) -> OpResult<Vec<String>> {
+    if lines.iter().all(|l| l.trim().is_empty()) {
+        return Ok(Vec::new());
+    }
+    let (set, reset) = storage_ok(lines)?;
+    if reset.is_empty() { Ok(set) } else { invalid("options", "建立時每個參數都要有值，寫成 名稱=值") }
+}
+
+/// 序列跟著哪個欄位走：資料表.欄位，或 none
+async fn owned_by_ok(client: &Client, text: Option<&str>) -> OpResult<Option<String>> {
+    let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else { return Ok(None) };
+    if text.eq_ignore_ascii_case("none") {
+        return Ok(Some("NONE".into()));
+    }
+    let Some((table, column)) = text.rsplit_once('.') else {
+        return invalid("owned_by", "寫成 資料表.欄位，或填 none 解除");
+    };
+    let (table, oid) = table_ok(client, "owned_by", table).await?;
+    let column = columns_ok(client, "owned_by", oid, &[column.trim().to_owned()]).await?;
+    Ok(Some(format!("{table}.{column}")))
+}
+
+/// 觸發器與規則的啟用方式：語句寫法與摘要
+fn enable_words(mode: &str) -> OpResult<(&'static str, &'static str)> {
+    Ok(match mode {
+        "enabled" => ("ENABLE", "啟用"),
+        "disabled" => ("DISABLE", "停用"),
+        "replica" => ("ENABLE REPLICA", "只在複寫端啟用"),
+        "always" => ("ENABLE ALWAYS", "一律啟用"),
+        _ => return invalid("mode", "必須是 enabled、disabled、replica、always 之一"),
+    })
+}
+
+fn deferrable_ok(deferrable: bool, initially_deferred: bool) -> OpResult<&'static str> {
+    match (deferrable, initially_deferred) {
+        (false, true) => invalid("initially_deferred", "要先勾選可延後檢查"),
+        (false, false) => Ok(""),
+        (true, false) => Ok(" DEFERRABLE INITIALLY IMMEDIATE"),
+        (true, true) => Ok(" DEFERRABLE INITIALLY DEFERRED"),
+    }
+}
+
+/// 維護時的緩衝上限，例如 256MB
+async fn buffer_limit(client: &Client, text: Option<&str>) -> OpResult<Option<String>> {
+    let Some(text) = text.map(str::trim).filter(|t| !t.is_empty()) else { return Ok(None) };
+    let unit = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    if unit.len() == text.len() || !["", "kB", "MB", "GB"].contains(&unit.trim()) {
+        return invalid("buffer_usage_limit", "寫成數字加單位，例如 256MB");
+    }
+    since(client, "buffer_usage_limit", 16).await?;
+    Ok(Some(format!("BUFFER_USAGE_LIMIT {}", literal(text))))
+}
+
+fn conninfo_ok(text: &str) -> OpResult<String> {
+    let text = text.trim();
+    if text.is_empty() || text.len() > 10_000 || text.contains(['\n', '\r', '\0']) {
+        return invalid("conninfo", "連線字串必須是 1 到 10000 位元組且不可換行");
+    }
+    Ok(literal(text))
+}
+
+fn publication_names(publications: &[String]) -> OpResult<String> {
+    let mut list = Vec::new();
+    for publication in publications.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        list.push(name_ok("publications", publication)?);
+    }
+    if list.is_empty() { invalid("publications", "至少填一個發布名稱") } else { Ok(list.join(", ")) }
+}
+
+/// 訂閱選項，寫成 名稱 = 值
+async fn subscription_options(client: &Client, tuning: &SubscriptionTuning) -> OpResult<Vec<String>> {
+    let mut list = Vec::new();
+    if let Some(slot) = tuning.slot_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !slot.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') || slot.len() > 63 {
+            return invalid("slot_name", "複寫槽名稱只能用小寫英文、數字、底線");
+        }
+        list.push(if slot == "none" { "slot_name = NONE".into() } else { format!("slot_name = {}", literal(slot)) });
+    }
+    let commits = ["off", "local", "remote_write", "remote_apply", "on"];
+    if let Some(value) = pick("synchronous_commit", tuning.synchronous_commit.as_deref(), &commits)? {
+        list.push(format!("synchronous_commit = '{value}'"));
+    }
+    if let Some(value) = pick("streaming", tuning.streaming.as_deref(), &["off", "on", "parallel"])? {
+        since(client, "streaming", if value == "parallel" { 16 } else { 14 }).await?;
+        list.push(format!("streaming = '{value}'"));
+    }
+    if let Some(value) = pick("origin", tuning.origin.as_deref(), &["any", "none"])? {
+        since(client, "origin", 16).await?;
+        list.push(format!("origin = '{value}'"));
+    }
+    for (field, value, major) in [
+        ("binary", tuning.binary, 14),
+        ("disable_on_error", tuning.disable_on_error, 15),
+        ("two_phase", tuning.two_phase, 15),
+        ("password_required", tuning.password_required, 16),
+        ("run_as_owner", tuning.run_as_owner, 16),
+        ("failover", tuning.failover, 17),
+    ] {
+        if let Some(value) = value {
+            since(client, field, major).await?;
+            list.push(format!("{field} = {value}"));
+        }
+    }
+    Ok(list)
+}
+
+/// 發布計算欄位的方式
+async fn generated_ok(client: &Client, text: Option<&str>) -> OpResult<Option<String>> {
+    let Some(value) = pick("generated", text, &["none", "stored"])? else { return Ok(None) };
+    since(client, "generated", 18).await?;
+    Ok(Some(format!("publish_generated_columns = {value}")))
+}
+
+/// 函式的執行成本與估計列數
+fn estimates(cost: Option<i64>, rows: Option<i64>) -> OpResult<Vec<String>> {
+    let mut parts = Vec::new();
+    for (field, word, value) in [("cost", "COST", cost), ("rows", "ROWS", rows)] {
+        if let Some(value) = value {
+            if !(1..=1_000_000_000).contains(&value) {
+                return invalid(field, "必須是 1 到 1000000000");
+            }
+            parts.push(format!("{word} {value}"));
+        }
+    }
+    Ok(parts)
 }
 
 /// 已存在的 schema，回傳加引號的名稱
@@ -1042,10 +1226,25 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             let what = object_ref(t)?;
             built(format!("COMMENT ON {what} IS {value};"), format!("修改註解{}", label(t)))
         }
-        DdlAction::CreateSequence { name, data_type, start, increment, min, max, cache, cycle } => {
+        DdlAction::CreateSequence {
+            name,
+            data_type,
+            start,
+            increment,
+            min,
+            max,
+            cache,
+            cycle,
+            unlogged,
+            owned_by,
+        } => {
             let t = need(target, &[Kind::Schema])?;
             let name = name_ok("name", name)?;
-            let mut sql = format!("CREATE SEQUENCE {}.{name}", t.name);
+            if *unlogged {
+                since(client, "unlogged", 15).await?;
+            }
+            let word = if *unlogged { "UNLOGGED SEQUENCE" } else { "SEQUENCE" };
+            let mut sql = format!("CREATE {word} {}.{name}", t.name);
             if let Some(data_type) = data_type.as_deref().filter(|d| !d.is_empty()) {
                 if !["smallint", "integer", "bigint"].contains(&data_type) {
                     return invalid("data_type", "型別必須是 smallint、integer、bigint 之一");
@@ -1069,10 +1268,13 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             if *cycle {
                 sql.push_str(" CYCLE");
             }
+            if let Some(owner) = owned_by_ok(client, owned_by.as_deref()).await? {
+                sql.push_str(&format!(" OWNED BY {owner}"));
+            }
             sql.push(';');
             built(sql, format!("建立序列 {}.{}", t.display, name.trim_matches('"')))
         }
-        DdlAction::AlterSequence { increment, min, max, cache, restart, cycle } => {
+        DdlAction::AlterSequence { increment, min, max, cache, restart, cycle, owned_by } => {
             let t = need(target, &[Kind::Sequence])?;
             if *increment == Some(0) {
                 return invalid("increment", "遞增量不可為 0");
@@ -1091,6 +1293,9 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             }
             if let Some(cycle) = cycle {
                 parts.push(if *cycle { "CYCLE".into() } else { "NO CYCLE".into() });
+            }
+            if let Some(owner) = owned_by_ok(client, owned_by.as_deref()).await? {
+                parts.push(format!("OWNED BY {owner}"));
             }
             if parts.is_empty() {
                 return invalid("action", "至少要修改一個設定");
@@ -1130,35 +1335,68 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                     return invalid("attributes", "每行寫屬性名稱、空白、型別");
                 };
                 let attr = name_ok("attributes", attr)?;
+                let (type_name, collation) = type_name.rsplit_once(" COLLATE ").unwrap_or((type_name, ""));
                 let type_name = type_ok(client, "attributes", type_name).await?;
-                lines.push(format!("{attr} {type_name}"));
+                let collation = collation_ok(client, "attributes", Some(collation)).await?;
+                let collation = collation.map(|c| format!(" COLLATE {c}")).unwrap_or_default();
+                lines.push(format!("{attr} {type_name}{collation}"));
             }
             built(
                 format!("CREATE TYPE {}.{name} AS ({});", t.name, lines.join(", ")),
                 format!("建立複合型別 {}.{}", t.display, name.trim_matches('"')),
             )
         }
-        DdlAction::CreateRange { name, subtype } => {
+        DdlAction::CreateRange {
+            name,
+            subtype,
+            subtype_opclass,
+            collation,
+            canonical,
+            subtype_diff,
+            multirange_name,
+        } => {
             let t = need(target, &[Kind::Schema])?;
             let name = name_ok("name", name)?;
-            let subtype = type_ok(client, "subtype", subtype).await?;
+            let mut parts = vec![format!("SUBTYPE = {}", type_ok(client, "subtype", subtype).await?)];
+            if let Some(opclass) = qualified_ok("subtype_opclass", subtype_opclass.as_deref())? {
+                parts.push(format!("SUBTYPE_OPCLASS = {opclass}"));
+            }
+            if let Some(collation) = collation_ok(client, "collation", collation.as_deref()).await? {
+                parts.push(format!("COLLATION = {collation}"));
+            }
+            if let Some(function) = optional_function(client, "canonical", canonical.as_deref()).await? {
+                parts.push(format!("CANONICAL = {function}"));
+            }
+            if let Some(function) = optional_function(client, "subtype_diff", subtype_diff.as_deref()).await? {
+                parts.push(format!("SUBTYPE_DIFF = {function}"));
+            }
+            if let Some(multirange) = optional_name("multirange_name", multirange_name.as_deref())? {
+                parts.push(format!("MULTIRANGE_TYPE_NAME = {}.{multirange}", t.name));
+            }
             built(
-                format!("CREATE TYPE {}.{name} AS RANGE (SUBTYPE = {subtype});", t.name),
+                format!("CREATE TYPE {}.{name} AS RANGE ({});", t.name, parts.join(", ")),
                 format!("建立範圍型別 {}.{}", t.display, name.trim_matches('"')),
             )
         }
-        DdlAction::CreateDomain { name, base_type, default, not_null, check } => {
+        DdlAction::CreateDomain { name, base_type, default, not_null, check, collation, check_name } => {
             let t = need(target, &[Kind::Schema])?;
             let name = name_ok("name", name)?;
             let base = type_ok(client, "base_type", base_type).await?;
             let mut sql = format!("CREATE DOMAIN {}.{name} AS {base}", t.name);
+            if let Some(collation) = collation_ok(client, "collation", collation.as_deref()).await? {
+                sql.push_str(&format!(" COLLATE {collation}"));
+            }
             if let Some(default) = optional_expr("default", default.as_deref())? {
                 sql.push_str(&format!(" DEFAULT {default}"));
             }
             if *not_null {
                 sql.push_str(" NOT NULL");
             }
+            let check_name = optional_name("check_name", check_name.as_deref())?;
             if let Some(check) = optional_expr("check", check.as_deref())? {
+                if let Some(check_name) = check_name {
+                    sql.push_str(&format!(" CONSTRAINT {check_name}"));
+                }
                 sql.push_str(&format!(" CHECK ({check})"));
             }
             sql.push(';');
@@ -1185,13 +1423,24 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             sql.push(';');
             built(sql, format!("安裝擴充套件 {name}"))
         }
-        DdlAction::CreateMatview { name, query, no_data } => {
+        DdlAction::CreateMatview { name, query, no_data, tablespace, access_method, options } => {
             let t = need(target, &[Kind::Schema])?;
             let name = name_ok("name", name)?;
             let query = expr_ok("query", query)?;
             let data = if *no_data { "WITH NO DATA" } else { "WITH DATA" };
+            let mut head = String::new();
+            if let Some(method) = access_method_ok(client, access_method.as_deref()).await? {
+                head.push_str(&format!("\nUSING {method}"));
+            }
+            let options = with_options(options)?;
+            if !options.is_empty() {
+                head.push_str(&format!("\nWITH ({})", options.join(", ")));
+            }
+            if let Some(tablespace) = tablespace.as_deref().filter(|t| !t.trim().is_empty()) {
+                head.push_str(&format!("\nTABLESPACE {}", tablespace_ok(client, tablespace).await?));
+            }
             built(
-                format!("CREATE MATERIALIZED VIEW {}.{name} AS\n{query}\n{data};", t.name),
+                format!("CREATE MATERIALIZED VIEW {}.{name}{head} AS\n{query}\n{data};", t.name),
                 format!("建立具體化檢視 {}.{}", t.display, name.trim_matches('"')),
             )
         }
@@ -1211,6 +1460,84 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 format!("新增分割區{}", label(t)),
             )
         }
+        DdlAction::CreateTable {
+            name,
+            columns,
+            partition_by,
+            partition_key,
+            like,
+            including,
+            inherits,
+            of_type,
+            unlogged,
+            access_method,
+            tablespace,
+            options,
+        } => {
+            let t = need(target, &[Kind::Schema])?;
+            let quoted = name_ok("name", name)?;
+            let mut lines = Vec::new();
+            for line in columns.iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+                let Some((column, rest)) = line.split_once(char::is_whitespace) else {
+                    return invalid("columns", "每行寫欄位名稱、空白、型別");
+                };
+                lines.push(format!("    {} {}", name_ok("columns", column)?, balanced("columns", rest)?));
+            }
+            let including_words = [
+                "all", "defaults", "constraints", "indexes", "storage", "comments", "compression", "generated",
+                "identity", "statistics",
+            ];
+            if let Some(source) = like.as_deref().filter(|l| !l.trim().is_empty()) {
+                let mut line = format!("    LIKE {}", table_ok(client, "like", source).await?.0);
+                for word in including {
+                    if let Some(word) = pick("including", Some(word), &including_words)? {
+                        line.push_str(&format!(" INCLUDING {}", word.to_ascii_uppercase()));
+                    }
+                }
+                lines.push(line);
+            } else if !including.is_empty() {
+                return invalid("including", "先填要複製結構的資料表");
+            }
+            let mut parents = Vec::new();
+            for parent in inherits {
+                parents.push(table_ok(client, "inherits", parent).await?.0);
+            }
+            let head = if *unlogged { "UNLOGGED TABLE" } else { "TABLE" };
+            let mut sql = format!("CREATE {head} {}.{quoted}", t.name);
+            if let Some(of_type) = of_type.as_deref().filter(|o| !o.trim().is_empty()) {
+                if !lines.is_empty() || !parents.is_empty() {
+                    return invalid("of_type", "沿用複合型別時，欄位由型別決定，不能再填欄位、複製來源或上層資料表");
+                }
+                sql.push_str(&format!(" OF {}", type_ok(client, "of_type", of_type).await?));
+            } else {
+                if lines.is_empty() && parents.is_empty() {
+                    return invalid("columns", "至少填欄位、複製來源、上層資料表、複合型別其中一種");
+                }
+                sql.push_str(&format!(" (\n{}\n)", lines.join(",\n")));
+            }
+            if !parents.is_empty() {
+                sql.push_str(&format!("\nINHERITS ({})", parents.join(", ")));
+            }
+            let key = balanced("partition_key", partition_key.as_deref().unwrap_or_default())?;
+            match pick("partition_by", partition_by.as_deref(), &["range", "list", "hash"])? {
+                Some(_) if key.is_empty() => return invalid("partition_key", "填分割依據的欄位或運算式"),
+                Some(how) => sql.push_str(&format!("\nPARTITION BY {} ({key})", how.to_ascii_uppercase())),
+                None if !key.is_empty() => return invalid("partition_by", "先選分割方式"),
+                None => {}
+            }
+            if let Some(method) = access_method_ok(client, access_method.as_deref()).await? {
+                sql.push_str(&format!("\nUSING {method}"));
+            }
+            let options = with_options(options)?;
+            if !options.is_empty() {
+                sql.push_str(&format!("\nWITH ({})", options.join(", ")));
+            }
+            if let Some(tablespace) = tablespace.as_deref().filter(|t| !t.trim().is_empty()) {
+                sql.push_str(&format!("\nTABLESPACE {}", tablespace_ok(client, tablespace).await?));
+            }
+            sql.push(';');
+            built(sql, format!("建立資料表 {}.{name}", t.display))
+        }
         DdlAction::AttachPartition { table, bound } => {
             let t = need(target, &[Kind::Table])?;
             if t.subkind != "p" {
@@ -1223,7 +1550,22 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 format!("掛上分割區{}", label(t)),
             )
         }
-        DdlAction::CreateFunction { name, arguments, returns, language, body, volatility, security_definer } => {
+        DdlAction::CreateFunction {
+            name,
+            arguments,
+            returns,
+            language,
+            body,
+            volatility,
+            security_definer,
+            strict,
+            leakproof,
+            window,
+            parallel,
+            cost,
+            rows,
+            support,
+        } => {
             let t = need(target, &[Kind::Schema])?;
             let quoted = name_ok("name", name)?;
             let arguments = arguments_ok(arguments)?;
@@ -1241,17 +1583,32 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             if *security_definer {
                 sql.push_str("\nSECURITY DEFINER");
             }
+            for (on, word) in [(strict, "STRICT"), (leakproof, "LEAKPROOF"), (window, "WINDOW")] {
+                if *on {
+                    sql.push_str(&format!("\n{word}"));
+                }
+            }
+            if let Some(parallel) = parallel_ok(parallel.as_deref())? {
+                sql.push_str(&format!("\nPARALLEL {parallel}"));
+            }
+            for part in estimates(*cost, *rows)? {
+                sql.push_str(&format!("\n{part}"));
+            }
+            if let Some(support) = optional_function(client, "support", support.as_deref()).await? {
+                sql.push_str(&format!("\nSUPPORT {support}"));
+            }
             sql.push_str(&format!("\nAS {body};"));
             built(sql, format!("建立函式 {}.{name}", t.display))
         }
-        DdlAction::CreateProcedure { name, arguments, language, body } => {
+        DdlAction::CreateProcedure { name, arguments, language, body, security_definer } => {
             let t = need(target, &[Kind::Schema])?;
             let quoted = name_ok("name", name)?;
             let arguments = arguments_ok(arguments)?;
             let language = language_ok(client, language).await?;
             let body = dollar_quote(body)?;
+            let definer = if *security_definer { "\nSECURITY DEFINER" } else { "" };
             built(
-                format!("CREATE PROCEDURE {}.{quoted}({arguments})\nLANGUAGE {language}\nAS {body};", t.name),
+                format!("CREATE PROCEDURE {}.{quoted}({arguments})\nLANGUAGE {language}{definer}\nAS {body};", t.name),
                 format!("建立程序 {}.{name}", t.display),
             )
         }
@@ -1265,7 +1622,19 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 format!("建立觸發函式 {}.{name}", t.display),
             )
         }
-        DdlAction::CreateTrigger { name, timing, events, for_each_row, condition, function } => {
+        DdlAction::CreateTrigger {
+            name,
+            timing,
+            events,
+            for_each_row,
+            condition,
+            function,
+            columns,
+            arguments,
+            constraint,
+            deferrable,
+            initially_deferred,
+        } => {
             let t = need(target, &[Kind::Table, Kind::View])?;
             let quoted = name_ok("name", name)?;
             let timing = match timing.as_str() {
@@ -1290,22 +1659,62 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                     words.push(word);
                 }
             }
+            let mut words: Vec<String> = words.into_iter().map(str::to_owned).collect();
+            if !columns.is_empty() {
+                let list = columns_ok(client, "columns", t.oid, columns).await?;
+                let Some(update) = words.iter_mut().find(|w| *w == "UPDATE") else {
+                    return invalid("columns", "只有 UPDATE 事件可以限定欄位");
+                };
+                *update = format!("UPDATE OF {list}");
+            }
+            if *constraint && (timing != "AFTER" || !*for_each_row) {
+                return invalid("constraint", "約束觸發器只能是 AFTER 且每一列觸發");
+            }
+            if *deferrable && !*constraint {
+                return invalid("deferrable", "只有約束觸發器可以延後執行");
+            }
+            let deferral = deferrable_ok(*deferrable, *initially_deferred)?;
+            let head = if *constraint { "CONSTRAINT TRIGGER" } else { "TRIGGER" };
+            let mut list = Vec::new();
+            for argument in arguments {
+                if argument.len() > 1000 || argument.contains('\0') {
+                    return invalid("arguments", "每個參數最多 1000 位元組");
+                }
+                list.push(literal(argument));
+            }
             let function = trigger_function_ok(client, function, "trigger").await?;
             let level = if *for_each_row { "ROW" } else { "STATEMENT" };
             let mut sql =
-                format!("CREATE TRIGGER {quoted}\n{timing} {} ON {}\nFOR EACH {level}", words.join(" OR "), t.name);
+                format!("CREATE {head} {quoted}\n{timing} {} ON {}{deferral}\nFOR EACH {level}", words.join(" OR "), t.name);
             if let Some(condition) = optional_expr("condition", condition.as_deref())? {
                 sql.push_str(&format!("\nWHEN ({condition})"));
             }
-            sql.push_str(&format!("\nEXECUTE FUNCTION {function}();"));
+            sql.push_str(&format!("\nEXECUTE FUNCTION {function}({});", list.join(", ")));
             built(sql, format!("建立觸發器{}", label(t)))
         }
-        DdlAction::EnableTrigger { enabled } => {
+        DdlAction::EnableTrigger { mode } => {
             let t = need(target, &[Kind::Trigger])?;
-            let word = if *enabled { "ENABLE" } else { "DISABLE" };
+            let (word, summary) = enable_words(mode)?;
             built(
                 format!("ALTER TABLE {} {word} TRIGGER {};", t.table.as_deref().unwrap_or_default(), t.name),
-                format!("{}{}", if *enabled { "啟用" } else { "停用" }, label(t)),
+                format!("{summary}{}", label(t)),
+            )
+        }
+        DdlAction::EnableRule { mode } => {
+            let t = need(target, &[Kind::Rule])?;
+            let (word, summary) = enable_words(mode)?;
+            built(
+                format!("ALTER TABLE {} {word} RULE {};", t.table.as_deref().unwrap_or_default(), t.name),
+                format!("{summary}{}", label(t)),
+            )
+        }
+        DdlAction::DependsOnExtension { extension, remove } => {
+            let t = need(target, &[Kind::Function, Kind::Trigger, Kind::MatView, Kind::Index])?;
+            let extension = name_ok("extension", extension.trim())?;
+            let no = if *remove { "NO " } else { "" };
+            built(
+                format!("ALTER {} {no}DEPENDS ON EXTENSION {extension};", object_ref(t)?),
+                format!("變更擴充套件相依{}", label(t)),
             )
         }
         DdlAction::CreateEventTrigger { name, event, tags, function } => {
@@ -1329,13 +1738,10 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             sql.push_str(&format!("\nEXECUTE FUNCTION {function}();"));
             built(sql, format!("建立事件觸發器 {name}"))
         }
-        DdlAction::EnableEventTrigger { enabled } => {
+        DdlAction::EnableEventTrigger { mode } => {
             let t = need(target, &[Kind::EventTrigger])?;
-            let word = if *enabled { "ENABLE" } else { "DISABLE" };
-            built(
-                format!("ALTER EVENT TRIGGER {} {word};", t.name),
-                format!("{}{}", if *enabled { "啟用" } else { "停用" }, label(t)),
-            )
+            let (word, summary) = enable_words(mode)?;
+            built(format!("ALTER EVENT TRIGGER {} {word};", t.name), format!("{summary}{}", label(t)))
         }
         DdlAction::CreateLanguage { name, trusted, handler, inline, validator } => {
             if target.is_some() {
@@ -1394,6 +1800,26 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             sql.push(';');
             built(sql, format!("建立原則{}", label(t)))
         }
+        DdlAction::AlterPolicy { roles, using, with_check } => {
+            let t = need(target, &[Kind::Policy])?;
+            let mut sql = format!("ALTER POLICY {} ON {}", t.name, t.table.as_deref().unwrap_or_default());
+            let head = sql.len();
+            let roles = roles_ok(client, roles).await?;
+            if !roles.is_empty() {
+                sql.push_str(&format!("\nTO {roles}"));
+            }
+            if let Some(using) = optional_expr("using", using.as_deref())? {
+                sql.push_str(&format!("\nUSING ({using})"));
+            }
+            if let Some(check) = optional_expr("with_check", with_check.as_deref())? {
+                sql.push_str(&format!("\nWITH CHECK ({check})"));
+            }
+            if sql.len() == head {
+                return invalid("action", "至少要修改一個設定");
+            }
+            sql.push(';');
+            built(sql, format!("修改{}", label(t)))
+        }
         DdlAction::RowSecurity { enabled, force } => {
             let t = need(target, &[Kind::Table])?;
             let sql = match (enabled, force) {
@@ -1407,7 +1833,7 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             };
             built(sql, format!("設定列層級安全{}", label(t)))
         }
-        DdlAction::CreatePublication { name, all_tables, tables, schemas, publish, via_root } => {
+        DdlAction::CreatePublication { name, all_tables, tables, schemas, publish, via_root, generated } => {
             if target.is_some() {
                 return invalid("action", "這種物件不支援這個操作");
             }
@@ -1428,7 +1854,7 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                     parts.push(format!("TABLE {}", list.join(", ")));
                 }
                 if !schemas.is_empty() {
-                    publication_15(client, "schemas").await?;
+                    since(client, "schemas", 15).await?;
                     let mut list = Vec::new();
                     for schema in schemas {
                         list.push(schema_ok(client, "schemas", schema).await?);
@@ -1446,25 +1872,27 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             if *via_root {
                 options.push("publish_via_partition_root = true".into());
             }
+            options.extend(generated_ok(client, generated.as_deref()).await?);
             if !options.is_empty() {
                 sql.push_str(&format!(" WITH ({})", options.join(", ")));
             }
             sql.push(';');
             built(sql, format!("建立發布 {name}"))
         }
-        DdlAction::PublicationAddTable { table, columns, filter } => {
+        DdlAction::PublicationAddTable { table, columns, filter, only } => {
             let t = need(target, &[Kind::Publication])?;
             if t.subkind == "all" {
                 return invalid("action", "全部資料表的發布不能個別加入或移除資料表");
             }
             let (table, oid) = table_ok(client, "table", table).await?;
-            let mut sql = format!("ALTER PUBLICATION {} ADD TABLE {table}", t.name);
+            let only = if *only { "ONLY " } else { "" };
+            let mut sql = format!("ALTER PUBLICATION {} ADD TABLE {only}{table}", t.name);
             if !columns.is_empty() {
-                publication_15(client, "columns").await?;
+                since(client, "columns", 15).await?;
                 sql.push_str(&format!(" ({})", columns_ok(client, "columns", oid, columns).await?));
             }
             if let Some(filter) = optional_expr("filter", filter.as_deref())? {
-                publication_15(client, "filter").await?;
+                since(client, "filter", 15).await?;
                 sql.push_str(&format!(" WHERE ({filter})"));
             }
             built(format!("{sql};"), format!("加入資料表{}", label(t)))
@@ -1482,7 +1910,7 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             if t.subkind == "all" {
                 return invalid("action", "全部資料表的發布不能個別加入或移除資料表");
             }
-            publication_15(client, "schema").await?;
+            since(client, "schema", 15).await?;
             let schema = schema_ok(client, "schema", schema).await?;
             let (word, what) = if *remove { ("DROP", "移除") } else { ("ADD", "加入") };
             built(
@@ -1490,7 +1918,7 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 format!("{what} schema {}", label(t)),
             )
         }
-        DdlAction::PublicationOptions { publish, via_root } => {
+        DdlAction::PublicationOptions { publish, via_root, generated } => {
             let t = need(target, &[Kind::Publication])?;
             let mut options = Vec::new();
             if let Some(publish) = publish_ok(publish)? {
@@ -1499,6 +1927,7 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             if let Some(via_root) = via_root {
                 options.push(format!("publish_via_partition_root = {via_root}"));
             }
+            options.extend(generated_ok(client, generated.as_deref()).await?);
             if options.is_empty() {
                 return invalid("publish", "至少改一項");
             }
@@ -1507,29 +1936,37 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 format!("修改發布選項{}", label(t)),
             )
         }
-        DdlAction::CreateSubscription { name, conninfo, publications, connect } => {
+        DdlAction::CreateSubscription {
+            name,
+            conninfo,
+            publications,
+            connect,
+            enabled,
+            create_slot,
+            copy_data,
+            tuning,
+        } => {
             if target.is_some() {
                 return invalid("action", "這種物件不支援這個操作");
             }
             let quoted = name_ok("name", name)?;
-            let conninfo = conninfo.trim();
-            if conninfo.is_empty() || conninfo.len() > 10_000 || conninfo.contains(['\n', '\r', '\0']) {
-                return invalid("conninfo", "連線字串必須是 1 到 10000 位元組且不可換行");
-            }
-            let mut list = Vec::new();
-            for publication in publications.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
-                list.push(name_ok("publications", publication)?);
-            }
-            if list.is_empty() {
-                return invalid("publications", "至少填一個發布名稱");
-            }
             let mut sql = format!(
                 "CREATE SUBSCRIPTION {quoted}\nCONNECTION {}\nPUBLICATION {}",
-                literal(conninfo),
-                list.join(", ")
+                conninfo_ok(conninfo)?,
+                publication_names(publications)?
             );
+            let mut options = Vec::new();
             if !*connect {
-                sql.push_str("\nWITH (connect = false)");
+                options.push("connect = false".to_owned());
+            }
+            for (field, value) in [("enabled", enabled), ("create_slot", create_slot), ("copy_data", copy_data)] {
+                if let Some(value) = value {
+                    options.push(format!("{field} = {value}"));
+                }
+            }
+            options.extend(subscription_options(client, tuning).await?);
+            if !options.is_empty() {
+                sql.push_str(&format!("\nWITH ({})", options.join(", ")));
             }
             sql.push(';');
             built(sql, format!("建立訂閱 {name}"))
@@ -1540,6 +1977,32 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             built(
                 format!("ALTER SUBSCRIPTION {} {word};", t.name),
                 format!("{}{}", if *enabled { "啟用" } else { "停用" }, label(t)),
+            )
+        }
+        DdlAction::SubscriptionConnection { conninfo } => {
+            let t = need(target, &[Kind::Subscription])?;
+            built(
+                format!("ALTER SUBSCRIPTION {} CONNECTION {};", t.name, conninfo_ok(conninfo)?),
+                format!("修改連線字串{}", label(t)),
+            )
+        }
+        DdlAction::SubscriptionPublications { publications, refresh } => {
+            let t = need(target, &[Kind::Subscription])?;
+            let list = publication_names(publications)?;
+            built(
+                format!("ALTER SUBSCRIPTION {} SET PUBLICATION {list} WITH (refresh = {refresh});", t.name),
+                format!("修改訂閱的發布{}", label(t)),
+            )
+        }
+        DdlAction::SubscriptionOptions { tuning } => {
+            let t = need(target, &[Kind::Subscription])?;
+            let options = subscription_options(client, tuning).await?;
+            if options.is_empty() {
+                return invalid("action", "至少要修改一個設定");
+            }
+            built(
+                format!("ALTER SUBSCRIPTION {} SET ({});", t.name, options.join(", ")),
+                format!("修改訂閱選項{}", label(t)),
             )
         }
         DdlAction::RefreshSubscription => {
@@ -1630,7 +2093,7 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             sql.push_str(&format!("\nFROM SERVER {}\nINTO {local};", t.name));
             built(sql, format!("匯入外部 schema{}", label(t)))
         }
-        DdlAction::CreateForeignTable { name, server, columns, options } => {
+        DdlAction::CreateForeignTable { name, server, columns, options, inherits } => {
             let t = need(target, &[Kind::Schema])?;
             let quoted = name_ok("name", name)?;
             let server = server_ok(client, server).await?;
@@ -1646,8 +2109,15 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 let type_name = type_ok(client, "columns", type_name).await?;
                 lines.push(format!("    {column} {type_name}"));
             }
-            let mut sql =
-                format!("CREATE FOREIGN TABLE {}.{quoted} (\n{}\n)\nSERVER {server}", t.name, lines.join(",\n"));
+            let mut parents = Vec::new();
+            for parent in inherits {
+                parents.push(table_ok(client, "inherits", parent).await?.0);
+            }
+            let mut sql = format!("CREATE FOREIGN TABLE {}.{quoted} (\n{}\n)", t.name, lines.join(",\n"));
+            if !parents.is_empty() {
+                sql.push_str(&format!("\nINHERITS ({})", parents.join(", ")));
+            }
+            sql.push_str(&format!("\nSERVER {server}"));
             sql.push_str(&create_options(options)?);
             sql.push(';');
             built(sql, format!("建立外部資料表 {}.{name}", t.display))
@@ -1804,42 +2274,120 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             };
             built(sql, format!("修改詞元對應{}", label(t)))
         }
-        DdlAction::Vacuum { full, freeze, analyze, verbose } => {
+        DdlAction::Vacuum {
+            full,
+            freeze,
+            analyze,
+            verbose,
+            skip_locked,
+            disable_page_skipping,
+            only,
+            truncate,
+            process_toast,
+            process_main,
+            skip_database_stats,
+            only_database_stats,
+            index_cleanup,
+            parallel,
+            buffer_usage_limit,
+        } => {
             let mut options = Vec::new();
-            for (on, word) in [(full, "FULL"), (freeze, "FREEZE"), (analyze, "ANALYZE"), (verbose, "VERBOSE")] {
+            for (field, on, word, major) in [
+                ("full", full, "FULL", 0),
+                ("freeze", freeze, "FREEZE", 0),
+                ("analyze", analyze, "ANALYZE", 0),
+                ("verbose", verbose, "VERBOSE", 0),
+                ("skip_locked", skip_locked, "SKIP_LOCKED", 0),
+                ("disable_page_skipping", disable_page_skipping, "DISABLE_PAGE_SKIPPING", 0),
+                ("skip_database_stats", skip_database_stats, "SKIP_DATABASE_STATS", 16),
+                ("only_database_stats", only_database_stats, "ONLY_DATABASE_STATS", 16),
+            ] {
                 if *on {
-                    options.push(word);
+                    since(client, field, major).await?;
+                    options.push(word.to_owned());
                 }
             }
+            for (field, value, word, major) in [
+                ("truncate", truncate, "TRUNCATE", 0),
+                ("process_toast", process_toast, "PROCESS_TOAST", 14),
+                ("process_main", process_main, "PROCESS_MAIN", 16),
+            ] {
+                if let Some(value) = value {
+                    since(client, field, major).await?;
+                    options.push(format!("{word} {value}"));
+                }
+            }
+            if let Some(cleanup) = pick("index_cleanup", index_cleanup.as_deref(), &["auto", "on", "off"])? {
+                options.push(format!("INDEX_CLEANUP {}", cleanup.to_ascii_uppercase()));
+            }
+            if let Some(parallel) = parallel {
+                if !(0..=1024).contains(parallel) {
+                    return invalid("parallel", "平行數必須介於 0 到 1024");
+                }
+                options.push(format!("PARALLEL {parallel}"));
+            }
+            options.extend(buffer_limit(client, buffer_usage_limit.as_deref()).await?);
+            if *only {
+                since(client, "only", 18).await?;
+                if target.is_none() {
+                    return invalid("only", "只有清理單一資料表時可以選");
+                }
+            }
+            let only = if *only { "ONLY " } else { "" };
             let options = if options.is_empty() { String::new() } else { format!(" ({})", options.join(", ")) };
             let sql = match target {
                 None => format!("VACUUM{options};"),
-                Some(t) if matches!(t.kind, Kind::Table | Kind::MatView) => format!("VACUUM{options} {};", t.name),
+                Some(t) if matches!(t.kind, Kind::Table | Kind::MatView) => format!("VACUUM{options} {only}{};", t.name),
                 _ => return invalid("action", "只有資料表、具體化檢視或整個資料庫可以 VACUUM"),
             };
             built(sql, format!("清理{}", target.map(label).unwrap_or_else(|| "整個資料庫".into())))
         }
-        DdlAction::Analyze { verbose } => {
-            let verbose = if *verbose { " (VERBOSE)" } else { "" };
+        DdlAction::Analyze { verbose, skip_locked, only, buffer_usage_limit } => {
+            let mut options = Vec::new();
+            for (on, word) in [(verbose, "VERBOSE"), (skip_locked, "SKIP_LOCKED")] {
+                if *on {
+                    options.push(word.to_owned());
+                }
+            }
+            options.extend(buffer_limit(client, buffer_usage_limit.as_deref()).await?);
+            if *only {
+                since(client, "only", 18).await?;
+                if target.is_none() {
+                    return invalid("only", "只有分析單一資料表時可以選");
+                }
+            }
+            let only = if *only { "ONLY " } else { "" };
+            let options = if options.is_empty() { String::new() } else { format!(" ({})", options.join(", ")) };
             let sql = match target {
-                None => format!("ANALYZE{verbose};"),
+                None => format!("ANALYZE{options};"),
                 Some(t) if matches!(t.kind, Kind::Table | Kind::MatView | Kind::ForeignTable) => {
-                    format!("ANALYZE{verbose} {};", t.name)
+                    format!("ANALYZE{options} {only}{};", t.name)
                 }
                 _ => return invalid("action", "只有資料表、具體化檢視或整個資料庫可以 ANALYZE"),
             };
             built(sql, format!("更新統計{}", target.map(label).unwrap_or_else(|| "整個資料庫".into())))
         }
-        DdlAction::Reindex { concurrently, verbose } => {
+        DdlAction::Reindex { concurrently, verbose, system, tablespace } => {
+            if *system && (target.is_some() || *concurrently) {
+                return invalid("system", "系統目錄只能整個資料庫一起重建，不能搭配不鎖寫入");
+            }
+            let place = if *system { "SYSTEM" } else { "DATABASE" };
             let concurrently = if *concurrently { " CONCURRENTLY" } else { "" };
-            let verbose = if *verbose { " (VERBOSE)" } else { "" };
+            let mut options = Vec::new();
+            if *verbose {
+                options.push("VERBOSE".to_owned());
+            }
+            if let Some(tablespace) = tablespace.as_deref().filter(|t| !t.trim().is_empty()) {
+                options.push(format!("TABLESPACE {}", tablespace_ok(client, tablespace).await?));
+            }
+            let verbose = if options.is_empty() { String::new() } else { format!(" ({})", options.join(", ")) };
             let sql = match target {
                 None => {
                     let db: String = client
                         .query_one("SELECT pg_catalog.quote_ident(pg_catalog.current_database())", &[])
                         .await?
                         .get(0);
-                    format!("REINDEX{verbose} DATABASE{concurrently} {db};")
+                    format!("REINDEX{verbose} {place}{concurrently} {db};")
                 }
                 Some(t) => match t.kind {
                     Kind::Index => format!("REINDEX{verbose} INDEX{concurrently} {};", t.name),
@@ -1896,6 +2444,7 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             connection_limit,
             valid_until,
             member_of,
+            inherit,
         } => {
             if target.is_some_and(|t| t.kind != Kind::Role) {
                 return invalid("action", "這種物件不支援這個操作");
@@ -1912,6 +2461,9 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 if on {
                     options.push(word.to_owned());
                 }
+            }
+            if let Some(inherit) = inherit {
+                options.push(if *inherit { "INHERIT" } else { "NOINHERIT" }.to_owned());
             }
             options.extend(limit_options(client, *connection_limit, valid_until.as_deref()).await?);
             if let Some(password) = password.as_deref().filter(|p| !p.is_empty()) {
@@ -1964,20 +2516,36 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             };
             built(format!("ALTER ROLE {} WITH PASSWORD {};", t.name, verifier(password)?), format!("變更密碼{}", label(t)))
         }
-        DdlAction::GrantMembership { roles, admin } => {
+        DdlAction::GrantMembership { roles, admin, inherit, set, reverse } => {
+            let t = need(target, &[Kind::Role])?;
+            let list = member_list(client, roles).await?;
+            if list.is_empty() {
+                return invalid("roles", "至少填一個群組角色");
+            }
+            let mut options = Vec::new();
+            for (field, value, word) in [("inherit", inherit, "INHERIT"), ("set", set, "SET")] {
+                if let Some(value) = value {
+                    since(client, field, 16).await?;
+                    options.push(format!("{word} {}", if *value { "TRUE" } else { "FALSE" }));
+                }
+            }
+            if *admin {
+                options.insert(0, if options.is_empty() { "ADMIN OPTION" } else { "ADMIN TRUE" }.to_owned());
+            }
+            let options = if options.is_empty() { String::new() } else { format!(" WITH {}", options.join(", ")) };
+            if *reverse {
+                return built(format!("GRANT {} TO {list}{options};", t.name), format!("加入成員{}", label(t)));
+            }
+            built(format!("GRANT {list} TO {}{options};", t.name), format!("加入群組{}", label(t)))
+        }
+        DdlAction::RevokeMembership { roles, reverse } => {
             let t = need(target, &[Kind::Role])?;
             let groups = member_list(client, roles).await?;
             if groups.is_empty() {
                 return invalid("roles", "至少填一個群組角色");
             }
-            let admin = if *admin { " WITH ADMIN OPTION" } else { "" };
-            built(format!("GRANT {groups} TO {}{admin};", t.name), format!("加入群組{}", label(t)))
-        }
-        DdlAction::RevokeMembership { roles } => {
-            let t = need(target, &[Kind::Role])?;
-            let groups = member_list(client, roles).await?;
-            if groups.is_empty() {
-                return invalid("roles", "至少填一個群組角色");
+            if *reverse {
+                return built(format!("REVOKE {} FROM {groups};", t.name), format!("移出成員{}", label(t)));
             }
             built(format!("REVOKE {groups} FROM {};", t.name), format!("移出群組{}", label(t)))
         }
@@ -2077,7 +2645,23 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 format!("設定預設權限{}", label(t)),
             )
         }
-        DdlAction::CreateDatabase { name, owner, template, encoding, locale, tablespace, connection_limit } => {
+        DdlAction::CreateDatabase {
+            name,
+            owner,
+            template,
+            encoding,
+            locale,
+            tablespace,
+            connection_limit,
+            lc_collate,
+            lc_ctype,
+            locale_provider,
+            icu_locale,
+            icu_rules,
+            builtin_locale,
+            strategy,
+            oid,
+        } => {
             if target.is_some() {
                 return invalid("action", "這種物件不支援這個操作");
             }
@@ -2096,6 +2680,33 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                     }
                     parts.push(format!("{word} = {}", literal(value)));
                 }
+            }
+            if let Some(provider) = pick("locale_provider", locale_provider.as_deref(), &["libc", "icu", "builtin"])? {
+                since(client, "locale_provider", if provider == "builtin" { 17 } else { 15 }).await?;
+                parts.push(format!("LOCALE_PROVIDER = {provider}"));
+            }
+            for (field, word, value, major) in [
+                ("lc_collate", "LC_COLLATE", lc_collate, 0),
+                ("lc_ctype", "LC_CTYPE", lc_ctype, 0),
+                ("icu_locale", "ICU_LOCALE", icu_locale, 15),
+                ("icu_rules", "ICU_RULES", icu_rules, 16),
+                ("builtin_locale", "BUILTIN_LOCALE", builtin_locale, 17),
+            ] {
+                if let Some(value) = short_text(field, value.as_deref())? {
+                    since(client, field, major).await?;
+                    parts.push(format!("{word} = {value}"));
+                }
+            }
+            if let Some(strategy) = pick("strategy", strategy.as_deref(), &["wal_log", "file_copy"])? {
+                since(client, "strategy", 15).await?;
+                parts.push(format!("STRATEGY = {strategy}"));
+            }
+            if let Some(oid) = oid {
+                since(client, "oid", 15).await?;
+                if !(16_384..=4_294_967_295).contains(oid) {
+                    return invalid("oid", "必須介於 16384 到 4294967295");
+                }
+                parts.push(format!("OID = {oid}"));
             }
             if let Some(tablespace) = tablespace.as_deref().filter(|t| !t.trim().is_empty()) {
                 parts.push(format!("TABLESPACE = {}", tablespace_ok(client, tablespace).await?));
@@ -2129,10 +2740,24 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             }
             built(format!("ALTER DATABASE {} WITH {};", t.name, parts.join(" ")), format!("修改{}", label(t)))
         }
-        DdlAction::SetConfig { name, value } => {
+        DdlAction::SetConfig { name, value, database, role } => {
             let t = need(target, &[Kind::Database, Kind::Role, Kind::Function])?;
             let name = setting_name_ok("name", name)?;
-            let what = format!("ALTER {} {}", word(t).unwrap_or_default(), t.name);
+            let database = optional_name("database", database.as_deref())?;
+            let role = role.as_deref().map(str::trim).filter(|r| !r.is_empty()).map(str::to_owned);
+            let what = match (t.kind, database, role) {
+                (Kind::Role, Some(database), None) => format!("ALTER ROLE {} IN DATABASE {database}", t.name),
+                (Kind::Database, None, Some(role)) => {
+                    let role = member_list(client, &[role]).await.map_err(|e| match e {
+                        OpError::Field(_, message) => OpError::Field("role", message),
+                        other => other,
+                    })?;
+                    format!("ALTER ROLE {role} IN DATABASE {}", t.name)
+                }
+                (_, None, None) => format!("ALTER {} {}", word(t).unwrap_or_default(), t.name),
+                (_, Some(_), _) => return invalid("database", "只有角色的參數可以限定資料庫"),
+                _ => return invalid("role", "只有資料庫的參數可以限定角色"),
+            };
             match value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
                 Some(value) => {
                     let value = setting_value(&name, value)?;
@@ -2189,21 +2814,7 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             let column = name_ok("name", name)?;
             let type_name = type_ok(client, "type_name", type_name).await?;
             let mut line = format!("{column} {type_name}");
-            if let Some(collation) = collation.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
-                let (schema, name) = collation.split_once('.').unwrap_or(("", collation));
-                let found: Option<String> = client
-                    .query_opt(
-                        "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.collname)
-                         FROM pg_catalog.pg_collation c JOIN pg_catalog.pg_namespace n ON n.oid = c.collnamespace
-                         WHERE c.collname = $2 AND (n.nspname = $1 OR ($1 = '' AND pg_catalog.pg_collation_is_visible(c.oid)))
-                         LIMIT 1",
-                        &[&schema, &name],
-                    )
-                    .await?
-                    .map(|row| row.get(0));
-                let Some(found) = found else {
-                    return invalid("collation", format!("找不到定序「{collation}」"));
-                };
+            if let Some(found) = collation_ok(client, "collation", collation.as_deref()).await? {
                 line.push_str(&format!(" COLLATE {found}"));
             }
             let default = optional_expr("default", default.as_deref())?;
@@ -2375,6 +2986,9 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             fillfactor,
             tablespace,
             concurrently,
+            nulls_not_distinct,
+            only,
+            options,
         } => {
             let t = need(target, &[Kind::Table, Kind::MatView])?;
             let quoted = name_ok("name", name)?;
@@ -2387,20 +3001,32 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 return invalid("method", "不是支援的索引方法");
             }
             let mut sql = format!(
-                "CREATE {}INDEX {}{quoted} ON {} USING {method} ({columns})",
+                "CREATE {}INDEX {}{quoted} ON {}{} USING {method} ({columns})",
                 if *unique { "UNIQUE " } else { "" },
                 if *concurrently { "CONCURRENTLY " } else { "" },
+                if *only { "ONLY " } else { "" },
                 t.name
             );
             let include: Vec<String> = include.iter().map(|c| c.trim().to_owned()).filter(|c| !c.is_empty()).collect();
             if !include.is_empty() {
                 sql.push_str(&format!("\n    INCLUDE ({})", columns_ok(client, "include", t.oid, &include).await?));
             }
+            if *nulls_not_distinct {
+                since(client, "nulls_not_distinct", 15).await?;
+                if !*unique {
+                    return invalid("nulls_not_distinct", "只有唯一索引可以設定");
+                }
+                sql.push_str("\n    NULLS NOT DISTINCT");
+            }
+            let mut options = with_options(options)?;
             if let Some(fillfactor) = fillfactor {
                 if !(10..=100).contains(fillfactor) {
                     return invalid("fillfactor", "填充率必須介於 10 到 100");
                 }
-                sql.push_str(&format!("\n    WITH (fillfactor = {fillfactor})"));
+                options.insert(0, format!("fillfactor = {fillfactor}"));
+            }
+            if !options.is_empty() {
+                sql.push_str(&format!("\n    WITH ({})", options.join(", ")));
             }
             if let Some(tablespace) = tablespace.as_deref().filter(|t| !t.trim().is_empty()) {
                 sql.push_str(&format!("\n    TABLESPACE {}", tablespace_ok(client, tablespace).await?));
@@ -2432,7 +3058,7 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             let create = if *replace { "CREATE OR REPLACE VIEW" } else { "CREATE VIEW" };
             built(format!("{create} {}.{quoted}{options} AS\n{query};", t.name), format!("建立檢視 {}.{name}", t.display))
         }
-        DdlAction::AlterFunction { volatility, strict, security_definer, leakproof, parallel, cost, rows } => {
+        DdlAction::AlterFunction { volatility, strict, security_definer, leakproof, parallel, cost, rows, support } => {
             let t = need(target, &[Kind::Function])?;
             let mut parts: Vec<String> = Vec::new();
             if let Some(volatility) = volatility.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
@@ -2453,13 +3079,9 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             if let Some(parallel) = parallel_ok(parallel.as_deref())? {
                 parts.push(format!("PARALLEL {parallel}"));
             }
-            for (field, word, value) in [("cost", "COST", cost), ("rows", "ROWS", rows)] {
-                if let Some(value) = value {
-                    if !(1..=1_000_000_000).contains(value) {
-                        return invalid(field, "必須是 1 到 1000000000");
-                    }
-                    parts.push(format!("{word} {value}"));
-                }
+            parts.extend(estimates(*cost, *rows)?);
+            if let Some(support) = optional_function(client, "support", support.as_deref()).await? {
+                parts.push(format!("SUPPORT {support}"));
             }
             if parts.is_empty() {
                 return invalid("action", "至少要修改一個設定");
@@ -2555,7 +3177,28 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 format!("建立運算子 {}.{name}", t.display),
             )
         }
-        DdlAction::CreateBaseType { name, input, output, receive, send, length, like } => {
+        DdlAction::CreateBaseType {
+            name,
+            input,
+            output,
+            receive,
+            send,
+            length,
+            like,
+            typmod_in,
+            typmod_out,
+            analyze,
+            subscript,
+            default,
+            category,
+            preferred,
+            element,
+            delimiter,
+            alignment,
+            storage,
+            passed_by_value,
+            collatable,
+        } => {
             let t = need(target, &[Kind::Schema])?;
             let quoted = name_ok("name", name)?;
             let summary = format!("建立型別 {}.{name}", t.display);
@@ -2565,6 +3208,10 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 ("output", "OUTPUT", output),
                 ("receive", "RECEIVE", receive),
                 ("send", "SEND", send),
+                ("typmod_in", "TYPMOD_IN", typmod_in),
+                ("typmod_out", "TYPMOD_OUT", typmod_out),
+                ("analyze", "ANALYZE", analyze),
+                ("subscript", "SUBSCRIPT", subscript),
             ] {
                 if let Some(function) = optional_function(client, field, value.as_deref()).await? {
                     parts.push(format!("{word} = {function}"));
@@ -2578,6 +3225,31 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             }
             if let Some(like) = like.as_deref().filter(|l| !l.trim().is_empty()) {
                 parts.push(format!("LIKE = {}", type_ok(client, "like", like).await?));
+            }
+            if let Some(element) = element.as_deref().filter(|e| !e.trim().is_empty()) {
+                parts.push(format!("ELEMENT = {}", type_ok(client, "element", element).await?));
+            }
+            for (field, word, value) in [
+                ("default", "DEFAULT", default),
+                ("category", "CATEGORY", category),
+                ("delimiter", "DELIMITER", delimiter),
+            ] {
+                if let Some(value) = short_text(field, value.as_deref())? {
+                    parts.push(format!("{word} = {value}"));
+                }
+            }
+            if let Some(alignment) = pick("alignment", alignment.as_deref(), &["char", "int2", "int4", "double"])? {
+                parts.push(format!("ALIGNMENT = {alignment}"));
+            }
+            if let Some(storage) = pick("storage", storage.as_deref(), &["plain", "external", "extended", "main"])? {
+                parts.push(format!("STORAGE = {storage}"));
+            }
+            for (on, word) in
+                [(preferred, "PREFERRED = true"), (passed_by_value, "PASSEDBYVALUE"), (collatable, "COLLATABLE = true")]
+            {
+                if *on {
+                    parts.push(word.into());
+                }
             }
             if parts.is_empty() {
                 return built(format!("CREATE TYPE {}.{quoted};", t.name), summary);
@@ -2636,18 +3308,106 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             initially_deferred,
             method,
             condition,
+            include,
+            nulls_not_distinct,
+            without_overlaps,
+            using_index,
+            tablespace,
+            fillfactor,
+            match_full,
+            period,
+            not_enforced,
+            no_inherit,
         } => {
-            let t = need(target, &[Kind::Table])?;
+            let t = need(target, &[Kind::Table, Kind::ForeignTable])?;
             let name = name_ok("name", name)?;
-            let mut body = match constraint_type.as_str() {
+            let kind = constraint_type.as_str();
+            if t.kind == Kind::ForeignTable && !matches!(kind, "check" | "not_null") {
+                return invalid("constraint_type", "外部資料表只能加檢查與不可為空");
+            }
+            let using_index = optional_name("using_index", using_index.as_deref())?;
+            let tablespace = tablespace.as_deref().filter(|t| !t.trim().is_empty());
+            let keyed: &[&str] = &["unique", "primary_key"];
+            let indexed: &[&str] = &["unique", "primary_key", "exclude"];
+            for (field, given, kinds) in [
+                ("include", !include.is_empty(), indexed),
+                ("fillfactor", fillfactor.is_some(), indexed),
+                ("tablespace", tablespace.is_some(), indexed),
+                ("using_index", using_index.is_some(), keyed),
+                ("without_overlaps", *without_overlaps, keyed),
+                ("nulls_not_distinct", *nulls_not_distinct, &["unique"]),
+                ("match_full", *match_full, &["foreign_key"]),
+                ("period", *period, &["foreign_key"]),
+                ("not_enforced", *not_enforced, &["check", "foreign_key"]),
+                ("no_inherit", *no_inherit, &["check", "not_null"]),
+            ] {
+                if given && !kinds.contains(&kind) {
+                    return invalid(field, "這種約束不支援這個設定");
+                }
+            }
+            for (field, given, major) in [
+                ("nulls_not_distinct", *nulls_not_distinct, 15),
+                ("without_overlaps", *without_overlaps, 18),
+                ("period", *period, 18),
+                ("not_enforced", *not_enforced, 18),
+                ("constraint_type", kind == "not_null", 18),
+            ] {
+                if given {
+                    since(client, field, major).await?;
+                }
+            }
+            // 主鍵、唯一、排除約束背後那個索引的設定
+            let mut index = String::new();
+            if !include.is_empty() {
+                index.push_str(&format!(" INCLUDE ({})", columns_ok(client, "include", t.oid, include).await?));
+            }
+            if let Some(fillfactor) = fillfactor {
+                if !(10..=100).contains(fillfactor) {
+                    return invalid("fillfactor", "填充率必須介於 10 到 100");
+                }
+                index.push_str(&format!(" WITH (fillfactor = {fillfactor})"));
+            }
+            if let Some(tablespace) = tablespace {
+                index.push_str(&format!(" USING INDEX TABLESPACE {}", tablespace_ok(client, tablespace).await?));
+            }
+            let mut body = match kind {
                 "check" => {
                     let expression = expr_ok("expression", expression.as_deref().unwrap_or_default())?;
                     format!("CHECK ({expression})")
                 }
-                "unique" => format!("UNIQUE ({})", columns_ok(client, "columns", t.oid, columns).await?),
-                "primary_key" => format!("PRIMARY KEY ({})", columns_ok(client, "columns", t.oid, columns).await?),
+                "not_null" => {
+                    if columns.len() != 1 {
+                        return invalid("columns", "不可為空的約束一次一個欄位");
+                    }
+                    format!("NOT NULL {}", columns_ok(client, "columns", t.oid, columns).await?)
+                }
+                "unique" | "primary_key" => {
+                    let word = if kind == "unique" { "UNIQUE" } else { "PRIMARY KEY" };
+                    if let Some(using_index) = using_index {
+                        if !columns.is_empty() || !index.is_empty() || *nulls_not_distinct || *without_overlaps {
+                            return invalid("using_index", "沿用現有索引時，欄位與索引設定都由那個索引決定，不能再填");
+                        }
+                        format!("{word} USING INDEX {using_index}")
+                    } else {
+                        let list = columns_ok(client, "columns", t.oid, columns).await?;
+                        let nulls = if *nulls_not_distinct { " NULLS NOT DISTINCT" } else { "" };
+                        let overlaps = if *without_overlaps { " WITHOUT OVERLAPS" } else { "" };
+                        format!("{word}{nulls} ({list}{overlaps}){index}")
+                    }
+                }
                 "foreign_key" => {
-                    let local = columns_ok(client, "columns", t.oid, columns).await?;
+                    // 期間外鍵的最後一個欄位要標 PERIOD
+                    let mark = |list: String, last: &String| {
+                        let last = quote(last);
+                        if *period { format!("{}PERIOD {last}", &list[..list.len() - last.len()]) } else { list }
+                    };
+                    if *period && ref_columns.is_empty() {
+                        return invalid("ref_columns", "期間外鍵要寫出參照欄位");
+                    }
+                    let mut local = columns_ok(client, "columns", t.oid, columns).await?;
+                    if let Some(last) = columns.last() {
+                        local = mark(local, last);
+                    }
                     let (parent, parent_oid) =
                         table_ok(client, "ref_table", ref_table.as_deref().unwrap_or_default()).await?;
                     let mut body = format!("FOREIGN KEY ({local}) REFERENCES {parent}");
@@ -2655,10 +3415,14 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                         if ref_columns.len() != columns.len() {
                             return invalid("ref_columns", "參照欄位數量必須與本表欄位相同");
                         }
-                        body.push_str(&format!(
-                            " ({})",
-                            columns_ok(client, "ref_columns", parent_oid, ref_columns).await?
-                        ));
+                        let mut list = columns_ok(client, "ref_columns", parent_oid, ref_columns).await?;
+                        if let Some(last) = ref_columns.last() {
+                            list = mark(list, last);
+                        }
+                        body.push_str(&format!(" ({list})"));
+                    }
+                    if *match_full {
+                        body.push_str(" MATCH FULL");
                     }
                     if let Some(rule) = on_update.as_deref().filter(|r| !r.is_empty()) {
                         body.push_str(&format!(" ON UPDATE {}", reference_action("on_update", rule)?));
@@ -2677,7 +3441,7 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                     if !crate::create::INDEX_METHODS.contains(&method) {
                         return invalid("method", "不是支援的索引方法");
                     }
-                    let mut body = format!("EXCLUDE USING {method} ({elements})");
+                    let mut body = format!("EXCLUDE USING {method} ({elements}){index}");
                     if let Some(condition) = optional_expr("condition", condition.as_deref())? {
                         body.push_str(&format!(" WHERE ({condition})"));
                     }
@@ -2686,27 +3450,30 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 _ => {
                     return invalid(
                         "constraint_type",
-                        "約束種類必須是 check、unique、primary_key、foreign_key、exclude 之一",
+                        "約束種類必須是 check、not_null、unique、primary_key、foreign_key、exclude 之一",
                     );
                 }
             };
-            if *initially_deferred && !*deferrable {
-                return invalid("initially_deferred", "要先勾選可延後檢查");
+            if *no_inherit {
+                body.push_str(" NO INHERIT");
             }
-            if *deferrable {
-                if constraint_type == "check" {
-                    return invalid("deferrable", "檢查約束不能延後檢查");
-                }
-                body.push_str(" DEFERRABLE");
-                body.push_str(if *initially_deferred { " INITIALLY DEFERRED" } else { " INITIALLY IMMEDIATE" });
+            if *deferrable && matches!(kind, "check" | "not_null") {
+                return invalid("deferrable", "檢查與不可為空的約束不能延後檢查");
+            }
+            body.push_str(deferrable_ok(*deferrable, *initially_deferred)?);
+            if *not_enforced {
+                body.push_str(" NOT ENFORCED");
             }
             if *not_valid {
-                if !matches!(constraint_type.as_str(), "check" | "foreign_key") {
-                    return invalid("not_valid", "只有檢查與外鍵約束可以先不驗證");
+                if !matches!(kind, "check" | "foreign_key" | "not_null") {
+                    return invalid("not_valid", "只有檢查、外鍵、不可為空的約束可以先不驗證");
                 }
                 body.push_str(" NOT VALID");
             }
-            built(format!("ALTER TABLE {} ADD CONSTRAINT {name} {body};", t.name), format!("新增約束{}", label(t)))
+            built(
+                format!("ALTER {} {} ADD CONSTRAINT {name} {body};", word(t).unwrap_or_default(), t.name),
+                format!("新增約束{}", label(t)),
+            )
         }
         DdlAction::ValidateConstraint => {
             let t = need(target, &[Kind::Constraint])?;
@@ -2749,23 +3516,51 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             sql.push_str(&format!(" LOCATION {};", literal(location)));
             built(sql, format!("建立表空間 {name}"))
         }
-        DdlAction::CreateCollation { name, provider, locale, nondeterministic } => {
+        DdlAction::CreateCollation {
+            name,
+            provider,
+            locale,
+            nondeterministic,
+            copy_from,
+            lc_collate,
+            lc_ctype,
+            rules,
+            version,
+        } => {
             let t = need(target, &[Kind::Schema])?;
             let name = name_ok("name", name)?;
-            if !matches!(provider.as_str(), "icu" | "libc") {
-                return invalid("provider", "提供者必須是 icu 或 libc");
+            let summary = format!("建立定序 {}.{}", t.display, name.trim_matches('"'));
+            if let Some(source) = collation_ok(client, "copy_from", copy_from.as_deref()).await? {
+                return built(format!("CREATE COLLATION {}.{name} FROM {source};", t.name), summary);
             }
-            let locale = locale.trim();
-            if locale.is_empty() || locale.len() > 200 || locale.contains('\0') {
-                return invalid("locale", "地區必須是 1 到 200 位元組");
+            let provider = pick("provider", Some(provider.as_str()), &["icu", "libc", "builtin"])?.unwrap_or("icu");
+            if provider == "builtin" {
+                since(client, "provider", 17).await?;
             }
-            let mut options = vec![format!("provider = {provider}"), format!("locale = {}", literal(locale))];
+            let mut options = vec![format!("provider = {provider}")];
+            for (field, value) in [
+                ("locale", locale),
+                ("lc_collate", lc_collate),
+                ("lc_ctype", lc_ctype),
+                ("rules", rules),
+                ("version", version),
+            ] {
+                if let Some(value) = short_text(field, value.as_deref())? {
+                    if field == "rules" {
+                        since(client, "rules", 16).await?;
+                    }
+                    options.push(format!("{field} = {value}"));
+                }
+            }
+            if options.len() == 1 {
+                return invalid("locale", "填地區設定，或選一個要複製的定序");
+            }
             if *nondeterministic {
                 options.push("deterministic = false".into());
             }
             built(
                 format!("CREATE COLLATION {}.{name} ({});", t.name, options.join(", ")),
-                format!("建立定序 {}.{}", t.display, name.trim_matches('"')),
+                summary,
             )
         }
         DdlAction::CreateCast { source, target: to, method, function, context } => {
@@ -2799,16 +3594,26 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             };
             built(format!("CREATE CAST ({source} AS {to}) {method}{context};"), format!("建立轉型 {source} → {to}"))
         }
-        DdlAction::CreateStatistics { name, kinds, columns } => {
+        DdlAction::CreateStatistics { name, kinds, columns, expressions } => {
             let t = need(target, &[Kind::Table])?;
             let name = name_ok("name", name)?;
             if kinds.iter().any(|k| !["ndistinct", "dependencies", "mcv"].contains(&k.as_str())) {
                 return invalid("kinds", "統計種類必須是 ndistinct、dependencies、mcv");
             }
-            if columns.len() < 2 {
-                return invalid("columns", "擴充統計至少要兩個欄位");
+            if columns.len() + expressions.len() < 2 && expressions.is_empty() {
+                return invalid("columns", "擴充統計至少要兩個欄位，或一個運算式");
             }
-            let list = columns_ok(client, "columns", t.oid, columns).await?;
+            if columns.is_empty() && expressions.len() == 1 && !kinds.is_empty() {
+                return invalid("kinds", "只有一個運算式時不能選統計種類");
+            }
+            let mut list = Vec::new();
+            if !columns.is_empty() {
+                list.push(columns_ok(client, "columns", t.oid, columns).await?);
+            }
+            for expression in expressions {
+                list.push(format!("({})", expr_ok("expressions", expression)?));
+            }
+            let list = list.join(", ");
             let kinds = if kinds.is_empty() { String::new() } else { format!(" ({})", kinds.join(", ")) };
             built(
                 format!(
@@ -2847,14 +3652,19 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
                 format!("改列舉值{}", label(t)),
             )
         }
-        DdlAction::AddAttribute { name, type_name } => {
+        DdlAction::AddAttribute { name, type_name, collation } => {
             let t = need(target, &[Kind::Type])?;
             if t.subkind != "c" {
                 return invalid("action", "只有複合型別可以新增屬性");
             }
             let name = name_ok("name", name)?;
             let type_name = type_ok(client, "type_name", type_name).await?;
-            built(format!("ALTER TYPE {} ADD ATTRIBUTE {name} {type_name};", t.name), format!("新增屬性{}", label(t)))
+            let collation = collation_ok(client, "collation", collation.as_deref()).await?;
+            let collation = collation.map(|c| format!(" COLLATE {c}")).unwrap_or_default();
+            built(
+                format!("ALTER TYPE {} ADD ATTRIBUTE {name} {type_name}{collation};", t.name),
+                format!("新增屬性{}", label(t)),
+            )
         }
         DdlAction::DropAttribute { name } => {
             let t = need(target, &[Kind::Type])?;
@@ -2877,12 +3687,13 @@ pub async fn build(client: &Client, target: Option<&Target>, action: &DdlAction)
             let words = if *not_null { "SET NOT NULL" } else { "DROP NOT NULL" };
             built(format!("ALTER DOMAIN {} {words};", t.name), format!("修改非空限制{}", label(t)))
         }
-        DdlAction::AddDomainCheck { name, expression } => {
+        DdlAction::AddDomainCheck { name, expression, not_valid } => {
             let t = need(target, &[Kind::Domain])?;
             let name = name_ok("name", name)?;
             let expression = expr_ok("expression", expression)?;
+            let tail = if *not_valid { " NOT VALID" } else { "" };
             built(
-                format!("ALTER DOMAIN {} ADD CONSTRAINT {name} CHECK ({expression});", t.name),
+                format!("ALTER DOMAIN {} ADD CONSTRAINT {name} CHECK ({expression}){tail};", t.name),
                 format!("新增檢查條件{}", label(t)),
             )
         }

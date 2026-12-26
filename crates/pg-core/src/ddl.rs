@@ -30,6 +30,22 @@ fn with_options(options: Option<Vec<String>>) -> String {
     if list.is_empty() { String::new() } else { format!("WITH ({})", list.join(", ")) }
 }
 
+/// 主鍵與唯一約束補上索引的參數與表空間，要放在延後檢查之前
+pub(crate) fn index_constraint(body: String, options: Option<Vec<String>>, tablespace: Option<String>) -> String {
+    let mut extra = with_options(options);
+    if let Some(tablespace) = tablespace {
+        extra.push_str(if extra.is_empty() { "USING INDEX TABLESPACE " } else { " USING INDEX TABLESPACE " });
+        extra.push_str(&tablespace);
+    }
+    if extra.is_empty() {
+        return body;
+    }
+    match body.find(" DEFERRABLE") {
+        Some(at) => format!("{} {extra}{}", &body[..at], &body[at..]),
+        None => format!("{body} {extra}"),
+    }
+}
+
 /// 資料庫或角色記住的執行期參數；what 是 ALTER 後面的對象
 async fn settings(client: &Client, what: &str, database: u32, role: u32) -> Result<String, Error> {
     let rows = client
@@ -156,7 +172,8 @@ async fn view(client: &Client, oid: u32, kind: Kind) -> Result<Option<Definition
                     c.relispopulated, pg_catalog.pg_get_viewdef(c.oid, true),
                     pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(c.relowner)),
                     pg_catalog.obj_description(c.oid, 'pg_class'), c.reloptions,
-                    (SELECT pg_catalog.quote_ident(s.spcname) FROM pg_catalog.pg_tablespace s WHERE s.oid = c.reltablespace)
+                    (SELECT pg_catalog.quote_ident(s.spcname) FROM pg_catalog.pg_tablespace s WHERE s.oid = c.reltablespace),
+                    (SELECT pg_catalog.quote_ident(a.amname) FROM pg_catalog.pg_am a WHERE a.oid = c.relam AND a.amname <> 'heap')
              FROM pg_catalog.pg_class c
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
              WHERE c.oid = $1 AND c.relkind::text = $2",
@@ -175,6 +192,9 @@ async fn view(client: &Client, oid: u32, kind: Kind) -> Result<Option<Definition
     let mut head = with_options(row.get(5));
     if !head.is_empty() {
         head = format!("\n    {head}");
+    }
+    if let Some(method) = row.get::<_, Option<String>>(7) {
+        head.insert_str(0, &format!("\n    USING {method}"));
     }
     if let Some(tablespace) = row.get::<_, Option<String>>(6) {
         head.push_str(&format!("\n    TABLESPACE {tablespace}"));
@@ -274,12 +294,13 @@ async fn database(client: &Client, oid: u32, version_num: i32) -> Result<Option<
     } else {
         ("'c'::text", "NULL::text")
     };
+    let rules = if version_num >= 160_000 { "d.daticurules" } else { "NULL::text" };
     let sql = format!(
         "SELECT d.datname, pg_catalog.pg_get_userbyid(d.datdba), pg_catalog.pg_encoding_to_char(d.encoding)::text,
                 d.datcollate::text, d.datctype::text, d.datconnlimit, d.datistemplate, {provider}, {locale},
                 pg_catalog.shobj_description(d.oid, 'pg_database'), d.datallowconn,
                 (SELECT s.spcname::text FROM pg_catalog.pg_tablespace s
-                 WHERE s.oid = d.dattablespace AND s.spcname <> 'pg_default')
+                 WHERE s.oid = d.dattablespace AND s.spcname <> 'pg_default'), {rules}
          FROM pg_catalog.pg_database d
          WHERE d.oid = $1"
     );
@@ -298,6 +319,9 @@ async fn database(client: &Client, oid: u32, version_num: i32) -> Result<Option<
         ("i", Some(locale)) => {
             lines.push("    LOCALE_PROVIDER = icu".into());
             lines.push(format!("    ICU_LOCALE = {}", literal(&locale)));
+            if let Some(rules) = row.get::<_, Option<String>>(12) {
+                lines.push(format!("    ICU_RULES = {}", literal(&rules)));
+            }
         }
         ("b", Some(locale)) => {
             lines.push("    LOCALE_PROVIDER = builtin".into());
@@ -364,9 +388,15 @@ async fn role(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
 
     let groups = client
         .query(
-            "SELECT g.rolname
+            // 16 起每筆成員關係可以另外決定要不要繼承與切換
+            "SELECT DISTINCT g.rolname, m.admin_option,
+                    (pg_catalog.to_jsonb(m) ->> 'inherit_option')::bool IS DISTINCT FROM r.rolinherit
+                        AND pg_catalog.to_jsonb(m) ->> 'inherit_option' IS NOT NULL,
+                    COALESCE((pg_catalog.to_jsonb(m) ->> 'inherit_option')::bool, true),
+                    pg_catalog.to_jsonb(m) ->> 'set_option' = 'false'
              FROM pg_catalog.pg_auth_members m
              JOIN pg_catalog.pg_roles g ON g.oid = m.roleid
+             JOIN pg_catalog.pg_roles r ON r.oid = m.member
              WHERE m.member = $1
              ORDER BY g.rolname",
             &[&oid],
@@ -376,7 +406,18 @@ async fn role(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
         sql.push('\n');
     }
     for group in &groups {
-        sql.push_str(&format!("GRANT {} TO {quoted};\n", quote(&group.get::<_, String>(0))));
+        let mut options = Vec::new();
+        if group.get(1) {
+            options.push("ADMIN OPTION");
+        }
+        if group.get(2) {
+            options.push(if group.get(3) { "INHERIT TRUE" } else { "INHERIT FALSE" });
+        }
+        if group.get::<_, Option<bool>>(4) == Some(true) {
+            options.push("SET FALSE");
+        }
+        let with = if options.is_empty() { String::new() } else { format!(" WITH {}", options.join(", ")) };
+        sql.push_str(&format!("GRANT {} TO {quoted}{with};\n", quote(&group.get::<_, String>(0))));
     }
     sql.push_str(&comment_on("ROLE", &quoted, row.get(10)));
     sql.push_str(&settings(client, &format!("ROLE {quoted}"), 0, oid).await?);
@@ -402,7 +443,9 @@ async fn table(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
                     c.reloptions,
                     (SELECT pg_catalog.array_agg('toast.' || o) FROM pg_catalog.pg_class x, pg_catalog.unnest(x.reloptions) o
                      WHERE x.oid = c.reltoastrelid),
-                    (SELECT pg_catalog.quote_ident(s.spcname) FROM pg_catalog.pg_tablespace s WHERE s.oid = c.reltablespace)
+                    (SELECT pg_catalog.quote_ident(s.spcname) FROM pg_catalog.pg_tablespace s WHERE s.oid = c.reltablespace),
+                    (SELECT pg_catalog.quote_ident(a.amname) FROM pg_catalog.pg_am a WHERE a.oid = c.relam AND a.amname <> 'heap'),
+                    CASE WHEN c.reloftype <> 0 THEN pg_catalog.format_type(c.reloftype, NULL) END
              FROM pg_catalog.pg_class c
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
              WHERE c.oid = $1 AND c.relkind IN ('r', 'p')",
@@ -420,6 +463,18 @@ async fn table(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
     let partition_key: Option<String> = head.get(4);
     let partition_bound: Option<String> = head.get(5);
     let parents: Option<String> = head.get(6);
+    let of_type: Option<String> = head.get(11);
+    // 18 起非空約束可以先不驗證，或不套用到子資料表
+    let loose = client
+        .query(
+            "SELECT pg_catalog.quote_ident(a.attname), pg_catalog.quote_ident(k.conname), pg_catalog.pg_get_constraintdef(k.oid, true)
+             FROM pg_catalog.pg_constraint k
+             JOIN pg_catalog.pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = k.conkey[1]
+             WHERE k.conrelid = $1 AND k.contype = 'n' AND k.conislocal AND (NOT k.convalidated OR k.connoinherit)
+             ORDER BY k.conname",
+            &[&oid],
+        )
+        .await?;
 
     let columns = client
         .query(
@@ -463,8 +518,11 @@ async fn table(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
         } else {
             column.get(1)
         };
-        let mut line = format!("    {column_name} {data_type}");
-        if let Some(collation) = column.get::<_, Option<String>>(6) {
+        // 沿用複合型別的資料表，型別與定序由型別決定，只列出另外設定的欄位
+        let plain = format!("    {column_name} WITH OPTIONS");
+        let mut line = if of_type.is_some() { plain.clone() } else { format!("    {column_name} {data_type}") };
+        if of_type.is_none()
+            && let Some(collation) = column.get::<_, Option<String>>(6) {
             line.push_str(&format!(" COLLATE {collation}"));
         }
         let default: Option<String> = column.get(3);
@@ -476,10 +534,12 @@ async fn table(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
             (_, _, Some(expr)) if !is_serial => line.push_str(&format!(" DEFAULT {expr}")),
             _ => {}
         }
-        if column.get::<_, bool>(2) && !is_serial {
+        if column.get::<_, bool>(2) && !is_serial && !loose.iter().any(|k| k.get::<_, &str>(0) == column_name) {
             line.push_str(" NOT NULL");
         }
-        items.push(line);
+        if of_type.is_none() || line != plain {
+            items.push(line);
+        }
         if let Some(text) = column.get::<_, Option<String>>(7) {
             column_comments.push(format!("COMMENT ON COLUMN {name}.{column_name} IS {};\n", literal(&text)));
         }
@@ -488,8 +548,10 @@ async fn table(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
     // 非空約束從 18 起也存在約束目錄，這裡只取五種具名約束，避免重複輸出
     let constraints = client
         .query(
-            "SELECT pg_catalog.quote_ident(k.conname), pg_catalog.pg_get_constraintdef(k.oid, true)
+            "SELECT pg_catalog.quote_ident(k.conname), pg_catalog.pg_get_constraintdef(k.oid, true), i.reloptions,
+                    (SELECT pg_catalog.quote_ident(s.spcname) FROM pg_catalog.pg_tablespace s WHERE s.oid = i.reltablespace)
              FROM pg_catalog.pg_constraint k
+             LEFT JOIN pg_catalog.pg_class i ON i.oid = k.conindid AND k.contype IN ('p', 'u')
              WHERE k.conrelid = $1 AND k.contype IN ('p', 'u', 'c', 'f', 'x') AND k.conislocal
              ORDER BY CASE k.contype WHEN 'p' THEN 0 WHEN 'u' THEN 1 WHEN 'c' THEN 2 WHEN 'x' THEN 3 ELSE 4 END,
                       k.conname",
@@ -497,13 +559,18 @@ async fn table(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
         )
         .await?;
     for constraint in &constraints {
-        items.push(format!("    CONSTRAINT {} {}", constraint.get::<_, String>(0), constraint.get::<_, String>(1)));
+        let body = index_constraint(constraint.get(1), constraint.get(2), constraint.get(3));
+        items.push(format!("    CONSTRAINT {} {body}", constraint.get::<_, String>(0)));
     }
 
     let mut sql = match (&partition_bound, &parents) {
         (Some(bound), Some(parent)) => {
             let body = if items.is_empty() { String::new() } else { format!(" (\n{}\n)", items.join(",\n")) };
             format!("CREATE {persistence}TABLE {name} PARTITION OF {parent}{body}\n    {bound}")
+        }
+        _ if of_type.is_some() => {
+            let body = if items.is_empty() { String::new() } else { format!(" (\n{}\n)", items.join(",\n")) };
+            format!("CREATE {persistence}TABLE {name} OF {}{body}", of_type.unwrap_or_default())
         }
         _ => {
             let mut text = format!("CREATE {persistence}TABLE {name} (\n{}\n)", items.join(",\n"));
@@ -515,6 +582,9 @@ async fn table(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
     };
     if let Some(key) = partition_key {
         sql.push_str(&format!("\nPARTITION BY {key}"));
+    }
+    if let Some(method) = head.get::<_, Option<String>>(10) {
+        sql.push_str(&format!("\nUSING {method}"));
     }
     let mut options: Vec<String> = head.get::<_, Option<Vec<String>>>(7).unwrap_or_default();
     options.extend(head.get::<_, Option<Vec<String>>>(8).unwrap_or_default());
@@ -546,6 +616,13 @@ async fn table(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
         sql.push_str(&format!("{};\n", index.get::<_, String>(0)));
     }
 
+    if !loose.is_empty() {
+        sql.push('\n');
+    }
+    for constraint in &loose {
+        let (key, body): (String, String) = (constraint.get(1), constraint.get(2));
+        sql.push_str(&format!("ALTER TABLE {name} ADD CONSTRAINT {key} {body};\n"));
+    }
     sql.push_str(&format!("\nALTER TABLE {name} OWNER TO {owner};\n"));
     sql.push_str(&comment_on("TABLE", &name, head.get(3)));
     if !column_comments.is_empty() && head.get::<_, Option<String>>(3).is_none() {
@@ -604,6 +681,33 @@ async fn table(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
     Ok(Some(definition(Kind::Table, oid, name, sql)))
 }
 
+/// 標成跟著擴充套件移除的關係
+async fn extension_links(client: &Client, kind: Kind, oid: u32) -> Result<String, Error> {
+    if !matches!(kind, Kind::Function | Kind::Trigger | Kind::MatView | Kind::Index) {
+        return Ok(String::new());
+    }
+    let rows = client
+        .query(
+            &format!(
+                "SELECT pg_catalog.quote_ident(e.extname) FROM pg_catalog.pg_depend d
+                 JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid
+                 WHERE d.classid = 'pg_catalog.{}'::regclass AND d.objid = $1
+                   AND d.refclassid = 'pg_catalog.pg_extension'::regclass AND d.deptype = 'x' ORDER BY 1",
+                kind.catalog()
+            ),
+            &[&oid],
+        )
+        .await?;
+    if rows.is_empty() {
+        return Ok(String::new());
+    }
+    let target = crate::ops::resolve(client, kind, oid).await?;
+    let Some(Ok(what)) = target.as_ref().map(crate::ops::object_ref) else { return Ok(String::new()) };
+    let lines: Vec<String> =
+        rows.iter().map(|r| format!("ALTER {what} DEPENDS ON EXTENSION {};\n", r.get::<_, String>(0))).collect();
+    Ok(format!("\n{}", lines.concat()))
+}
+
 /// 取得物件的建立語句；物件不存在時回傳 None
 pub async fn definition_of(
     client: &Client,
@@ -624,6 +728,7 @@ pub async fn definition_of(
     let Some(mut found) = found else { return Ok(None) };
     found.sql.push_str(&grants(client, kind, oid, &found.qualified_name).await?);
     found.sql.push_str(&security_labels(client, kind, oid).await?);
+    found.sql.push_str(&extension_links(client, kind, oid).await?);
     // 語句裡一律加引號，畫面標題顯示原本的名稱
     if matches!(kind, Kind::Database | Kind::Role)
         && let Some(name) = found.qualified_name.strip_prefix('"').and_then(|n| n.strip_suffix('"'))

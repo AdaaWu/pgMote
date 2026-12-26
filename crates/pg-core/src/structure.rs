@@ -445,7 +445,8 @@ async fn sequence(client: &Client, oid: u32) -> Result<Option<Definition>, Error
                      JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
                      WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid
                        AND d.refclassid = 'pg_catalog.pg_class'::regclass AND d.deptype IN ('a', 'i')
-                     LIMIT 1)
+                     LIMIT 1),
+                    c.relpersistence = 'u'
              FROM pg_catalog.pg_class c
              JOIN pg_catalog.pg_sequence s ON s.seqrelid = c.oid
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -462,7 +463,8 @@ async fn sequence(client: &Client, oid: u32) -> Result<Option<Definition>, Error
         sql.push_str("-- 由自動編號欄位建立，隨資料表一起產生\n");
     }
     sql.push_str(&format!(
-        "CREATE SEQUENCE {name}\n    AS {}\n    START WITH {}\n    INCREMENT BY {}\n    MINVALUE {}\n    MAXVALUE {}\n    CACHE {}\n    {};\n",
+        "CREATE {}SEQUENCE {name}\n    AS {}\n    START WITH {}\n    INCREMENT BY {}\n    MINVALUE {}\n    MAXVALUE {}\n    CACHE {}\n    {};\n",
+        if row.get(11) { "UNLOGGED " } else { "" },
         row.get::<_, String>(1),
         row.get::<_, i64>(2),
         row.get::<_, i64>(3),
@@ -491,7 +493,9 @@ async fn base_type(client: &Client, oid: u32, name: &str) -> Result<String, Erro
                     CASE t.typalign WHEN 'c' THEN 'char' WHEN 's' THEN 'int2' WHEN 'd' THEN 'double' ELSE 'int4' END,
                     CASE t.typstorage WHEN 'e' THEN 'external' WHEN 'x' THEN 'extended' WHEN 'm' THEN 'main' ELSE 'plain' END,
                     t.typcategory::text, t.typbyval, t.typispreferred, t.typcollation <> 0,
-                    CASE WHEN t.typelem <> 0 THEN pg_catalog.format_type(t.typelem, NULL) END, t.typdefault
+                    CASE WHEN t.typelem <> 0 THEN pg_catalog.format_type(t.typelem, NULL) END, t.typdefault,
+                    CASE WHEN t.typdelim <> ',' THEN t.typdelim::text END,
+                    NULLIF(pg_catalog.to_jsonb(t) ->> 'typsubscript', '-')
              FROM pg_catalog.pg_type t WHERE t.oid = $1",
             &[&oid],
         )
@@ -524,6 +528,12 @@ async fn base_type(client: &Client, oid: u32, name: &str) -> Result<String, Erro
     }
     if let Some(default) = row.get::<_, Option<String>>(15) {
         parts.push(format!("    DEFAULT = {}", literal(&default)));
+    }
+    if let Some(delimiter) = row.get::<_, Option<String>>(16) {
+        parts.push(format!("    DELIMITER = {}", literal(&delimiter)));
+    }
+    if let Some(subscript) = row.get::<_, Option<String>>(17) {
+        parts.push(format!("    SUBSCRIPT = {subscript}"));
     }
     Ok(format!("CREATE TYPE {name} (\n{}\n);\n", parts.join(",\n")))
 }
@@ -708,14 +718,23 @@ async fn pg_type(client: &Client, oid: u32) -> Result<Option<Definition>, Error>
                                                              WHERE s.oid = r.rngsubtype)
                                  THEN r.rngcollation::pg_catalog.regcollation::text END,
                             NULLIF(r.rngcanonical, 0)::pg_catalog.regproc::text,
-                            NULLIF(r.rngsubdiff, 0)::pg_catalog.regproc::text
+                            NULLIF(r.rngsubdiff, 0)::pg_catalog.regproc::text,
+                            (SELECT pg_catalog.quote_ident(mn.nspname) || '.' || pg_catalog.quote_ident(mt.typname)
+                             FROM pg_catalog.pg_type mt JOIN pg_catalog.pg_namespace mn ON mn.oid = mt.typnamespace
+                             WHERE mt.oid = (pg_catalog.to_jsonb(r) ->> 'rngmultitypid')::oid)
                      FROM pg_catalog.pg_range r
                      WHERE r.rngtypid = $1",
                     &[&oid],
                 )
                 .await?;
             let mut parts = vec![format!("    SUBTYPE = {}", range.get::<_, String>(0))];
-            for (index, label) in [(1, "SUBTYPE_OPCLASS"), (2, "COLLATION"), (3, "CANONICAL"), (4, "SUBTYPE_DIFF")] {
+            for (index, label) in [
+                (1, "SUBTYPE_OPCLASS"),
+                (2, "COLLATION"),
+                (3, "CANONICAL"),
+                (4, "SUBTYPE_DIFF"),
+                (5, "MULTIRANGE_TYPE_NAME"),
+            ] {
                 if let Some(value) = range.get::<_, Option<String>>(index) {
                     parts.push(format!("    {label} = {value}"));
                 }
@@ -796,22 +815,35 @@ async fn extension(client: &Client, oid: u32) -> Result<Option<Definition>, Erro
     Ok(Some(definition(Kind::Extension, oid, name, sql)))
 }
 
+/// 觸發器與規則的啟用方式；一般啟用時不必輸出
+fn enable_clause(state: &str) -> Option<&'static str> {
+    match state {
+        "D" => Some("DISABLE"),
+        "R" => Some("ENABLE REPLICA"),
+        "A" => Some("ENABLE ALWAYS"),
+        _ => None,
+    }
+}
+
 async fn constraint(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
     let row = client
         .query_opt(
             "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname),
                     pg_catalog.quote_ident(k.conname), pg_catalog.pg_get_constraintdef(k.oid, true),
-                    pg_catalog.obj_description(k.oid, 'pg_constraint')
+                    pg_catalog.obj_description(k.oid, 'pg_constraint'), i.reloptions,
+                    (SELECT pg_catalog.quote_ident(s.spcname) FROM pg_catalog.pg_tablespace s WHERE s.oid = i.reltablespace)
              FROM pg_catalog.pg_constraint k
              JOIN pg_catalog.pg_class c ON c.oid = k.conrelid
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+             LEFT JOIN pg_catalog.pg_class i ON i.oid = k.conindid AND k.contype IN ('p', 'u')
              WHERE k.oid = $1",
             &[&oid],
         )
         .await?;
     let Some(row) = row else { return Ok(None) };
     let (table, name): (String, String) = (row.get(0), row.get(1));
-    let mut sql = format!("ALTER TABLE {table}\n    ADD CONSTRAINT {name} {};\n", row.get::<_, String>(2));
+    let body = crate::ddl::index_constraint(row.get(2), row.get(4), row.get(5));
+    let mut sql = format!("ALTER TABLE {table}\n    ADD CONSTRAINT {name} {body};\n");
     if let Some(text) = row.get::<_, Option<String>>(3) {
         sql.push_str(&format!("\nCOMMENT ON CONSTRAINT {name} ON {table} IS {};\n", literal(&text)));
     }
@@ -823,7 +855,7 @@ async fn rule(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
         .query_opt(
             "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname),
                     pg_catalog.quote_ident(r.rulename), pg_catalog.pg_get_ruledef(r.oid, true),
-                    pg_catalog.obj_description(r.oid, 'pg_rewrite')
+                    pg_catalog.obj_description(r.oid, 'pg_rewrite'), r.ev_enabled::text
              FROM pg_catalog.pg_rewrite r
              JOIN pg_catalog.pg_class c ON c.oid = r.ev_class
              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -834,6 +866,9 @@ async fn rule(client: &Client, oid: u32) -> Result<Option<Definition>, Error> {
     let Some(row) = row else { return Ok(None) };
     let (table, name): (String, String) = (row.get(0), row.get(1));
     let mut sql = format!("{}\n", row.get::<_, String>(2));
+    if let Some(state) = enable_clause(row.get(4)) {
+        sql.push_str(&format!("\nALTER TABLE {table} {state} RULE {name};\n"));
+    }
     if let Some(text) = row.get::<_, Option<String>>(3) {
         sql.push_str(&format!("\nCOMMENT ON RULE {name} ON {table} IS {};\n", literal(&text)));
     }
@@ -875,10 +910,11 @@ async fn collation(client: &Client, oid: u32) -> Result<Option<Definition>, Erro
         .query_opt(
             "SELECT pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.collname),
                     c.collprovider::text, c.collisdeterministic,
-                    COALESCE(pg_catalog.to_jsonb(c) ->> 'colllocale', pg_catalog.to_jsonb(c) ->> 'colliculocale'),
+                    COALESCE(pg_catalog.to_jsonb(c) ->> 'colllocale', pg_catalog.to_jsonb(c) ->> 'colliculocale',
+                             pg_catalog.to_jsonb(c) ->> 'collcollate'),
                     pg_catalog.to_jsonb(c) ->> 'collcollate', pg_catalog.to_jsonb(c) ->> 'collctype',
                     pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(c.collowner)),
-                    pg_catalog.obj_description(c.oid, 'pg_collation')
+                    pg_catalog.obj_description(c.oid, 'pg_collation'), pg_catalog.to_jsonb(c) ->> 'collicurules'
              FROM pg_catalog.pg_collation c
              JOIN pg_catalog.pg_namespace n ON n.oid = c.collnamespace
              WHERE c.oid = $1",
@@ -916,6 +952,9 @@ async fn collation(client: &Client, oid: u32) -> Result<Option<Definition>, Erro
     }
     if !row.get::<_, bool>(2) {
         options.push("deterministic = false".to_owned());
+    }
+    if let Some(rules) = row.get::<_, Option<String>>(8) {
+        options.push(format!("rules = {}", literal(&rules)));
     }
     let sql = format!(
         "CREATE COLLATION {name} (\n    {}\n);\n{}",
@@ -960,7 +999,7 @@ async fn trigger(client: &Client, oid: u32) -> Result<Option<Definition>, Error>
         .query_opt(
             "SELECT pg_catalog.quote_ident(t.tgname),
                     pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname),
-                    pg_catalog.pg_get_triggerdef(t.oid, true), t.tgenabled = 'D',
+                    pg_catalog.pg_get_triggerdef(t.oid, true), t.tgenabled::text,
                     pg_catalog.obj_description(t.oid, 'pg_trigger')
              FROM pg_catalog.pg_trigger t
              JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
@@ -970,11 +1009,10 @@ async fn trigger(client: &Client, oid: u32) -> Result<Option<Definition>, Error>
         )
         .await?;
     let Some(row) = row else { return Ok(None) };
-    let (name, table, body, disabled): (String, String, String, bool) =
-        (row.get(0), row.get(1), row.get(2), row.get(3));
+    let (name, table, body): (String, String, String) = (row.get(0), row.get(1), row.get(2));
     let mut sql = format!("{body};\n");
-    if disabled {
-        sql.push_str(&format!("\nALTER TABLE {table} DISABLE TRIGGER {name};\n"));
+    if let Some(state) = enable_clause(row.get(3)) {
+        sql.push_str(&format!("\nALTER TABLE {table} {state} TRIGGER {name};\n"));
     }
     if let Some(text) = row.get::<_, Option<String>>(4) {
         sql.push_str(&format!("\nCOMMENT ON TRIGGER {name} ON {table} IS {};\n", literal(&text)));
@@ -1006,8 +1044,8 @@ async fn event_trigger(client: &Client, oid: u32) -> Result<Option<Definition>, 
         sql.push_str(&format!("\n    WHEN TAG IN ({list})"));
     }
     sql.push_str(&format!("\n    EXECUTE FUNCTION {}();\n", row.get::<_, String>(2)));
-    if row.get::<_, &str>(4) == "D" {
-        sql.push_str(&format!("\nALTER EVENT TRIGGER {name} DISABLE;\n"));
+    if let Some(state) = enable_clause(row.get(4)) {
+        sql.push_str(&format!("\nALTER EVENT TRIGGER {name} {state};\n"));
     }
     sql.push_str(&tail("EVENT TRIGGER", &name, row.get(5), row.get(6)));
     Ok(Some(definition(Kind::EventTrigger, oid, name, sql)))
@@ -1171,6 +1209,13 @@ async fn publication(client: &Client, oid: u32) -> Result<Option<Definition>, Er
 
 /// 把連線字串裡的密碼換成星號
 pub fn mask_conninfo(conninfo: &str) -> String {
+    // 網址格式的密碼在 帳號:密碼@主機
+    if let Some((scheme, rest)) = conninfo.split_once("://")
+        && let Some((user, host)) = rest.split_once('@')
+        && let Some((user, _)) = user.split_once(':')
+    {
+        return format!("{scheme}://{user}:********@{}", mask_conninfo(host));
+    }
     let mut out = String::new();
     let mut rest = conninfo;
     while let Some(at) = rest.find("password") {
@@ -1215,7 +1260,15 @@ async fn subscription(client: &Client, oid: u32) -> Result<Option<Definition>, E
                     (SELECT pg_catalog.string_agg(pg_catalog.quote_ident(p), ', ') FROM pg_catalog.unnest(s.subpublications) p),
                     s.subslotname::text, s.subenabled,
                     pg_catalog.quote_ident(pg_catalog.pg_get_userbyid(s.subowner)),
-                    pg_catalog.obj_description(s.oid, 'pg_subscription')
+                    pg_catalog.obj_description(s.oid, 'pg_subscription'), s.subsynccommit::text,
+                    -- 各版本欄位不同，沒有的欄位得到空值
+                    CASE pg_catalog.to_jsonb(s) ->> 'substream'
+                        WHEN 'true' THEN 'on' WHEN 't' THEN 'on' WHEN 'p' THEN 'parallel' WHEN 'false' THEN 'off' WHEN 'f' THEN 'off' END,
+                    pg_catalog.to_jsonb(s) ->> 'suborigin',
+                    pg_catalog.to_jsonb(s) ->> 'subbinary' = 'true', pg_catalog.to_jsonb(s) ->> 'subdisableonerr' = 'true',
+                    pg_catalog.to_jsonb(s) ->> 'subtwophasestate' IN ('p', 'e'),
+                    pg_catalog.to_jsonb(s) ->> 'subpasswordrequired' = 'false',
+                    pg_catalog.to_jsonb(s) ->> 'subrunasowner' = 'true', pg_catalog.to_jsonb(s) ->> 'subfailover' = 'true'
              FROM pg_catalog.pg_subscription s
              WHERE s.oid = $1",
             &[&oid],
@@ -1227,10 +1280,29 @@ async fn subscription(client: &Client, oid: u32) -> Result<Option<Definition>, E
         Some(slot) => literal(&slot),
         None => "NONE".to_owned(),
     };
+    let mut options = vec!["connect = false".to_owned(), format!("slot_name = {slot}")];
+    for (index, word, usual) in [(7, "synchronous_commit", "off"), (8, "streaming", ""), (9, "origin", "any")] {
+        if let Some(value) = row.get::<_, Option<String>>(index).filter(|v| v != usual) {
+            options.push(format!("{word} = {}", literal(&value)));
+        }
+    }
+    for (index, option) in [
+        (10, "binary = true"),
+        (11, "disable_on_error = true"),
+        (12, "two_phase = true"),
+        (13, "password_required = false"),
+        (14, "run_as_owner = true"),
+        (15, "failover = true"),
+    ] {
+        if row.get::<_, Option<bool>>(index) == Some(true) {
+            options.push(option.to_owned());
+        }
+    }
     let mut sql = format!(
-        "-- 連線字串中的密碼已遮蔽，重放前請改成實際密碼\n-- 重放時不連到來源；確認後再啟用\nCREATE SUBSCRIPTION {name}\n    CONNECTION {}\n    PUBLICATION {}\n    WITH (connect = false, slot_name = {slot});\n",
+        "-- 連線字串中的密碼已遮蔽，重放前請改成實際密碼\n-- 重放時不連到來源；確認後再啟用\nCREATE SUBSCRIPTION {name}\n    CONNECTION {}\n    PUBLICATION {}\n    WITH ({});\n",
         literal(&mask_conninfo(&row.get::<_, String>(1))),
-        row.get::<_, String>(2)
+        row.get::<_, String>(2),
+        options.join(", ")
     );
     if row.get::<_, bool>(4) {
         sql.push_str(&format!("\n-- 原本為啟用狀態\n-- ALTER SUBSCRIPTION {name} ENABLE;\n"));
