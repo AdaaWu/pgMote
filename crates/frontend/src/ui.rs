@@ -80,6 +80,13 @@ pub fn field_label(field: &str) -> String {
         "transfer_to" => t("接收連線的帳號"),
         "permissions" => t("權限"),
         "params" => t("參數"),
+        "on_connect_sql" => t("連入後執行的語句"),
+        "group_id" => t("分組"),
+        "tags" => t("標籤"),
+        "color" => t("顏色"),
+        "items" => t("共用對象"),
+        "file" => t("檔案"),
+        "connection_ids" => t("連線"),
         "tunnel" => t("SSH 通道"),
         "private_key" => t("私鑰"),
         "auth" => t("驗證方式"),
@@ -293,6 +300,9 @@ pub fn Popover(icon: &'static str, title: &'static str, children: ChildrenFn) ->
 pub fn Menu(
     label: &'static str,
     icon: &'static str,
+    /// 只顯示圖示，名稱放在提示
+    #[prop(optional)]
+    compact: bool,
     /// 代號與顯示的文字
     items: Vec<(&'static str, &'static str)>,
     on_pick: Callback<&'static str>,
@@ -312,13 +322,15 @@ pub fn Menu(
             }
         >
             <button
-                class="btn small"
+                class=if compact { "icon-btn" } else { "btn small" }
+                title=compact.then_some(label)
+                aria-label=compact.then_some(label)
                 aria-haspopup="menu"
                 aria-expanded=move || open.get().to_string()
                 on:click=move |_| open.update(|value| *value = !*value)
             >
                 <crate::icons::Icon name=icon />
-                {label}
+                {(!compact).then_some(label)}
             </button>
             <Show when=move || open.get()>
                 <div class="menu" role="menu">

@@ -2,9 +2,15 @@
 
 use crate::i18n::{t, tf};
 use leptos::{ev, prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, ConnectionExtra, ConnectionInfo, ConnectionInput, ConnectionMeta, LinkInfo, OpenLinkRequest, Permission, TestRequest, TestResult};
+use pgmote_shared::{
+    ApiError, CONNECTION_COLORS, ConnectionExtra, ConnectionInfo, ConnectionInput, ConnectionMeta, GroupInfo, GroupWrite,
+    LinkInfo, OpenLinkRequest, Permission, TestRequest, TestResult,
+};
 
-use super::ssh_section::{SshErrorBox, SshSection};
+use super::{
+    Ws,
+    ssh_section::{SshErrorBox, SshSection},
+};
 use crate::{
     api,
     ctx::can,
@@ -24,9 +30,28 @@ pub enum Mode {
 pub fn place(info: &ConnectionInfo) -> String {
     match &info.extra.service_name {
         Some(service) if info.host.is_empty() => tf("服務 {0}", &[service]),
+        // 別人共用的連線，還沒填自己的帳號
+        _ if info.username.is_empty() => format!("{}:{}/{}", info.host, info.port, info.database),
         _ => format!("{}@{}:{}/{}", info.username, info.host, info.port, info.database),
     }
 }
+
+/// 連線顏色的名稱
+pub fn color_label(color: &str) -> &'static str {
+    match color {
+        "red" => t("紅"),
+        "orange" => t("橙"),
+        "yellow" => t("黃"),
+        "green" => t("綠"),
+        "teal" => t("藍綠"),
+        "blue" => t("藍"),
+        "pink" => t("粉紅"),
+        _ => t("灰"),
+    }
+}
+
+/// 分組選單裡「新增分組」的值
+const NEW_GROUP: &str = "new";
 
 const SSL_MODES: [(&str, &str); 5] = [
     ("verify-full", "verify-full：加密，驗證憑證與主機名稱"),
@@ -81,6 +106,13 @@ pub fn ConnectionDialog(
     let timeout = init(|i| i.extra.connect_timeout.map(|s| s.to_string()).unwrap_or_default(), "");
     let role = init(|i| i.extra.role.clone().unwrap_or_default(), "");
     let params = init(|i| i.extra.params.join("\n"), "");
+    let on_connect_sql = init(|i| i.extra.on_connect_sql.clone().unwrap_or_default(), "");
+    let ws = expect_context::<Ws>();
+    let group = init(|i| i.meta.group_id.map(|id| id.to_string()).unwrap_or_default(), "");
+    let new_group = RwSignal::new(String::new());
+    let tags = init(|i| i.meta.tags.join(", "), "");
+    let color = init(|i| i.meta.color.clone().unwrap_or_default(), "");
+    let meta_open = existing.as_ref().is_some_and(|i| i.meta != ConnectionMeta::default());
     let extra_open = existing.as_ref().is_some_and(|i| i.extra != ConnectionExtra::default());
     // 沒有權限就不提供主機上的檔案；原本就用到的仍要顯示，才看得懂這條連線的設定
     let host_files = can(Permission::HostFiles);
@@ -116,9 +148,15 @@ pub fn ConnectionDialog(
             params: params.with_untracked(|text| {
                 text.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect()
             }),
-            on_connect_sql: None,
+            on_connect_sql: optional(on_connect_sql),
         },
-        meta: ConnectionMeta::default(),
+        meta: ConnectionMeta {
+            group_id: group.with_untracked(|id| id.parse().ok()),
+            tags: tags.with_untracked(|text| {
+                text.split([',', '，', '、']).map(str::trim).filter(|tag| !tag.is_empty()).map(str::to_owned).collect()
+            }),
+            color: optional(color),
+        },
     };
 
     let run_test = move |_| {
@@ -151,8 +189,24 @@ pub fn ConnectionDialog(
         let then_ssh = then_ssh.try_update(std::mem::take).unwrap_or(false);
         busy.set(true);
         error.set(None);
-        let input = build();
         spawn_local(async move {
+            if group.with_untracked(|id| id == NEW_GROUP) {
+                let body = GroupWrite { name: new_group.get_untracked() };
+                match api::post::<_, GroupInfo>("/api/groups", &body).await {
+                    // 之後儲存失敗再按一次，會用已經建好的這個分組
+                    Ok(made) => {
+                        ws.groups.update(|groups| groups.push(made.clone()));
+                        group.set(made.id.to_string());
+                    }
+                    Err(e) => {
+                        error.set(Some(e));
+                        busy.set(false);
+                        return;
+                    }
+                }
+                ws.reload_groups();
+            }
+            let input = build();
             let result = if is_temp {
                 let request = OpenLinkRequest { temporary: Some(input), ..OpenLinkRequest::default() };
                 api::post::<_, LinkInfo>("/api/links", &request).await.map(Some)
@@ -263,6 +317,67 @@ pub fn ConnectionDialog(
                 <Show when=move || unknown_host() && ssl_mode.get() != "verify-full">
                     <p class="notice warn">{t("主機由服務檔決定：如果不是本機，請選 verify-full，否則連線可能被竊聽或冒充。")}</p>
                 </Show>
+                {(!is_temp).then(|| view! {
+                    <details class="advanced" data-tour-node="conn-meta" open=meta_open>
+                        <summary>{t("分組、標籤與顏色（選填）")}</summary>
+                        <div class="row">
+                            <label>
+                                {t("分組")}
+                                <select bind:value=group>
+                                    <option value="">{t("未分組")}</option>
+                                    {move || {
+                                        let current = group.get_untracked();
+                                        ws.groups
+                                            .get()
+                                            .into_iter()
+                                            .map(|item| {
+                                                let id = item.id.to_string();
+                                                let chosen = id == current;
+                                                view! { <option value=id selected=chosen>{item.name}</option> }
+                                            })
+                                            .collect_view()
+                                    }}
+                                    <option value=NEW_GROUP>{t("新增分組…")}</option>
+                                </select>
+                            </label>
+                            <Show when=move || group.with(|id| id == NEW_GROUP)>
+                                <label>
+                                    {t("分組名稱")}
+                                    <input type="text" maxlength="64" required bind:value=new_group />
+                                </label>
+                            </Show>
+                        </div>
+                        <label>
+                            {t("標籤，用逗號分開")}
+                            <input type="text" spellcheck="false" placeholder=t("例如：正式, 訂單") bind:value=tags />
+                        </label>
+                        <fieldset class="color-pick">
+                            <legend>{t("顏色")}</legend>
+                            <label class="inline">
+                                <input type="radio" name="conn-color" prop:checked=move || color.with(String::is_empty) on:change=move |_| color.set(String::new()) />
+                                {t("不標示")}
+                            </label>
+                            {CONNECTION_COLORS
+                                .iter()
+                                .map(|(value, _)| {
+                                    view! {
+                                        <label class="inline">
+                                            <input
+                                                type="radio"
+                                                name="conn-color"
+                                                prop:checked=move || color.with(|color| color == value)
+                                                on:change=move |_| color.set((*value).to_owned())
+                                            />
+                                            <span class=format!("swatch mark-{value}")></span>
+                                            {color_label(value)}
+                                        </label>
+                                    }
+                                })
+                                .collect_view()}
+                        </fieldset>
+                        <p class="muted small">{t("顏色會顯示在連線清單與它的每個分頁上，適合用來分辨正式環境。")}</p>
+                    </details>
+                })}
                 <details class="advanced">
                     <summary>{t("憑證（選填）")}</summary>
                     <label>
@@ -312,6 +427,11 @@ pub fn ConnectionDialog(
                     <label>
                         {t("連入後設定的參數，每行一個 名稱=值")}
                         <textarea rows="3" spellcheck="false" placeholder="statement_timeout=30s" bind:value=params></textarea>
+                    </label>
+                    <label>
+                        {t("連入後執行的語句")}
+                        <textarea rows="3" spellcheck="false" placeholder="SET search_path TO app" bind:value=on_connect_sql></textarea>
+                        <small>{t("每條新連線建立後執行一次，失敗就不連入。")}</small>
                     </label>
                 </details>
                 {match edit_id {

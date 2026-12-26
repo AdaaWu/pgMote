@@ -1071,9 +1071,9 @@ table.data tr:last-child td {
 }
 
 .conn {
+  position: relative;
   display: flex;
   align-items: center;
-  padding: 0 4px 0 0;
 }
 
 .conn:hover {
@@ -1109,6 +1109,149 @@ table.data tr:last-child td {
   min-width: 0;
 }
 
+.conn-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-top: 4px;
+}
+
+/* 連線分組 */
+.conn-group {
+  display: flex;
+  align-items: center;
+  padding: 6px 4px 0 4px;
+}
+
+.group-toggle {
+  display: flex;
+  flex: 1;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+  padding: 2px 8px 2px 2px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+  background: none;
+  border: 0;
+  border-radius: var(--radius);
+}
+
+.group-toggle:hover {
+  background: var(--surface-2);
+}
+
+.group-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conn-group .icon-btn {
+  visibility: hidden;
+}
+
+.conn-group:hover .icon-btn,
+.conn-group:focus-within .icon-btn {
+  visibility: visible;
+}
+
+.conn-list.dragging {
+  cursor: grabbing;
+  user-select: none;
+}
+
+.conn-list.dragging .conn-main {
+  cursor: grabbing;
+}
+
+.conn-group.over .group-toggle {
+  color: var(--accent);
+  background: var(--accent-soft);
+  outline: 2px dashed var(--accent);
+}
+
+.conn.dragged {
+  opacity: 0.5;
+}
+
+.tag-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 14px 8px;
+}
+
+/* 連線顏色：清單、分頁、卡片共用 */
+.mark-red {
+  --mark: #d64545;
+}
+
+.mark-orange {
+  --mark: #dd7a1f;
+}
+
+.mark-yellow {
+  --mark: #c9a500;
+}
+
+.mark-green {
+  --mark: #2f9e54;
+}
+
+.mark-teal {
+  --mark: #0f8f8c;
+}
+
+.mark-blue {
+  --mark: #2f73d8;
+}
+
+.mark-pink {
+  --mark: #cf4a94;
+}
+
+.mark-gray {
+  --mark: #7a7a86;
+}
+
+.marked {
+  box-shadow: inset 4px 0 0 var(--mark);
+}
+
+.tab.marked {
+  box-shadow: inset 0 3px 0 var(--mark);
+}
+
+.swatch {
+  width: 14px;
+  height: 14px;
+  background: var(--mark);
+  border-radius: 4px;
+}
+
+.color-pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.color-pick legend {
+  padding: 0;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.color-pick label {
+  margin: 0;
+}
+
 .conn-name {
   overflow: hidden;
   font-weight: 600;
@@ -1123,9 +1266,16 @@ table.data tr:last-child td {
   white-space: nowrap;
 }
 
+/* 平常不佔位置，名稱可以用整個寬度；指到或取得焦點才浮出 */
 .conn-actions {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
   display: flex;
-  flex: none;
+  align-items: center;
+  padding: 0 4px 0 18px;
+  background: linear-gradient(to right, transparent, var(--surface-2) 16px);
   visibility: hidden;
 }
 
@@ -3999,7 +4149,9 @@ table.data td.wrap {
 
 /* 標題與頁籤旁的數量 */
 h2 .count,
-.nav-btn .count {
+.nav-btn .count,
+.group-toggle .count,
+.batch .count {
   display: inline-block;
   min-width: 26px;
   padding: 1px 8px;
@@ -4101,6 +4253,95 @@ h2 .count,
 }
 tr.dimmed td {
   color: var(--muted);
+}
+
+.permission-pick.tall {
+  max-height: 260px;
+  overflow: auto;
+}
+
+.dialog-part {
+  margin-bottom: 20px;
+}
+
+/* 批次頁 */
+.batch {
+  display: grid;
+  grid-template-columns: minmax(260px, 360px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.batch h2 {
+  margin: 0 0 10px;
+}
+
+.batch label.inline {
+  margin: 0 12px 0 0;
+}
+
+.batch .tag-filter {
+  padding: 0 0 10px;
+}
+
+.batch-list {
+  max-height: calc(100vh - 320px);
+  overflow: auto;
+}
+
+.batch-choice {
+  display: flex;
+  flex-direction: row;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  margin: 0;
+  font-weight: 400;
+  cursor: pointer;
+  border-radius: var(--radius);
+}
+
+.batch-choice:hover {
+  background: var(--surface-2);
+}
+
+.batch-choice.dimmed {
+  color: var(--muted);
+  cursor: default;
+}
+
+.batch-choice input {
+  flex: none;
+  margin-top: 5px;
+}
+
+.batch-work,
+.batch-work > section {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+
+.batch-card header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.batch-error {
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 900px) {
+  .batch {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .batch-list {
+    max-height: 260px;
+  }
 }
 .audit-user {
   width: 180px;

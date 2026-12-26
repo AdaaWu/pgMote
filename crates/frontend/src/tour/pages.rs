@@ -69,6 +69,18 @@ pub const USERS: TourDef = TourDef {
     ],
 };
 
+pub const BATCH: TourDef = TourDef {
+    key: "batch",
+    title: "批次",
+    page: "/batch",
+    trigger: Trigger::Route("/batch"),
+    steps: &[
+        Step { target: "batch-pick", title: "選擇連線", body: "勾選要一起處理的連線；上方的按鈕可以一次選好全部、某個分組或某個標籤。", act: Act::None },
+        Step { target: "batch-action", title: "測試或查詢", body: "「測試連線」確認每一台連不連得上；「執行唯讀查詢」把同一個 SQL 送到每一台，在唯讀交易中執行。", act: Act::None },
+        Step { target: "batch-results", title: "逐台結果", body: "先完成的先顯示，每條連線一張卡片，列出版本、耗時、結果或錯誤原因。", act: Act::None },
+    ],
+};
+
 pub const JOBS: TourDef = TourDef {
     key: "jobs",
     title: "背景程序",

@@ -458,14 +458,15 @@ fn Welcome() -> impl IntoView {
                 </p>
             </Show>
             <div class="conn-cards">
-                <For each=move || ws.connections.get() key=|c| (c.id, c.updated_at.clone()) let:connection>
+                <For each=move || ws.connections.get() key=|c| (c.id, c.updated_at.clone(), c.meta.color.clone()) let:connection>
                     {
                         let id = connection.id;
                         view! {
-                            <button class="conn-card" on:click=move |_| ws.request.set(Some(SideRequest::Open(id)))>
+                            <button class=format!("conn-card{}", super::mark(connection.meta.color.as_deref())) on:click=move |_| ws.request.set(Some(SideRequest::Open(id)))>
                                 <KindIcon kind="database" />
                                 <strong>{connection.name.clone()}</strong>
-                                <span class="muted mono">{super::conn_dialog::place(&connection)}</span>
+                                <span class="muted mono">{super::place(&connection)}</span>
+                                {connection.owner.as_ref().map(|owner| view! { <span class="muted">{tf("由 {0} 共用", &[owner])}</span> })}
                             </button>
                         }
                     }

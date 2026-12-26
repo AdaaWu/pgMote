@@ -2,6 +2,7 @@
 
 mod chart_view;
 mod conn_dialog;
+mod conn_list;
 mod create_view;
 mod data_view;
 mod flow;
@@ -13,6 +14,7 @@ mod ops_view;
 mod overview;
 mod palette;
 mod plan_view;
+mod share_dialog;
 mod sidebar;
 mod sql_tab;
 mod stats_view;
@@ -24,11 +26,13 @@ mod wizard;
 
 use crate::i18n::{t, tf};
 use leptos::{ev, prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, ConnectionInfo, Items, LinkInfo, OpenTabRequest, TabInfo};
+use pgmote_shared::{ApiError, ConnectionInfo, GroupInfo, Items, LinkInfo, OpenTabRequest, Permission, TabInfo};
 use serde::{Deserialize, Serialize};
 
-use crate::{api, icons::{Icon, KindIcon}};
+use crate::{api, ctx::can, icons::{Icon, KindIcon}};
 
+pub use conn_dialog::place;
+pub use conn_list::mark;
 pub use object_view::kind_label;
 pub use palette::Palette;
 
@@ -128,6 +132,7 @@ pub enum SideRequest {
 #[derive(Clone, Copy)]
 pub struct Ws {
     pub connections: RwSignal<Vec<ConnectionInfo>>,
+    pub groups: RwSignal<Vec<GroupInfo>>,
     pub links: RwSignal<Vec<LinkInfo>>,
     pub error: RwSignal<Option<ApiError>>,
     pub tabs: RwSignal<Vec<Tab>>,
@@ -154,6 +159,7 @@ impl Ws {
     pub fn new() -> Self {
         Self {
             connections: RwSignal::new(Vec::new()),
+            groups: RwSignal::new(Vec::new()),
             links: RwSignal::new(Vec::new()),
             error: RwSignal::new(None),
             tabs: RwSignal::new(Vec::new()),
@@ -187,6 +193,27 @@ impl Ws {
                 Err(e) => self.error.set(Some(e)),
             }
         });
+    }
+
+    /// 分組跟著連線管理的權限，沒有權限的帳號不會有分組
+    pub fn reload_groups(self) {
+        if !can(Permission::ConnectionsManage) {
+            return;
+        }
+        spawn_local(async move {
+            match api::get::<Items<GroupInfo>>("/api/groups").await {
+                Ok(list) => self.groups.set(list.items),
+                Err(e) => self.error.set(Some(e)),
+            }
+        });
+    }
+
+    /// 分頁所在連線的顏色樣式
+    fn tab_mark(self, id: u32) -> String {
+        let link = self.tabs.with(|tabs| tabs.iter().find(|tab| tab.id == id).map(|tab| tab.kind.link_id().to_owned()));
+        let connection = self.links.with(|links| links.iter().find(|known| Some(&known.id) == link.as_ref())?.connection_id);
+        let color = self.connections.with(|list| list.iter().find(|c| Some(c.id) == connection)?.meta.color.clone());
+        mark(color.as_deref())
     }
 
     pub fn reload_links(self) {
@@ -462,9 +489,11 @@ fn TabBar() -> impl IntoView {
                     let icon = tab.kind.icon();
                     view! {
                         <div
-                            class="tab"
+                            class=move || {
+                                let active = if ws.active.get() == Some(id) { " active" } else { "" };
+                                format!("tab{active}{}", ws.tab_mark(id))
+                            }
                             role="tab"
-                            class:active=move || ws.active.get() == Some(id)
                             on:click=move |_| ws.active.set(Some(id))
                             on:auxclick=move |_| ws.close_tab(id)
                         >
@@ -493,6 +522,7 @@ fn TabBar() -> impl IntoView {
 #[component]
 pub fn Workspace() -> impl IntoView {
     let ws = expect_context::<Ws>();
+    ws.reload_groups();
     ws.reload_connections();
     ws.reload_links();
     ws.restore();

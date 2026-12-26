@@ -85,6 +85,9 @@ pub fn ServerView() -> impl IntoView {
                     0 => view! { <MonitorPanel link_id=id /> }.into_any(),
                     1 => view! { <SettingsPanel link_id=id /> }.into_any(),
                     4 => view! { <ReplicationPanel link_id=id /> }.into_any(),
+                    3 if links.with(|list| list.iter().any(|l| l.id == id && l.shared)) => {
+                        view! { <p class="notice info">{t("這條連線由別人共用，遠端設定檔只有擁有者能編輯。")}</p> }.into_any()
+                    }
                     3 => {
                         let temporary = links.with(|list| list.iter().find(|l| l.id == id).is_some_and(|l| l.connection_id.is_none()));
                         view! { <RemoteFilesPanel link_id=id temporary=temporary /> }.into_any()

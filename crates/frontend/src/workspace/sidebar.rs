@@ -2,19 +2,22 @@
 
 use crate::i18n::{t, tf};
 use leptos::{ev, prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, ConnectionInfo, Diagnosis, IdResponse, LinkInfo, OpenLinkRequest, Permission};
+use pgmote_shared::{
+    ApiError, ConnectionInfo, Diagnosis, GroupInfo, IdResponse, LinkInfo, MyCredentials, OpenLinkRequest, Permission,
+};
 
 use super::{
     SideRequest, Ws,
     conn_dialog::{ConnectionDialog, Mode, place},
-    tree::LinkTree,
+    conn_list::ConnectionList,
+    share_dialog::{GroupDialog, ShareDialog, TransferDialog},
 };
 use crate::{
     api,
-    ctx::can,
+    ctx::{can, navigate},
     icons::Icon,
     prefs::{load_flag, load_number, save_flag, save_number},
-    ui::{DiagnosisView, ErrorBox, Modal},
+    ui::{DiagnosisView, ErrorBox, Menu, Modal},
 };
 
 const WIDTH_KEY: &str = "pgmote.sidebar-width";
@@ -24,28 +27,64 @@ const MIN_WIDTH: f64 = 240.0;
 const MAX_WIDTH: f64 = 640.0;
 
 #[derive(Clone)]
-enum Dialog {
+pub enum Dialog {
     None,
     Form(Mode),
     Delete(ConnectionInfo),
     Password(ConnectionInfo),
+    /// 別人共用的連線要用自己的資料庫帳密
+    Login(ConnectionInfo),
+    Share(ConnectionInfo),
+    Group(Option<GroupInfo>),
+    Transfer,
     Failure(String, Diagnosis),
 }
 
+/// 開啟連線時才輸入的帳密
+#[derive(Default)]
+struct Typed {
+    /// 只用在別人共用的連線
+    username: Option<String>,
+    password: Option<String>,
+    remember: bool,
+}
+
+fn link_of(ws: Ws, connection_id: i64) -> Option<LinkInfo> {
+    ws.links.with_untracked(|links| links.iter().find(|link| link.connection_id == Some(connection_id)).cloned())
+}
+
 /// 開啟已儲存的連線；失敗時顯示診斷
-fn open_link(ws: Ws, dialog: RwSignal<Dialog>, connection: ConnectionInfo, password: Option<String>) {
-    let request = OpenLinkRequest { connection_id: Some(connection.id), password, ..OpenLinkRequest::default() };
+fn open_link(ws: Ws, dialog: RwSignal<Dialog>, connection: ConnectionInfo, typed: Typed) {
+    let request = OpenLinkRequest {
+        connection_id: Some(connection.id),
+        username: typed.username.clone(),
+        password: typed.password.clone(),
+        temporary: None,
+    };
+    let replaced = link_of(ws, connection.id);
     spawn_local(async move {
         match api::post::<_, LinkInfo>("/api/links", &request).await {
             Ok(link) => {
                 dialog.set(Dialog::None);
+                // 換帳號時，新的連得上才關掉舊的
+                if let Some(old) = replaced {
+                    let _ = api::delete::<IdResponse<String>>(&format!("/api/links/{}", api::enc(&old.id))).await;
+                }
                 ws.show_overview(&link);
                 ws.reload_links();
+                if let Some(username) = typed.username {
+                    let body = MyCredentials { username, password: typed.password.filter(|_| typed.remember) };
+                    let url = format!("/api/connections/{}/my-credentials", connection.id);
+                    if let Err(e) = api::put::<_, IdResponse<i64>>(&url, &body).await {
+                        ws.error.set(Some(e));
+                    }
+                    ws.reload_connections();
+                }
             }
             Err(e) => match e.diagnosis {
                 Some(diagnosis) => dialog.set(Dialog::Failure(connection.name, diagnosis)),
                 // 主機金鑰要先核對，直接帶到能處理的地方
-                None if e.code.starts_with("ssh_host_") => dialog.set(Dialog::Form(Mode::Ssh(connection, Some(e)))),
+                None if e.code.starts_with("ssh_host_") && connection.owner.is_none() => dialog.set(Dialog::Form(Mode::Ssh(connection, Some(e)))),
                 None => {
                     dialog.set(Dialog::None);
                     ws.error.set(Some(e));
@@ -56,16 +95,16 @@ fn open_link(ws: Ws, dialog: RwSignal<Dialog>, connection: ConnectionInfo, passw
 }
 
 /// 點連線：還沒開就開啟，已經開啟就看它的總覽
-fn activate(ws: Ws, dialog: RwSignal<Dialog>, connection: ConnectionInfo) {
-    let opened = ws.links.with_untracked(|links| links.iter().find(|link| link.connection_id == Some(connection.id)).cloned());
-    match opened {
+pub fn activate(ws: Ws, dialog: RwSignal<Dialog>, connection: ConnectionInfo) {
+    match link_of(ws, connection.id) {
         Some(link) => ws.show_overview(&link),
-        None if connection.password_mode == "prompt" => dialog.set(Dialog::Password(connection)),
-        None => open_link(ws, dialog, connection, None),
+        None if connection.password_mode != "prompt" => open_link(ws, dialog, connection, Typed::default()),
+        None if connection.owner.is_some() => dialog.set(Dialog::Login(connection)),
+        None => dialog.set(Dialog::Password(connection)),
     }
 }
 
-fn close_link(ws: Ws, id: String) {
+pub fn close_link(ws: Ws, id: String) {
     spawn_local(async move {
         if let Err(e) = api::delete::<IdResponse<String>>(&format!("/api/links/{}", api::enc(&id))).await {
             ws.error.set(Some(e));
@@ -82,7 +121,7 @@ fn PasswordPrompt(connection: ConnectionInfo, dialog: RwSignal<Dialog>) -> impl 
     let who = place(&connection);
     let submit = move |ev: ev::SubmitEvent| {
         ev.prevent_default();
-        open_link(ws, dialog, connection.clone(), Some(password.get_untracked()));
+        open_link(ws, dialog, connection.clone(), Typed { password: Some(password.get_untracked()), ..Typed::default() });
     };
     view! {
         <Modal title=title on_close=move |_| dialog.set(Dialog::None)>
@@ -92,6 +131,55 @@ fn PasswordPrompt(connection: ConnectionInfo, dialog: RwSignal<Dialog>) -> impl 
                     {t("密碼")}
                     <input type="password" autocomplete="off" autofocus required bind:value=password />
                     <small>{t("只留在記憶體，關閉連線後消失。")}</small>
+                </label>
+                <div class="actions">
+                    <button class="btn" type="button" on:click=move |_| dialog.set(Dialog::None)>
+                        {t("取消")}
+                    </button>
+                    <button class="btn primary" type="submit">
+                        {t("開始連線")}
+                    </button>
+                </div>
+            </form>
+        </Modal>
+    }
+}
+
+/// 別人共用的連線：填自己的資料庫帳密，連得上才記住
+#[component]
+fn LoginPrompt(connection: ConnectionInfo, dialog: RwSignal<Dialog>) -> impl IntoView {
+    let ws = expect_context::<Ws>();
+    let username = RwSignal::new(connection.username.clone());
+    let password = RwSignal::new(String::new());
+    let remember = RwSignal::new(true);
+    let title = tf("連入「{0}」", &[&connection.name]);
+    let place = format!("{}:{}/{}", connection.host, connection.port, connection.database);
+    let owner = connection.owner.clone().unwrap_or_default();
+    let submit = move |ev: ev::SubmitEvent| {
+        ev.prevent_default();
+        let typed = Typed {
+            username: Some(username.get_untracked().trim().to_owned()),
+            password: Some(password.get_untracked()),
+            remember: remember.get_untracked(),
+        };
+        open_link(ws, dialog, connection.clone(), typed);
+    };
+    view! {
+        <Modal title=title on_close=move |_| dialog.set(Dialog::None)>
+            <form on:submit=submit>
+                <p class="muted mono">{place}</p>
+                <p class="notice info">{tf("這條連線由 {0} 共用，請用你自己的資料庫帳號與密碼。", &[&owner])}</p>
+                <label>
+                    {t("資料庫帳號")}
+                    <input type="text" autocomplete="off" spellcheck="false" maxlength="63" autofocus required bind:value=username />
+                </label>
+                <label>
+                    {t("密碼")}
+                    <input type="password" autocomplete="off" maxlength="1024" required bind:value=password />
+                </label>
+                <label class="check">
+                    <input type="checkbox" bind:checked=remember />
+                    {t("連上後加密記住密碼，只有你能用")}
                 </label>
                 <div class="actions">
                     <button class="btn" type="button" on:click=move |_| dialog.set(Dialog::None)>
@@ -149,11 +237,17 @@ pub fn Sidebar() -> impl IntoView {
     let ws = expect_context::<Ws>();
     let manage = || can(Permission::ConnectionsManage);
     let dialog = RwSignal::new(Dialog::None);
-    let link_of = move |connection_id: i64| {
-        ws.links.with(|links| links.iter().find(|link| link.connection_id == Some(connection_id)).cloned())
+    let more = [
+        ("group", t("新增分組"), manage()),
+        ("transfer", t("匯入與匯出連線"), manage()),
+        ("batch", t("批次測試與查詢"), true),
+    ];
+    let more = more.into_iter().filter(|item| item.2).map(|(key, label, _)| (key, label)).collect::<Vec<_>>();
+    let pick = move |key: &'static str| match key {
+        "group" => dialog.set(Dialog::Group(None)),
+        "transfer" => dialog.set(Dialog::Transfer),
+        _ => navigate("/batch"),
     };
-    let temporary_links =
-        move || ws.links.get().into_iter().filter(|link| link.connection_id.is_none()).collect::<Vec<_>>();
 
     // 總覽頁的按鈕也用這裡的對話框
     Effect::new(move |_| {
@@ -227,6 +321,9 @@ pub fn Sidebar() -> impl IntoView {
                         {t("新增")}
                     </button>
                 </Show>
+                <span data-tour="sidebar-more">
+                    <Menu label=t("更多") icon="more" compact=true items=more on_pick=Callback::new(pick) />
+                </span>
                 <button class="icon-btn" title=t("收起連線側欄") aria-label=t("收起連線側欄") on:click=toggle>
                     <Icon name="collapse" />
                 </button>
@@ -237,107 +334,7 @@ pub fn Sidebar() -> impl IntoView {
                     {move || if manage() { t("還沒有連線設定，按「新增」建立第一個。") } else { t("沒有可以用的連線，請管理員處理。") }}
                 </p>
             </Show>
-            <ul class="conn-list" data-tour="sidebar-conns">
-                <For each=move || ws.connections.get() key=|c| (c.id, c.updated_at.clone(), c.ssh_tunnel) let:connection>
-                    {
-                        let id = connection.id;
-                        let (for_open, for_edit, for_delete) = (connection.clone(), connection.clone(), connection.clone());
-                        let for_key = connection.clone();
-                        let opened = move || link_of(id).is_some();
-                        view! {
-                            <li class="conn-item">
-                              <div class="conn" class:open=opened>
-                                <div
-                                    class="conn-main"
-                                    data-tour-node="conn"
-                                    role="button"
-                                    tabindex="0"
-                                    title=move || if opened() { t("看這條連線的總覽") } else { t("開啟連線") }
-                                    on:click=move |_| activate(ws, dialog, for_open.clone())
-                                    on:keydown=move |ev| {
-                                        if ev.key() == "Enter" {
-                                            activate(ws, dialog, for_key.clone());
-                                        }
-                                    }
-                                >
-                                    <span class="dot" title=move || if opened() { t("已開啟") } else { t("未開啟") }></span>
-                                    <span class="sr-only">{move || if opened() { t("已開啟：") } else { t("未開啟：") }}</span>
-                                    <span class="conn-text">
-                                        <span class="conn-name">
-                                            {connection.name.clone()}
-                                            {connection
-                                                .ssh_tunnel
-                                                .then(|| view! { " " <span class="tag plain" title=t("經由 SSH 通道連線")>"SSH"</span> })}
-                                        </span>
-                                        <span class="conn-sub mono">{place(&connection)}</span>
-                                    </span>
-                                </div>
-                                <div class="conn-actions" data-tour="conn-actions">
-                                    <Show when=opened>
-                                        <button
-                                            class="icon-btn"
-                                            title=t("關閉連線")
-                                            on:click=move |_| {
-                                                if let Some(link) = link_of(id) {
-                                                    close_link(ws, link.id);
-                                                }
-                                            }
-                                        >
-                                            <Icon name="power" />
-                                        </button>
-                                    </Show>
-                                    {manage().then(|| view! {
-                                        <button
-                                            class="icon-btn"
-                                            title=t("編輯")
-                                            on:click=move |_| dialog.set(Dialog::Form(Mode::Edit(for_edit.clone())))
-                                        >
-                                            <Icon name="edit" />
-                                        </button>
-                                        <button
-                                            class="icon-btn"
-                                            title=t("刪除")
-                                            on:click=move |_| dialog.set(Dialog::Delete(for_delete.clone()))
-                                        >
-                                            <Icon name="trash" />
-                                        </button>
-                                    })}
-                                </div>
-                              </div>
-                                {move || link_of(id).map(|link| view! { <LinkTree link=link /> })}
-                            </li>
-                        }
-                    }
-                </For>
-                <For each=temporary_links key=|link| link.id.clone() let:link>
-                    {
-                        let id = link.id.clone();
-                        let for_tree = link.clone();
-                        view! {
-                            <li class="conn-item">
-                              <div class="conn open">
-                                <div class="conn-main">
-                                    <span class="dot" title=t("已開啟")></span>
-                                    <span class="sr-only">{t("已開啟：")}</span>
-                                    <span class="conn-text">
-                                        <span class="conn-name">{link.name.clone()} <span class="tag plain">{t("臨時")}</span></span>
-                                        <span class="conn-sub mono">
-                                            {format!("{}@{}:{}/{}", link.username, link.host, link.port, link.database)}
-                                        </span>
-                                    </span>
-                                </div>
-                                <div class="conn-actions">
-                                    <button class="icon-btn" title=t("關閉連線") on:click=move |_| close_link(ws, id.clone())>
-                                        <Icon name="power" />
-                                    </button>
-                                </div>
-                              </div>
-                                <LinkTree link=for_tree />
-                            </li>
-                        }
-                    }
-                </For>
-            </ul>
+            <ConnectionList dialog=dialog />
           </div>
           <div
               class="side-grip"
@@ -390,6 +387,14 @@ pub fn Sidebar() -> impl IntoView {
                 }
                 Dialog::Delete(connection) => view! { <DeleteConfirm connection=connection dialog=dialog /> }.into_any(),
                 Dialog::Password(connection) => view! { <PasswordPrompt connection=connection dialog=dialog /> }.into_any(),
+                Dialog::Login(connection) => view! { <LoginPrompt connection=connection dialog=dialog /> }.into_any(),
+                Dialog::Share(connection) => {
+                    view! { <ShareDialog connection=connection on_close=move |_| dialog.set(Dialog::None) /> }.into_any()
+                }
+                Dialog::Group(group) => {
+                    view! { <GroupDialog group=group on_close=move |_| dialog.set(Dialog::None) /> }.into_any()
+                }
+                Dialog::Transfer => view! { <TransferDialog on_close=move |_| dialog.set(Dialog::None) /> }.into_any(),
                 Dialog::Failure(name, diagnosis) => {
                     view! {
                         <Modal title=tf("連不上「{0}」", &[&name]) on_close=move |_| dialog.set(Dialog::None)>

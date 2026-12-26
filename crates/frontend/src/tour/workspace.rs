@@ -18,7 +18,8 @@ const CONNECTIONS: TourDef = TourDef {
     steps: &[
         Step { target: "sidebar-add", title: "新增連線", body: "按「新增」填主機、埠號、資料庫、使用者與密碼，也能設 TLS 與憑證；按「儲存」就記下來。", act: Act::Go("/") },
         Step { target: "sidebar-temp", title: "臨時連線", body: "「臨時」連線不會儲存，帳密只留在記憶體，關閉連線或登出後就消失。", act: Act::None },
-        Step { target: "conn-actions", title: "編輯與刪除", body: "滑到連線上，右側出現鉛筆（編輯）與垃圾桶（刪除）；連線開啟後多一個電源圖示可以關閉。刪除會一併清掉已儲存的密碼，資料庫本身不受影響。", act: Act::None },
+        Step { target: "sidebar-more", title: "分組、匯入匯出與批次", body: "「更多」可以新增分組、匯入 pgAdmin 的連線清單、匯出，或對多條連線一次測試與查詢。有了分組，把連線拖上去就換組。", act: Act::None },
+        Step { target: "conn-actions", title: "共用、編輯與刪除", body: "滑到連線上，右側出現共用、鉛筆（編輯）與垃圾桶（刪除）；共用只給連線的位置，對方用自己的資料庫帳密。連線開啟後多一個電源圖示可以關閉。刪除會一併清掉已儲存的密碼，資料庫本身不受影響。", act: Act::None },
         Step { target: "", title: "測試連線", body: "在新增或編輯視窗按「測試連線」，不用存檔就能確認主機、帳密與 TLS 連不連得上。", act: Act::None },
         Step { target: "", title: "連不上時的診斷", body: "連線失敗會跳出「連不上」視窗，Connection Doctor 逐階段指出卡在哪一步，並給可貼上的存取規則。", act: Act::None },
     ],

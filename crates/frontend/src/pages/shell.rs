@@ -12,6 +12,7 @@ use crate::{
         audit::AuditView,
         auth::{PasswordDialog, logout},
         backups::BackupsView,
+        batch::BatchView,
         compare::CompareView,
         debugger::{DebuggerView, Debugs},
         erd::ErdView,
@@ -45,6 +46,7 @@ const PAGES: &[(&str, &[Page])] = &[
         &[
             ("/server", "server", "伺服器", None),
             ("/backups", "backup", "備份還原", Some(Permission::Backup)),
+            ("/batch", "batch", "批次", None),
             ("/jobs", "jobs", "背景程序", None),
             ("/audit", "audit", "稽核紀錄", Some(Permission::AuditView)),
             ("/users", "users", "帳號與角色", Some(Permission::UsersManage)),
@@ -281,6 +283,11 @@ pub fn Shell() -> impl IntoView {
                     <Show when=on("/users")>
                         <div class="shell-pane">
                             <UsersView />
+                        </div>
+                    </Show>
+                    <Show when=on("/batch")>
+                        <div class="shell-pane">
+                            <BatchView />
                         </div>
                     </Show>
                     <Show when=on("/jobs")>

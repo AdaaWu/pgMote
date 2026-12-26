@@ -3,6 +3,7 @@
 pub mod audit;
 pub mod auth;
 pub mod backups;
+pub mod batch;
 pub mod compare;
 pub mod debugger;
 pub mod erd;
