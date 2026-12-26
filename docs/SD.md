@@ -661,7 +661,9 @@ flowchart TD
 | 179 | GET | `/api/links/{lid}/monitor/replication` | 複寫狀態：備援節點、複寫槽、接收端、訂閱（P3） | 49.15、49.16 |
 | 180 | GET | `/api/links/{lid}/db/{db}/objects/{kind}/{oid}/script?action={action}` | 依物件產生查詢、新增、更新、刪除、執行的語句樣板（P1、P2） | 49.7 |
 | 181 | POST | `/api/links/{lid}/db/{db}/tables/{oid}/count` | 計算實際列數（P1） | 49.8 |
-| 182 | GET | `/api/tabs/{id}/notifications?after={seq}` | 讀取這個分頁收到的 NOTIFY 通知，沒有新通知時等待（P2） | 49.18 |
+| 182 | GET | `/api/tabs/{id}/notifications?after={seq}&wait={bool}` | 讀取這個分頁收到的 NOTIFY 通知，沒有新通知時等待（P2） | 49.18 |
+| 183 | POST | `/api/links/{lid}/db/{db}/query-exports` | 檢查查詢並準備匯出，回傳一次性的下載編號（P2） | 49.26 |
+| 184 | GET | `/api/query-exports/{id}` | 下載整份查詢結果（P2） | 49.26 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`、`aggregate`、`operator`。
 
@@ -2016,18 +2018,24 @@ POST /api/links/{lid}/db/{db}/ddl/preview
 
 - 通用：`drop`（可選 `cascade`）、`rename`、`owner`、`set_schema`、`comment`。
 - 資料庫（P2）：`create_database`（對象 `null`）、`alter_database`、`set_tablespace`、`drop`（可選 `force`，先中斷其他連線）；對象是資料庫時改連到別的資料庫執行，目前連著的資料庫不能刪除與改名。
-- 欄位（P2）：`add_column`、`alter_column`（型別、轉換運算式、NOT NULL、預設值、自動編號、統計取樣、儲存方式）、`rename_column`、`drop_column`、`comment_column`；對象資料表、外部資料表，檢視與具體化檢視只支援改名與註解。
+- 欄位（P2）：`add_column`、`alter_column`（型別、轉換運算式、NOT NULL、預設值、自動編號、統計取樣、儲存方式、壓縮方式、`n_distinct` 與 `n_distinct_inherited`）、`rename_column`、`drop_column`、`comment_column`；對象資料表、外部資料表，檢視與具體化檢視只支援改名與註解。
 - 索引與檢視（P2）：`create_index`（欄位或運算式、附帶欄位、條件、填充率、表空間、不鎖表）、`create_view`（可取代、安全屏障、以呼叫者身分執行、檢查選項）。
-- 進階屬性（P2）：`set_config`（資料庫、角色、函式的執行期參數）、`set_storage`（資料表、索引、具體化檢視、表空間的儲存參數）、`set_tablespace`、`set_logged`、`inherit`、`alter_function`、`security_label`；`grant_privileges` 可指定欄位。
+- 進階屬性（P2）：`set_config`（資料庫、角色、函式的執行期參數；對象是角色時可用 `database` 限定資料庫，對象是資料庫時可用 `role` 限定角色）、`depends_on_extension`（函式、觸發器、具體化檢視、索引跟著擴充套件移除）、`set_storage`（資料表、索引、具體化檢視、表空間的儲存參數）、`set_tablespace`、`set_logged`、`inherit`、`alter_function`、`security_label`；`grant_privileges` 可指定欄位。
 - 彙總、運算子、基本型別（P2）：`create_aggregate`、`create_operator`、`create_base_type`（沒給輸入輸出函式就是殼型別）；對象 schema。
-- 建立：`create_sequence`、`create_enum`、`create_composite`、`create_range`、`create_domain`、`create_extension`、`create_matview`、`create_partition`、`add_constraint`、`create_rule`、`create_tablespace`、`create_collation`、`create_cast`、`create_statistics`。
+- 建立：`create_table`（分割表、複製結構、繼承、沿用複合型別；一般資料表用建立精靈）、`create_sequence`、`create_enum`、`create_composite`、`create_range`、`create_domain`、`create_extension`、`create_matview`、`create_partition`、`add_constraint`、`create_rule`、`create_tablespace`、`create_collation`、`create_cast`、`create_statistics`。
 - 修改：`alter_sequence`、`add_enum_value`、`rename_enum_value`、`add_attribute`、`drop_attribute`、`domain_default`、`domain_not_null`、`add_domain_check`、`drop_constraint`、`validate_constraint`、`update_extension`、`refresh`、`attach_partition`、`detach_partition`。
-- 程式類（P2）：`create_function`、`create_procedure`、`create_trigger_function`（對象 schema）、`create_trigger`（對象資料表或檢視）、`enable_trigger`、`create_event_trigger`、`enable_event_trigger`、`create_language`（對象 `null`）。函式本體用不與內容衝突的錢號引號包住。
-- 安全與複寫類（P2）：`create_policy`、`row_security`（對象資料表）、`create_publication`、`create_subscription`（對象 `null`）、`publication_add_table`、`publication_drop_table`、`enable_subscription`、`refresh_subscription`。訂閱的連線字串只在預覽與執行時出現；
+- 程式類（P2）：`create_function`、`create_procedure`、`create_trigger_function`（對象 schema）、`create_trigger`（對象資料表或檢視）、`enable_trigger`、`enable_rule`、`create_event_trigger`、`enable_event_trigger`（三者的 `mode` 為 `enabled`、`disabled`、`replica`、`always`）、`create_language`（對象 `null`）。函式本體用不與內容衝突的錢號引號包住。
+- 安全與複寫類（P2）：`create_policy`、`alter_policy`、`row_security`（對象資料表）、`create_publication`（可含 `schemas`、`via_root`）、`create_subscription`（對象 `null`）、`publication_add_table`（可限欄位 `columns` 與列條件 `filter`）、`publication_drop_table`、`publication_schema`（加入或移除整個 schema）、`publication_options`（發布的變更、分割表以最上層名義發布）、`enable_subscription`、`refresh_subscription`、`subscription_connection`、`subscription_publications`、`subscription_options`。訂閱的連線字串只在預覽與執行時出現；SQL 定義把密碼換成 `********` 並改為 `connect = false`，重放時不會連到來源。
 - 權限管理（P2）：`create_role`（對象 `null`）、`alter_role`、`grant_membership`、`revoke_membership`、`reassign_owned`、`drop_owned`（對象角色）、`grant_privileges`（對象資料庫、schema、資料表類、序列、函式；可改為撤銷）、`default_privileges`（對象 schema）。密碼由伺服器先轉成 SCRAM 驗證碼再放進語句，預覽與執行的語句都看不到明文；擁有物件的轉移與清除只作用於連線的資料庫。
-- 維護（P2）：`vacuum`（可選 `full`、`freeze`、`analyze`）、`analyze`、`reindex`（可選 `concurrently`）、`cluster`（可指定索引）、`truncate`（可選 `cascade`、`restart_identity`）、`reset_stats`。對象為資料表、具體化檢視、索引、schema 或資料庫；對象是資料庫時連到該資料庫執行。這些語句不可在交易中執行，伺服器以單一語句送出。
+- 維護（P2）：`vacuum`（可選 `full`、`freeze`、`analyze`、跳過鎖住的表、索引清理方式、平行數、緩衝上限等）、`analyze`、`reindex`（可選 `concurrently`、`system`、`tablespace`）、`cluster`（可指定索引）、`truncate`（可選 `cascade`、`restart_identity`）、`reset_stats`。對象為資料表、具體化檢視、索引、schema 或資料庫；對象是資料庫時連到該資料庫執行。這些語句不可在交易中執行，伺服器以單一語句送出。
 - 全文檢索類（P2）：`create_ts_config`、`create_ts_dictionary`、`create_ts_parser`、`create_ts_template`（對象 schema）、`ts_mapping`（對象設定，新增、取代或移除一組詞元類型的字典）、`set_options` 也用在字典。
-- 外部資料類（P2）：`create_fdw`、`create_server`（對象 `null`）、`create_user_mapping`、`import_foreign_schema`（對象外部伺服器）、`create_foreign_table`（對象 schema）、`set_options`（對象外部資料包裝器、伺服器、使用者對應、外部資料表）。選項以 `名稱=值` 逐行填寫，值留空代表移除；SQL 定義中名為 `password` 的選項換成星號。SQL 定義把密碼換成 `********` 並改為 `connect = false`，重放時不會連到來源。
+- 外部資料類（P2）：`create_fdw`、`create_server`（對象 `null`）、`create_user_mapping`、`import_foreign_schema`（對象外部伺服器）、`create_foreign_table`（對象 schema）、`set_options`（對象外部資料包裝器、伺服器、使用者對應、外部資料表）。選項以 `名稱=值` 逐行填寫，值留空代表移除；SQL 定義中名為 `password` 的選項換成星號。
+
+進階欄位的共同規則：
+
+- 每個操作的完整欄位以共用型別為準，全部選填；沒填就不出現在語句裡，沿用 PostgreSQL 的預設。
+- 伺服器版本不足時回 `422`，訊息寫出需要的版本；用在不支援的種類時也回 `422`，指出欄位。
+- 名稱、型別、定序、存取方法從 catalog 查證後才放進語句；選項值以字面值引號處理。
 
 **Response (200)**：
 
@@ -2059,7 +2067,9 @@ POST /api/links/{lid}/db/{db}/ddl/apply
 GET /api/links/{lid}/db/{db}/tables/{oid}/export?format=csv&header=true&delimiter=,&columns=id,name&encoding=UTF8&null=
 ```
 
-**Query**：`format` 為 `csv` 或 `text`；`header`、`quote` 只用於 csv；`columns` 以逗號分隔，留空為全部欄位。資料表、檢視、具體化檢視、外部資料表都可匯出。
+**Query**：`format` 為 `csv`、`text` 或 `binary`；`header`、`quote`、`escape`、`force_quote`（`*` 或逗號分隔的欄位）只用於 csv；`columns` 以逗號分隔，留空為全部欄位。二進位格式不收文字類的選項。資料表、檢視、具體化檢視、外部資料表都可匯出。
+
+`check=true` 時只檢查設定並回 `{}`，不開始匯出；畫面先檢查再下載，錯誤才能顯示在表單上。
 
 **Response (200)**：檔案本體，以 `COPY (SELECT 欄位 FROM 物件) TO STDOUT` 串流輸出；`Content-Disposition` 為附件，檔名是物件名稱加副檔名。
 
@@ -2072,7 +2082,12 @@ POST /api/links/{lid}/db/{db}/tables/{oid}/import?format=csv&header=true&on_erro
 Content-Type: text/csv
 ```
 
-**Query**：與端點 52 相同，另有 `on_error`：`stop`（預設，任一列錯誤就整批不寫入）或 `ignore`（略過格式錯誤的列，需要 PostgreSQL 17 以上）。
+**Query**：與端點 52 相同，另有：
+
+- `on_error`：`stop`（預設，任一列錯誤就整批不寫入）或 `ignore`（略過格式錯誤的列，需要 PostgreSQL 17 以上）。
+- `reject_limit`：略過超過幾列就整批失敗，需要 PostgreSQL 18；`log_verbosity=verbose`：略過的列寫進背景程序輸出，需要 PostgreSQL 17 以上。
+- `force_not_null`、`force_null`：逗號分隔的欄位，只用於 csv；`default`：代表預設值的字串，需要 PostgreSQL 16 以上。
+- 不提供 `FREEZE`：它只能用在同一個交易裡剛建立或清空的資料表，單獨匯入一定失敗。
 
 **Request**：檔案本體，以 `COPY 資料表 (欄位) FROM STDIN` 串流寫入；超過 `import_body_limit` 時中止，整批不寫入。
 
@@ -2132,9 +2147,12 @@ POST /api/links/{lid}/db/{db}/ddl/job
   "schemas": ["public"], "tables": [], "no_owner": false, "no_privileges": false }
 ```
 
-- `scope`：`database`（pg_dump）、`globals`（pg_dumpall 只輸出角色與表空間）、`server`（pg_dumpall 整台）。
-- `format`：`custom`、`plain`、`tar`；`globals`、`server` 只能 `plain`。
-- `section`：`all`、`schema`、`data`；`schemas`、`tables` 為選填的物件範圍。
+- `scope`：`database`（pg_dump）、`globals`（pg_dumpall 只輸出角色與表空間）、`roles`、`tablespaces`、`server`（pg_dumpall 整台）。
+- `format`：`custom`、`plain`、`tar`；`database` 以外只能 `plain`。
+- `section`：`all`、`schema`、`data`、`statistics`（工具 18 起），或以逗號組合 `pre-data`（索引與約束之前的結構）、`data`、`post-data`（索引、約束、觸發器）；分段與 `statistics` 只有 `database` 可用。
+- 範圍（選填）：`schemas`、`tables`、`exclude_schemas`、`exclude_tables`、`exclude_table_data`（只留結構）、`with_children`（連同分割區與子表）；`server` 可用 `exclude_databases`。
+- `flags`：固定清單內的開關，名稱同官方工具的長選項，例如 `no-comments`、`inserts`、`clean`；清單外的回 `422`。
+- 其他（選填）：`role`、`encoding`、`compress`（0 到 9，自訂格式）、`rows_per_insert`、`lock_wait`（秒）、`extra_float_digits`。
 - 檔名由伺服器產生：`連線-資料庫-時間.副檔名`，寫在資料目錄的 `backups`，只有擁有者可讀寫。
 - 工具以參數陣列執行、不經過 shell；密碼以環境變數交給工具；連線的憑證內容寫成暫存檔（只有擁有者可讀寫），結束後刪除。
 - 工具的 `--verbose` 訊息成為背景程序輸出；終止時結束工具程序並刪除未完成的檔案。
@@ -2156,6 +2174,11 @@ POST /api/links/{lid}/db/{db}/ddl/job
 
 - 自訂與 tar 格式用 pg_restore；純文字 SQL 用 psql，加上遇錯即停。
 - `clean` 會先刪除同名物件（危險操作，畫面要確認）。
+- 純文字 SQL 從標準輸入送進受限模式的 psql，檔案裡的反斜線指令一律拒絕；只有官方工具寫法的切換資料庫會放行（D88）。psql 要 13.22、14.19、15.14、16.10、17.6 以上或 18，太舊回 `422`。
+- 還原工具是 17 以上、伺服器比 17 舊時，封存檔先轉成 SQL 再由 psql 執行，並拿掉舊伺服器不認得的 `transaction_timeout` 設定；這時一次一個工作，遇到第一個錯誤就停止。
+- `section` 同備份的分段寫法，純文字不支援。
+- 範圍（選填，純文字不支援）：`schemas`、`exclude_schemas`、`tables`、`indexes`、`functions`（要寫參數型別）、`triggers`。
+- `flags` 同備份，用還原工具的清單；`role` 用指定角色的權限執行；`jobs`（1 到 64）同時執行，不能和單一交易一起用。
 
 **Response (202)**：背景程序資訊，`kind` 為 `restore`。
 
@@ -2589,7 +2612,7 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 
 - `kind` 支援 `table`、`matview`、`index`、`function`、`sequence`、`database`、`tablespace`；其餘回 404。
 - `key` 沿用 PostgreSQL 統計檢視的欄位名；數字放 `number`，時間（RFC 3339）與文字放 `text`，沒有資料時兩者皆空。
-- `columns` 只有資料表與具體化檢視有值，來自最近一次 ANALYZE；`distinct` 是估計的不同值數量。
+- `columns` 只有資料表與具體化檢視有值，來自最近一次 ANALYZE；`distinct` 是估計的不同值數量，沒有估計值時為空；`key` 的順序不保證。
 
 **179 Response (200)**：`in_recovery`、`wal_level`、`lsn`、`replicas`（備援節點與各階段落後位元組）、`slots`（複寫槽與保留的 WAL）、`receiver`（這台是備援節點時的來源與落後）、`subscriptions`。角色沒有監控權限時，看不到的欄位是 `null`。
 
@@ -2597,7 +2620,11 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 
 **181**：沒有請求內容。Response `{ "rows": 18000, "elapsed_ms": 12 }`；在唯讀交易裡計數，最多 60 秒，超過回 422 並建議看估計列數。
 
-**182 Response (200)**：`{ "items": [ { "seq": 1, "at": "…", "channel": "jobs", "payload": "done", "pid": 123 } ], "channels": ["jobs"] }`；最多等 25 秒，每個分頁保留最近 500 則。
+**182 Response (200)**：`{ "items": [ { "seq": 1, "at": "…", "channel": "jobs", "payload": "done", "pid": 123 } ], "channels": ["jobs"] }`；最多等 25 秒，每個分頁保留最近 500 則。沒有接聽任何頻道、或 `wait=false` 時立刻回覆；接聽的頻道一有變動也會提早回覆。
+
+**183 Request**：`{ "sql": "SELECT …", "format": "csv", "header": true, "delimiter": null, "null": null, "encoding": null }`；`sql` 只能是一個會回傳資料列的語句，不可帶參數。Response `{ "id": "…" }`，60 秒內有效、只能用一次、只有同一個登入狀態能用。SQL 走請求內容，不放進網址。
+
+**184 Response (200)**：檔案本體，以唯讀交易執行 `COPY (查詢) TO STDOUT` 串流輸出，不受列數上限限制；登記成背景程序並寫入 `data.exported` 稽核，稽核不含 SQL。編號不存在或過期回 404。
 
 **既有端點的變更**
 
@@ -2606,13 +2633,14 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 | 連線設定的新增、修改、讀取 | 多 `service_file`、`service_name`、`connect_timeout`、`role`、`params`；讀取另有 `ssh_tunnel` |
 | 測試連線 | `connection_id` 與 `params` 可以同時給：測試 `params`，並沿用該連線已儲存的密碼、私鑰與 SSH 通道 |
 | 開啟連線 | 走 SSH 通道失敗時回 SSH 的錯誤碼（31.2 到 31.4 同一組）；`link` 多 `ssh_tunnel` |
-| SQL 分頁執行 | 多 `rollback_on_error`；語句失敗且分頁關閉自動提交時立刻復原，事件多一種 `rolled_back` |
+| SQL 分頁執行 | 多 `rollback_on_error`；語句失敗且交易進入失敗狀態時立刻復原，事件多一種 `rolled_back` |
 | SQL 分頁執行計畫 | 多 `options`：`costs`、`buffers`、`timing`、`verbose`、`settings`、`wal` |
 
 **連線參數的規則**
 
 - 服務檔只讀 `host`、`port`、`dbname`、`user`、`password`、`sslmode`、`connect_timeout`；畫面上有填的優先，TLS 模式取較嚴格的一個，檔內的密碼只在密碼模式為 `passfile` 時使用。
 - 參數名稱只能是英數、底線、句點，最多 50 項；角色與參數在連線成功後才設定，外部工具用環境變數帶同一組值。
+- 加約束時另可指定 `on_update`、`deferrable`、`initially_deferred`；排除約束（`exclude`）用 `method`、`condition` 指定索引方法與條件。
 - 走 SSH 通道時主機與埠號是從 SSH 主機看出去的位置，主機不能是 socket 目錄；TLS 仍以這個主機名稱驗證憑證。
 
 **錯誤**
@@ -2621,7 +2649,7 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 | --- | --- |
 | 404 | link、分頁不屬於這個登入狀態；種類不支援；oid 不存在 |
 | 409 | SSH 主機金鑰沒確認過或已變更 |
-| 422 | 參數格式不對、樣板種類不適用、計數逾時 |
+| 422 | 參數格式不對、樣板種類不適用、計數逾時；匯出的內容不是單一查詢、帶參數、或不會回傳資料列 |
 | 502 | SSH 連不上或登入失敗；資料庫連線失敗 |
 
 #### 175–177 總覽、數量、資料表結構（P4）
@@ -2763,7 +2791,7 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 
 | 項目 | 規格 |
 | --- | --- |
-| 尺寸 | 列高固定 28 像素、欄寬固定 140 像素 |
+| 尺寸 | 列高固定 34 像素、欄寬固定 170 像素 |
 | 元素數量 | 只建立「可見列數加一」乘「可見欄數加一」個儲存格，捲動時重複使用，不新增刪除元素 |
 | 列的重複使用 | 每個列元素固定顯示「列號除以列元素數的餘數」相同的那一列；捲動時只改寫新進入畫面的列 |
 | 文字更新 | 一次直接改寫文字節點，不為每個儲存格建立響應式綁定 |
@@ -3222,6 +3250,10 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 23.6 | 匯入的第 3 列型別錯誤，錯誤處理為停止 | 502，訊息指出第 3 列；資料表筆數不變 |
 | 23.7 | 同上，錯誤處理為略過（PostgreSQL 17 以上） | 成功，只寫入正確的列；PostgreSQL 14 回 422 |
 | 23.8 | 執行匯入與匯出 | 稽核有 `data.imported`、`data.exported`，含物件名稱與列數 |
+| 23.9 | 以二進位格式匯出；二進位加上標題列 | 前者下載 `.bin` 檔；後者 422 |
+| 23.10 | 匯出選「全部欄位都加引號」 | 每個值都有引號 |
+| 23.11 | 匯入時指定空字串與空值的處理欄位、預設值字串 | 依設定寫入空字串、空值、欄位預設值；PostgreSQL 14 的預設值字串回 422 |
+| 23.12 | 略過錯誤並記錄；略過上限 1 而檔案有 2 列錯誤 | 前者的輸出列出略過的列；後者整批不寫入 |
 
 ### 24 權限管理（P2）
 
@@ -3260,6 +3292,12 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 26.7 | 上傳備份檔後還原到另一個空資料庫 | 背景程序完成，資料表與筆數相同 |
 | 26.8 | 還原中終止 | 狀態 cancelled，工具程序結束 |
 | 26.9 | 刪除備份檔 | 清單不再出現；稽核有建立、還原、刪除紀錄 |
+| 26.10 | 備份時排除資料表、只留結構、只要後段、改用 INSERT 寫法 | 檔案內容與選項相符 |
+| 26.11 | 只備份角色、只備份表空間、整台略過一個資料庫 | 檔案內容與選項相符 |
+| 26.12 | 開關填清單外的名稱、名稱以減號開頭、壓縮 10、整台指定 schema | 皆 422 |
+| 26.13 | 上傳含主機指令、讀寫檔案、管線、反引號、切換到別台主機的 SQL 檔並還原 | 還原失敗，pgMote 主機沒有多出檔案 |
+| 26.14 | 用 18 以上的工具還原到 PostgreSQL 14，純文字與自訂格式各一次 | 成功，內容相同 |
+| 26.15 | 自訂格式同時 2 個工作還原前段與資料，再只還原主鍵 | 前者沒有主鍵；後者補上 |
 
 ### 27 伺服器參數管理（P3）
 
@@ -3437,6 +3475,9 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 49.22 | 設定頁按「重設版面」 | 側欄寬度、收合、分頁回到預設 |
 | 49.23 | 種類底下超過 15 個物件時輸入篩選文字 | 只留名稱符合的項目，清掉文字就全部顯示 |
 | 49.24 | 草稿區輸入文字、把選取的 SQL 送進草稿區 | 切換分頁仍在，登出後清掉 |
+| 49.26 | 結果頁按「匯出全部」 | 下載的檔案含所有列，不受列數上限影響；會修改資料的語句被擋下 |
+| 49.27 | 結果表格選取一塊儲存格後複製，再用含欄名複製 | 貼到試算表時列與欄對齊；含欄名時第一列是欄名 |
+| 49.28 | 選取 SQL 文字按轉大寫、轉小寫、切換註解 | 只改選取的文字，可以復原 |
 | 49.25 | 新增欄位、角色、檢視等名稱含引號與分號 | 語句正確跳脫，只執行一個語句 |
 
 ## ⚡ 效能與風險評估
@@ -3492,9 +3533,18 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 
 ## 📝 異動紀錄
 
+### 2026-12-26 · Claude（39）（3 則）
+
+- 物件對話框逐欄對照 pgAdmin 官方文件，補進階欄位與新操作；SQL 定義輸出這些屬性。
+  📍 [預覽物件操作語句](#50-預覽物件操作語句p2)
+- 備份、還原、匯入、匯出補齊選項；新增驗收條件 23.9 到 23.12、26.10 到 26.15。
+  📍 [以背景程序備份](#60-以背景程序備份p3)
+- 純文字還原改用受限模式的 psql，擋掉檔案裡的主機指令。
+  📍 [以背景程序還原](#65-以背景程序還原p3)
+
 ### 2026-12-26 · Claude（38）（1 則）
 
-- 對照 pgAdmin 補做 P1 到 P3 漏掉的功能；新增端點 178 到 182、物件操作、連線參數、SSH 通道與驗收條件 49。
+- 對照 pgAdmin 補做 P1 到 P3 漏掉的功能；新增端點 178 到 184、物件操作、連線參數、SSH 通道與驗收條件 49。
   📍 [物件統計、複寫狀態、語句樣板、計算列數、通知](#178182-物件統計複寫狀態語句樣板計算列數通知p1p3-補做)
 
 ### 2026-12-26 · Claude（37）（1 則）
