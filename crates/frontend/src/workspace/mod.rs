@@ -6,6 +6,7 @@ mod create_view;
 mod data_view;
 mod flow;
 mod hba_view;
+pub mod layout;
 mod library;
 mod object_view;
 mod ops_view;
@@ -24,6 +25,7 @@ mod wizard;
 use crate::i18n::{t, tf};
 use leptos::{ev, prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, ConnectionInfo, Items, LinkInfo, OpenTabRequest, TabInfo};
+use serde::{Deserialize, Serialize};
 
 use crate::{api, icons::{Icon, KindIcon}};
 
@@ -31,7 +33,7 @@ pub use object_view::kind_label;
 pub use palette::Palette;
 
 /// 物件瀏覽器中的一個物件
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObjectRef {
     pub link_id: String,
     pub link_name: String,
@@ -42,7 +44,7 @@ pub struct ObjectRef {
 }
 
 /// SQL 分頁對應的伺服器端分頁
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct SqlRef {
     pub tab_id: String,
     pub link_id: String,
@@ -50,11 +52,12 @@ pub struct SqlRef {
     pub database: String,
     pub autocommit: bool,
     pub tx: String,
-    /// 開啟時帶入編輯器的文字
+    /// 開啟時帶入編輯器的文字；之後的內容另外記
+    #[serde(skip)]
     pub initial_sql: String,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub enum TabKind {
     Object(ObjectRef),
     Sql(SqlRef),
@@ -69,6 +72,16 @@ impl TabKind {
             Self::Object(object) => &object.link_id,
             Self::Sql(sql) => &sql.link_id,
             Self::Hba { link_id, .. } | Self::Wizard { link_id, .. } | Self::Create { link_id, .. } => link_id,
+        }
+    }
+
+    fn title(&self) -> String {
+        match self {
+            Self::Object(object) => object.name.clone(),
+            Self::Sql(sql) => format!("{} @ {}", sql.database, sql.link_name),
+            Self::Hba { link_name, .. } => tf("存取規則 @ {0}", &[link_name]),
+            Self::Wizard { link_name, .. } => tf("新增使用者 @ {0}", &[link_name]),
+            Self::Create { database, .. } => tf("建立物件 @ {0}", &[database]),
         }
     }
 
@@ -130,6 +143,10 @@ pub struct Ws {
     /// 連線側欄是否展開
     pub sidebar: RwSignal<bool>,
     pub request: RwSignal<Option<SideRequest>>,
+    /// 草稿區，所有 SQL 分頁共用
+    pub scratch: RwSignal<String>,
+    /// 上次的分頁已經接回，之後的變動才寫回瀏覽器
+    restored: RwSignal<bool>,
     next_tab: StoredValue<u32>,
 }
 
@@ -147,6 +164,8 @@ impl Ws {
             changed: RwSignal::new((String::new(), 0)),
             sidebar: RwSignal::new(true),
             request: RwSignal::new(None),
+            scratch: RwSignal::new(layout::scratch()),
+            restored: RwSignal::new(false),
             next_tab: StoredValue::new(1),
         }
     }
@@ -215,8 +234,9 @@ impl Ws {
     }
 
     /// 開新分頁，回傳它的編號
-    pub fn open_tab(self, title: String, kind: TabKind) -> u32 {
+    fn open_tab(self, kind: TabKind) -> u32 {
         let Some(id) = self.next_tab.try_get_value() else { return 0 };
+        let title = kind.title();
         self.next_tab.set_value(id + 1);
         self.tabs.update(|tabs| tabs.push(Tab { id, title, kind }));
         self.active.set(Some(id));
@@ -227,49 +247,38 @@ impl Ws {
     pub fn open_hba(self, link: &LinkInfo) {
         let kind =
             TabKind::Hba { link_id: link.id.clone(), link_name: link.name.clone(), database: link.database.clone() };
-        self.open_unique(tf("存取規則 @ {0}", &[&link.name]), kind);
+        self.open_unique(kind);
     }
 
     /// 開啟連線的使用者與網段精靈；已經開著就切過去
     pub fn open_wizard(self, link: &LinkInfo) {
         let kind =
             TabKind::Wizard { link_id: link.id.clone(), link_name: link.name.clone(), database: link.database.clone() };
-        self.open_unique(tf("新增使用者 @ {0}", &[&link.name]), kind);
+        self.open_unique(kind);
     }
 
     /// 開啟建立精靈；同一個資料庫已經開著就切過去
     pub fn open_create(self, link: &LinkInfo, database: String) {
-        let title = tf("建立物件 @ {0}", &[&database]);
-        let kind = TabKind::Create { link_id: link.id.clone(), link_name: link.name.clone(), database };
-        self.open_unique(title, kind);
+        self.open_unique(TabKind::Create { link_id: link.id.clone(), link_name: link.name.clone(), database });
     }
 
-    fn open_unique(self, title: String, kind: TabKind) {
+    fn open_unique(self, kind: TabKind) {
         let existing = self.tabs.with_untracked(|tabs| tabs.iter().find(|tab| tab.kind == kind).map(|tab| tab.id));
         match existing {
             Some(id) => self.active.set(Some(id)),
             None => {
-                self.open_tab(title, kind);
+                self.open_tab(kind);
             }
         }
     }
 
     /// 開啟物件的定義分頁；已經開著就切過去
     pub fn open_object(self, object: ObjectRef) {
-        let kind = TabKind::Object(object.clone());
-        let existing = self.tabs.with_untracked(|tabs| tabs.iter().find(|tab| tab.kind == kind).map(|tab| tab.id));
-        match existing {
-            Some(id) => self.active.set(Some(id)),
-            None => {
-                self.open_tab(object.name, kind);
-            }
-        }
+        self.open_unique(TabKind::Object(object));
     }
 
-    fn sql_tab(self, info: TabInfo, link_name: String, initial_sql: String) {
-        let title = format!("{} @ {}", info.database, link_name);
+    fn sql_tab(self, info: TabInfo, link_name: String, initial_sql: String) -> u32 {
         self.open_tab(
-            title,
             TabKind::Sql(SqlRef {
                 tab_id: info.id,
                 link_id: info.link_id,
@@ -279,7 +288,17 @@ impl Ws {
                 tx: info.tx,
                 initial_sql,
             }),
-        );
+        )
+    }
+
+    /// SQL 分頁換到另一條連線或資料庫，或交易設定改變
+    pub fn update_sql(self, id: u32, sql: &SqlRef) {
+        self.tabs.update(|tabs| {
+            if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
+                tab.kind = TabKind::Sql(SqlRef { initial_sql: String::new(), ..sql.clone() });
+                tab.title = tab.kind.title();
+            }
+        });
     }
 
     /// 在指定連線與資料庫開一個 SQL 分頁
@@ -298,7 +317,9 @@ impl Ws {
         spawn_local(async move {
             let url = format!("/api/links/{}/tabs", api::enc(&link.id));
             match api::post::<_, TabInfo>(&url, &OpenTabRequest { database }).await {
-                Ok(info) => self.sql_tab(info, link.name, text),
+                Ok(info) => {
+                    self.sql_tab(info, link.name, text);
+                }
                 Err(e) => self.error.set(Some(e)),
             }
         });
@@ -326,19 +347,56 @@ impl Ws {
         }
     }
 
-    /// 重新整理頁面後接回伺服器上還開著的 SQL 分頁
-    fn restore_sql_tabs(self) {
+    /// 重新整理頁面後照原本的順序接回分頁
+    fn restore(self) {
         spawn_local(async move {
             let (Ok(links), Ok(tabs)) =
                 (api::get::<Items<LinkInfo>>("/api/links").await, api::get::<Items<TabInfo>>("/api/tabs").await)
             else {
                 return;
             };
-            for info in tabs.items {
+            let saved = layout::load();
+            let known = saved.is_some();
+            let saved = saved.unwrap_or_default();
+            let mut waiting = tabs.items;
+            let mut active = None;
+            for (index, kind) in saved.tabs.into_iter().enumerate() {
+                let Some(link) = links.items.iter().find(|link| link.id == kind.link_id()) else { continue };
+                let id = match kind {
+                    TabKind::Sql(sql) => {
+                        let info = match waiting.iter().position(|info| info.id == sql.tab_id) {
+                            Some(at) => waiting.remove(at),
+                            // 伺服器端的分頁已經收掉，開一個新的接著用
+                            None => {
+                                let url = format!("/api/links/{}/tabs", api::enc(&link.id));
+                                let Ok(info) = api::post::<_, TabInfo>(&url, &OpenTabRequest { database: sql.database }).await
+                                else {
+                                    continue;
+                                };
+                                layout::move_draft(&sql.tab_id, &info.id);
+                                info
+                            }
+                        };
+                        self.sql_tab(info, link.name.clone(), String::new())
+                    }
+                    kind => self.open_tab(kind),
+                };
+                if saved.active == Some(index) {
+                    active = Some(id);
+                }
+            }
+            for info in waiting {
                 if let Some(link) = links.items.iter().find(|link| link.id == info.link_id) {
                     self.sql_tab(info, link.name.clone(), String::new());
                 }
             }
+            if self.restored.try_get_untracked().is_none() {
+                return;
+            }
+            if known {
+                self.active.set(active);
+            }
+            self.restored.set(true);
         });
     }
 
@@ -352,12 +410,25 @@ impl Ws {
         self.active.set(Some(tabs[next].id));
     }
 
+    /// 關閉所有分頁，等伺服器端的也收掉
+    pub async fn close_all(self) {
+        for tab in self.tabs.get_untracked() {
+            if let TabKind::Sql(sql) = tab.kind {
+                let _ = api::delete::<serde_json::Value>(&format!("/api/tabs/{}", api::enc(&sql.tab_id))).await;
+            }
+        }
+        self.restored.set(false);
+        self.tabs.set(Vec::new());
+        self.active.set(None);
+    }
+
     pub fn close_tab(self, id: u32) {
         let index = self.tabs.with_untracked(|tabs| tabs.iter().position(|tab| tab.id == id));
         let Some(index) = index else { return };
         if let Some(TabKind::Sql(sql)) = self.tabs.with_untracked(|tabs| tabs.get(index).map(|tab| tab.kind.clone())) {
             spawn_local(async move {
                 let _ = api::delete::<serde_json::Value>(&format!("/api/tabs/{}", api::enc(&sql.tab_id))).await;
+                layout::drop_draft(&sql.tab_id);
             });
         }
         self.tabs.update(|tabs| {
@@ -398,7 +469,9 @@ fn TabBar() -> impl IntoView {
                             on:auxclick=move |_| ws.close_tab(id)
                         >
                             <KindIcon kind=icon />
-                            <span class="tab-title">{tab.title.clone()}</span>
+                            <span class="tab-title">
+                                {move || ws.tabs.with(|tabs| tabs.iter().find(|tab| tab.id == id).map(|tab| tab.title.clone()))}
+                            </span>
                             <button
                                 class="icon-btn"
                                 aria-label=t("關閉分頁")
@@ -422,7 +495,15 @@ pub fn Workspace() -> impl IntoView {
     let ws = expect_context::<Ws>();
     ws.reload_connections();
     ws.reload_links();
-    ws.restore_sql_tabs();
+    ws.restore();
+    Effect::new(move |_| {
+        let (tabs, active) = (ws.tabs.get(), ws.active.get());
+        if ws.restored.get() {
+            let active = tabs.iter().position(|tab| Some(tab.id) == active);
+            layout::save(&layout::Layout { tabs: tabs.into_iter().map(|tab| tab.kind).collect(), active });
+        }
+    });
+    Effect::new(move |_| ws.scratch.with(|text| layout::save_scratch(text)));
 
     // 分頁快捷鍵；macOS 用 Cmd 取代 Ctrl
     let keys = window_event_listener(ev::keydown, move |event| {

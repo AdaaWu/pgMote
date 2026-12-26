@@ -41,12 +41,25 @@ fn save_text(key: &str, value: &str) {
     }
 }
 
+/// 記在瀏覽器的版面設定，重設版面時一起清掉
+const LAYOUT_KEYS: [&str; 3] = ["pgmote.sidebar", "pgmote.sidebar-width", "pgmote.rail"];
+
 pub fn load_flag(key: &str) -> Option<bool> {
     load_text(key).map(|text| text == "1")
 }
 
 pub fn save_flag(key: &str, value: bool) {
     save_text(key, if value { "1" } else { "0" });
+}
+
+pub fn load_json<T: serde::de::DeserializeOwned>(key: &str) -> Option<T> {
+    serde_json::from_str(&load_text(key)?).ok()
+}
+
+pub fn save_json<T: serde::Serialize>(key: &str, value: &T) {
+    if let Ok(text) = serde_json::to_string(value) {
+        save_text(key, &text);
+    }
 }
 
 pub fn load_number(key: &str) -> Option<f64> {
@@ -121,6 +134,20 @@ pub fn PrefsDialog() -> impl IntoView {
     let language = RwSignal::new(prefs.current.get_untracked().language);
     let error = RwSignal::new(None::<ApiError>);
     let saved = RwSignal::new(false);
+    let resetting = RwSignal::new(false);
+    let ws = expect_context::<crate::workspace::Ws>();
+    let reset_layout = move |_| {
+        spawn_local(async move {
+            ws.close_all().await;
+            crate::workspace::layout::forget();
+            if let Ok(Some(storage)) = window().local_storage() {
+                for key in LAYOUT_KEYS {
+                    let _ = storage.remove_item(key);
+                }
+            }
+            let _ = window().location().reload();
+        });
+    };
 
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -164,13 +191,31 @@ pub fn PrefsDialog() -> impl IntoView {
                         <option value="system">{t("跟隨瀏覽器")}</option>
                         {i18n::languages().into_iter().map(|l| view! { <option value=l.code>{l.name}</option> }).collect_view()}
                     </select>
-                    <small>{t("換語系會重新載入頁面，SQL 分頁裡還沒存檔的文字會清掉。")}</small>
+                    <small>{t("換語系會重新載入頁面；分頁與還沒存檔的 SQL 會接著還原。")}</small>
                 </label>
                 <label>
                     {t("查詢結果列數上限")}
                     <input type="number" min="100" max="100000" step="1" required bind:value=row_limit />
                     <small>{t("100 到 100000；超過的列會捨棄並提示結果不完整，下一次執行生效。")}</small>
                 </label>
+                <div class="field-block">
+                    <strong>{t("版面")}</strong>
+                    <Show
+                        when=move || resetting.get()
+                        fallback=move || view! {
+                            <button class="btn small" type="button" on:click=move |_| resetting.set(true)>{t("重設版面")}</button>
+                        }
+                    >
+                        <p class="notice warn">
+                            {t("會關閉所有分頁並清空草稿區；還沒存檔的 SQL 會消失，還沒提交的交易會復原。側欄寬度與收合回到預設。")}
+                        </p>
+                        <div class="actions left">
+                            <button class="btn small danger" type="button" on:click=reset_layout>{t("確定重設")}</button>
+                            <button class="btn small" type="button" on:click=move |_| resetting.set(false)>{t("取消")}</button>
+                        </div>
+                    </Show>
+                    <small class="muted">{t("把分頁、側欄寬度與收合狀態還原成一開始的樣子。")}</small>
+                </div>
                 <crate::ui::ErrorBox error=error />
                 <Show when=move || saved.get()>
                     <p class="notice ok">{t("✓ 已儲存")}</p>

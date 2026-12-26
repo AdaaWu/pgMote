@@ -98,7 +98,8 @@ impl Inbox {
     fn read(&self, after: u64) -> (Notifications, bool) {
         let letters = self.letters();
         let items: Vec<Notification> = letters.items.iter().filter(|item| item.seq > after).cloned().collect();
-        let wait = items.is_empty() && !letters.closed;
+        // 沒有在接聽就立刻回覆，不占著一個請求
+        let wait = items.is_empty() && !letters.closed && !letters.channels.is_empty();
         (Notifications { items, channels: letters.channels.clone() }, wait)
     }
 }
@@ -155,6 +156,7 @@ impl Tab {
             let found = self.client.query("SELECT c FROM pg_catalog.pg_listening_channels() c ORDER BY 1", &[]).await;
             if let Ok(rows) = found {
                 self.inbox.letters().channels = rows.iter().map(|row| row.get(0)).collect();
+                self.inbox.arrived.notify_waiters();
             }
         }
         tx
@@ -442,9 +444,11 @@ pub async fn explain(
 #[derive(Deserialize)]
 pub struct NotificationQuery {
     after: Option<u64>,
+    /// false 時立刻回覆目前的狀態
+    wait: Option<bool>,
 }
 
-/// 沒有新通知時最多等 25 秒
+/// 沒有新通知時最多等 25 秒；沒有接聽任何頻道時立刻回覆
 pub async fn notifications(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
@@ -456,7 +460,7 @@ pub async fn notifications(
     // 先登記等待再讀，避免漏掉兩者之間的新通知
     let arrived = inbox.arrived.notified();
     let (mut found, wait) = inbox.read(after);
-    if wait {
+    if wait && query.wait.unwrap_or(true) {
         let _ = tokio::time::timeout(POLL, arrived).await;
         found = inbox.read(after).0;
     }

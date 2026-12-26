@@ -4,7 +4,8 @@ use crate::i18n::{t, tf};
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, HistoryItem, Items, Snippet, SnippetInput};
 
-use crate::{api, ui::ErrorBox};
+use super::Ws;
+use crate::{api, ui::{ErrorBox, copy_text}};
 
 /// 讀回常用語句清單
 pub fn load_snippets(target: RwSignal<Vec<Snippet>>) {
@@ -176,16 +177,67 @@ fn SnippetList(
     }
 }
 
-/// 側欄：panel 為 history 或 snippets
+/// 草稿區：所有 SQL 分頁共用一份文字，重新整理後還在，登出就清掉
+#[component]
+fn Scratch(#[prop(into)] on_pick: Callback<String>, #[prop(into)] picked: Callback<(), String>) -> impl IntoView {
+    let text = expect_context::<Ws>().scratch;
+    let add = move |_| {
+        let picked = picked.run(());
+        if picked.trim().is_empty() {
+            return;
+        }
+        text.update(|text| {
+            if !text.trim().is_empty() {
+                let kept = text.trim_end().len();
+                text.truncate(kept);
+                text.push_str("\n\n");
+            }
+            text.push_str(picked.trim());
+            text.push('\n');
+        });
+    };
+    view! {
+        <div class="side-tools">
+            <button class="btn small" title=t("沒有選取時，加入游標所在語句") on:click=add>
+                {t("加入選取的 SQL")}
+            </button>
+            <button
+                class="btn small ghost"
+                disabled=move || text.with(|text| text.trim().is_empty())
+                on:click=move |_| on_pick.run(text.get_untracked())
+            >
+                {t("插入編輯器")}
+            </button>
+            <button
+                class="btn small ghost"
+                disabled=move || text.with(|text| text.trim().is_empty())
+                on:click=move |_| copy_text(&text.get_untracked())
+            >
+                {t("複製")}
+            </button>
+        </div>
+        <textarea
+            class="mono scratch"
+            spellcheck="false"
+            aria-label=t("草稿區")
+            placeholder=t("暫時放 SQL 或筆記。所有 SQL 分頁共用，登出後清掉。")
+            prop:value=move || text.get()
+            on:input=move |e| text.set(event_target_value(&e))
+        ></textarea>
+    }
+}
+
+/// 側欄：panel 為 history、snippets 或 scratch
 #[component]
 pub fn Library(
     panel: RwSignal<Option<&'static str>>,
     snippets: RwSignal<Vec<Snippet>>,
     #[prop(into)] on_pick: Callback<String>,
     #[prop(into)] current: Callback<(), String>,
+    #[prop(into)] picked: Callback<(), String>,
 ) -> impl IntoView {
     view! {
-        <aside class="sql-side" aria-label=t("查詢歷史與常用語句")>
+        <aside class="sql-side" aria-label=t("查詢歷史、常用語句與草稿")>
             <div class="side-head">
                 <button class="nav-btn" class:active=move || panel.get() == Some("history") on:click=move |_| panel.set(Some("history"))>
                     {t("歷史")}
@@ -193,13 +245,19 @@ pub fn Library(
                 <button class="nav-btn" class:active=move || panel.get() == Some("snippets") on:click=move |_| panel.set(Some("snippets"))>
                     {t("常用")}
                 </button>
+                <button class="nav-btn" class:active=move || panel.get() == Some("scratch") on:click=move |_| panel.set(Some("scratch"))>
+                    {t("草稿")}
+                </button>
                 <span class="spacer"></span>
                 <button class="icon-btn" title=t("關閉側欄") on:click=move |_| panel.set(None)>
-                    "×"
+                    <crate::icons::Icon name="close" />
                 </button>
             </div>
-            <p class="muted small">{t("點一下插入到游標處")}</p>
+            <Show when=move || panel.get() != Some("scratch")>
+                <p class="muted small">{t("點一下插入到游標處")}</p>
+            </Show>
             {move || match panel.get() {
+                Some("scratch") => view! { <Scratch on_pick picked /> }.into_any(),
                 Some("snippets") => view! { <SnippetList snippets on_pick current /> }.into_any(),
                 _ => view! { <HistoryList on_pick /> }.into_any(),
             }}

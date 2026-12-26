@@ -1693,9 +1693,9 @@ label.small-label {
   flex: none;
   gap: 4px;
   align-items: center;
-  height: 42px;
+  flex-wrap: wrap;
+  min-height: 42px;
   padding: 0 12px;
-  overflow-x: auto;
   background: var(--panel);
   border-bottom: 1px solid var(--line);
 }
@@ -3834,6 +3834,11 @@ table.data td.wrap {
   margin: 0;
 }
 
+.split-bar.lag.done {
+  background: var(--ok);
+  border-radius: 3px;
+}
+
 .split-bar .sent,
 .swatch.sent {
   background: var(--heat-4);
@@ -3852,6 +3857,92 @@ table.data td.wrap {
 .split-bar .replayed,
 .swatch.replayed {
   background: var(--line-strong);
+}
+
+/* SQL 分頁上排：位置、檔案、側欄 */
+.sql-place {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 12px 0;
+  background: var(--panel);
+}
+
+.sql-place select {
+  max-width: 240px;
+  padding: 5px 8px;
+}
+
+.sql-file {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result-list {
+  display: flex;
+  flex: 1 1 340px;
+  min-height: 42px;
+  scrollbar-width: thin;
+  gap: 4px;
+  align-self: stretch;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.menu.popover {
+  min-width: 320px;
+}
+
+.menu-check {
+  display: flex;
+  flex-direction: row;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 7px 10px;
+  margin: 0;
+  font-weight: 400;
+  cursor: pointer;
+  border-radius: var(--radius);
+}
+
+.menu-check:hover {
+  background: var(--accent-soft);
+}
+
+.menu-check input {
+  margin-top: 5px;
+}
+
+.menu-check small {
+  display: block;
+  color: var(--muted);
+}
+
+.inbox {
+  flex: 1;
+  padding: 8px 12px;
+  overflow: auto;
+}
+
+.inbox-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.inbox-text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.scratch {
+  flex: 1;
+  min-height: 160px;
+  resize: none;
 }
 
 /* 結果表格的選取與複製 */
@@ -3885,6 +3976,13 @@ table.data td.wrap {
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
+}
+
+.field-block {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+  margin: 14px 0;
 }
 
 /* 標題與頁籤旁的數量 */

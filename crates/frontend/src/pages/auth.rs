@@ -93,6 +93,8 @@ pub fn Setup() -> impl IntoView {
 
 #[component]
 pub fn Login() -> impl IntoView {
+    // 登出或登入過期後，不把上一個人寫的 SQL 留在瀏覽器
+    crate::workspace::layout::forget();
     let password = RwSignal::new(String::new());
     let error = RwSignal::new(None::<ApiError>);
     let busy = RwSignal::new(false);

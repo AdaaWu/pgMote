@@ -4,17 +4,30 @@ import {
   EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
   drawSelection, highlightSpecialChars, rectangularSelection, placeholder,
 } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentWithTab, toggleComment as toggleLines } from "@codemirror/commands";
 import {
   syntaxHighlighting, HighlightStyle, bracketMatching, indentOnInput, ensureSyntaxTree, syntaxTree,
 } from "@codemirror/language";
 import { sql, PostgreSQL } from "@codemirror/lang-sql";
-import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
+import { searchKeymap, highlightSelectionMatches, openSearchPanel } from "@codemirror/search";
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { tags as t } from "@lezer/highlight";
 
 const views = new Map();
 let nextId = 1;
+
+// 文字停下來一會兒才回報，離開頁面前把還沒回報的補上
+const pending = new Map();
+function report(id, onChange) {
+  const send = () => {
+    pending.delete(id);
+    const view = views.get(id);
+    if (view) onChange(view.state.doc.toString());
+  };
+  clearTimeout(pending.get(id)?.timer);
+  pending.set(id, { timer: setTimeout(send, 400), send });
+}
+window.addEventListener("pagehide", () => [...pending.values()].forEach((item) => item.send()));
 
 // 顏色全部取樣式表變數，深淺色主題自動跟著換
 const theme = EditorView.theme({
@@ -57,7 +70,8 @@ function find(id) {
 }
 
 /** 建立編輯器，回傳識別碼 */
-export function create(parent, doc, nonce, hint, onRun, onCancel, onShortcut) {
+export function create(parent, doc, nonce, hint, onRun, onCancel, onShortcut, onChange) {
+  const id = nextId++;
   const dark = new Compartment();
   const language = new Compartment();
   const view = new EditorView({
@@ -69,6 +83,7 @@ export function create(parent, doc, nonce, hint, onRun, onCancel, onShortcut) {
         lineNumbers(), highlightActiveLineGutter(), highlightSpecialChars(), history(), drawSelection(),
         indentOnInput(), bracketMatching(), closeBrackets(), autocompletion(), rectangularSelection(),
         highlightActiveLine(), highlightSelectionMatches(), placeholder(hint),
+        EditorView.updateListener.of((update) => { if (update.docChanged) report(id, onChange); }),
         language.of(sql({ dialect: PostgreSQL })), syntaxHighlighting(highlight), theme, dark.of([]),
         keymap.of([
           // macOS 的 Mod 是 ⌘，Ctrl 也要能用
@@ -83,7 +98,6 @@ export function create(parent, doc, nonce, hint, onRun, onCancel, onShortcut) {
       ],
     }),
   });
-  const id = nextId++;
   view.pgmoteDark = dark;
   view.pgmoteLanguage = language;
   views.set(id, view);
@@ -92,6 +106,8 @@ export function create(parent, doc, nonce, hint, onRun, onCancel, onShortcut) {
 
 export function destroy(id) {
   const view = views.get(id);
+  clearTimeout(pending.get(id)?.timer);
+  pending.delete(id);
   if (view) {
     view.destroy();
     views.delete(id);
@@ -162,6 +178,29 @@ export function insertText(id, text) {
   const view = find(id);
   view.dispatch(view.state.replaceSelection(text));
   view.focus();
+}
+
+/** 選取的文字轉大寫或小寫；沒有選取時不動，避免改到字串內容 */
+export function changeCase(id, upper) {
+  const view = find(id);
+  const { state } = view;
+  const convert = (text) => (upper ? text.toUpperCase() : text.toLowerCase());
+  const ranges = state.selection.ranges.filter((range) => !range.empty);
+  view.dispatch({ changes: ranges.map(({ from, to }) => ({ from, to, insert: convert(state.sliceDoc(from, to)) })) });
+  view.focus();
+  return ranges.length > 0;
+}
+
+/** 所在行切換註解 */
+export function toggleComment(id) {
+  const view = find(id);
+  toggleLines(view);
+  view.focus();
+}
+
+/** 開啟尋找與取代 */
+export function openSearch(id) {
+  openSearchPanel(find(id));
 }
 
 /** 設定補全用的資料表與欄位：{ schema: { table: [column] } } */

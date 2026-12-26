@@ -98,11 +98,12 @@ const SQL: TourDef = TourDef {
     trigger: Trigger::Seen("[data-tour=\"sql-editor\"]"),
     steps: &[
         Step { target: "sql-editor", title: "開 SQL 分頁", body: "點連線下的「SQL」（或 Ctrl+Alt+T）開一個專屬這條連線的分頁；輸入時編輯器會依 schema、資料表與欄位補全。", act: Act::Click("[data-tour-node=\"link-sql\"]") },
+        Step { target: "sql-place", title: "換連線或資料庫", body: "兩個選單決定這個分頁連到哪裡；切換後 SQL 文字會留著，未提交的交易會先問你。", act: Act::None },
         Step { target: "sql-run", title: "執行與取消", body: "「執行」跑游標所在語句（Ctrl+Enter），「執行全部」跑整個分頁；跑太久就按「取消」或 Esc。", act: Act::None },
-        Step { target: "sql-tx", title: "交易控制", body: "取消勾選「自動提交」後，每次執行自動開始交易，要按「提交」或「復原」才算數；旁邊的標籤顯示交易狀態。", act: Act::None },
-        Step { target: "sql-plan", title: "計畫與格式化", body: "「計畫」看執行計畫但不執行；「實際計畫」會真的執行再復原；「格式化」整理縮排並把關鍵字改大寫。", act: Act::None },
-        Step { target: "sql-history", title: "歷史與常用語句", body: "「歷史」列出跑過的查詢，「常用」存目前內容並可綁快捷鍵，點一下插入游標處。資料庫的警告與通知在結果區的「訊息」分頁。", act: Act::None },
-        Step { target: "sql-results", title: "結果、圖表與檔案", body: "結果可按「圖表」畫長條圖或折線圖，按「匯出 CSV」「匯出 JSON」存檔；工具列的「開啟」「儲存」讀寫 .sql 檔。", act: Act::None },
+        Step { target: "sql-tx", title: "交易控制", body: "取消勾選「自動提交」後，每次執行自動開始交易，要按「提交」或「復原」才算數；勾「失敗自動復原」就不必自己收拾失敗的交易。", act: Act::None },
+        Step { target: "sql-plan", title: "執行計畫", body: "「計畫」看執行計畫但不執行；「實際計畫」會真的執行再復原；旁邊的滑桿圖示可選要列出成本、緩衝區、WAL 用量等內容。", act: Act::None },
+        Step { target: "sql-history", title: "歷史、常用與草稿", body: "「歷史」列出跑過的查詢，「常用」存目前內容並可綁快捷鍵，「草稿」是所有 SQL 分頁共用的暫存區。重新整理頁面後，分頁與沒存檔的 SQL 都會接回來。", act: Act::None },
+        Step { target: "sql-results", title: "結果、複製與匯出", body: "拖曳選取儲存格後按 Ctrl+C 可貼到試算表；「圖表」畫長條圖或折線圖；「匯出」可存畫面上的列，或重新執行查詢存下全部的列。執行 LISTEN 後，收到的 NOTIFY 會出現在「通知」。", act: Act::None },
     ],
 };
 

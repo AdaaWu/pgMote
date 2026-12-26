@@ -14,6 +14,7 @@ extern "C" {
         on_run: &JsValue,
         on_cancel: &JsValue,
         on_shortcut: &JsValue,
+        on_change: &JsValue,
     ) -> u32;
     #[wasm_bindgen(js_name = destroy)]
     fn js_destroy(id: u32);
@@ -33,6 +34,12 @@ extern "C" {
     fn js_insert_text(id: u32, text: &str);
     #[wasm_bindgen(js_name = setSchema)]
     fn js_set_schema(id: u32, namespace: &JsValue);
+    #[wasm_bindgen(js_name = changeCase)]
+    fn js_change_case(id: u32, upper: bool) -> bool;
+    #[wasm_bindgen(js_name = toggleComment)]
+    fn js_toggle_comment(id: u32);
+    #[wasm_bindgen(js_name = openSearch)]
+    fn js_open_search(id: u32);
 }
 
 /// 要執行的文字與它在編輯器中的起點
@@ -59,7 +66,7 @@ type ShortcutCallback = Closure<dyn Fn(u32) -> bool>;
 /// 一個編輯器實例；釋放時一併銷毀
 pub struct Editor {
     id: u32,
-    _callbacks: (RunCallback, CancelCallback, ShortcutCallback),
+    _callbacks: (RunCallback, CancelCallback, ShortcutCallback, RunCallback),
 }
 
 fn style_nonce() -> String {
@@ -88,14 +95,16 @@ impl Editor {
         on_run: impl Fn(String) + 'static,
         on_cancel: impl Fn() -> bool + 'static,
         on_shortcut: impl Fn(u32) -> bool + 'static,
+        on_change: impl Fn(String) + 'static,
     ) -> Self {
         let on_run = RunCallback::new(on_run);
         let on_cancel = CancelCallback::new(on_cancel);
         let on_shortcut = ShortcutCallback::new(on_shortcut);
-        let id = js_create(parent, doc, &style_nonce(), t("輸入 SQL，Ctrl+Enter 執行游標所在語句"), on_run.as_ref(), on_cancel.as_ref(), on_shortcut.as_ref());
+        let on_change = RunCallback::new(on_change);
+        let id = js_create(parent, doc, &style_nonce(), t("輸入 SQL，Ctrl+Enter 執行游標所在語句"), on_run.as_ref(), on_cancel.as_ref(), on_shortcut.as_ref(), on_change.as_ref());
         js_set_theme(id, prefers_dark());
         LIVE.with(|live| live.borrow_mut().push(id));
-        Self { id, _callbacks: (on_run, on_cancel, on_shortcut) }
+        Self { id, _callbacks: (on_run, on_cancel, on_shortcut, on_change) }
     }
 
     pub fn text(&self) -> String {
@@ -126,6 +135,19 @@ impl Editor {
     /// 在游標處插入文字
     pub fn insert(&self, text: &str) {
         js_insert_text(self.id, text);
+    }
+
+    /// 選取的文字轉大寫或小寫；沒有選取時回傳 false
+    pub fn change_case(&self, upper: bool) -> bool {
+        js_change_case(self.id, upper)
+    }
+
+    pub fn toggle_comment(&self) {
+        js_toggle_comment(self.id);
+    }
+
+    pub fn open_search(&self) {
+        js_open_search(self.id);
     }
 
     /// 設定補全清單：schema 對應資料表，資料表對應欄位

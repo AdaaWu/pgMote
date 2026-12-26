@@ -251,6 +251,40 @@ pub fn DiagnosisView(diagnosis: Diagnosis) -> impl IntoView {
     }
 }
 
+/// 圖示按鈕加彈出區塊，點外面或按 Esc 收起
+#[component]
+pub fn Popover(icon: &'static str, title: &'static str, children: ChildrenFn) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let outside = window_event_listener(leptos::ev::mousedown, move |_| open.set(false));
+    on_cleanup(move || outside.remove());
+    let children = StoredValue::new(children);
+    view! {
+        <div
+            class="menu-anchor"
+            on:mousedown=|event| event.stop_propagation()
+            on:keydown=move |event| {
+                if event.key() == "Escape" {
+                    open.set(false);
+                }
+            }
+        >
+            <button
+                class="icon-btn"
+                class:active=move || open.get()
+                title=title
+                aria-label=title
+                aria-expanded=move || open.get().to_string()
+                on:click=move |_| open.update(|value| *value = !*value)
+            >
+                <crate::icons::Icon name=icon />
+            </button>
+            <Show when=move || open.get()>
+                <div class="menu popover">{children.with_value(|children| children())}</div>
+            </Show>
+        </div>
+    }
+}
+
 /// 按鈕加下拉清單，選了一項就收起來
 #[component]
 pub fn Menu(
@@ -326,6 +360,19 @@ pub fn download(name: &str, mime: &str, text: &str) {
         anchor.click();
     }
     let _ = web_sys::Url::revoke_object_url(&url);
+}
+
+/// 下載伺服器產生的檔案
+pub fn download_url(url: &str) {
+    use wasm_bindgen::JsCast;
+
+    if let Some(anchor) =
+        document().create_element("a").ok().and_then(|el| el.dyn_into::<web_sys::HtmlAnchorElement>().ok())
+    {
+        anchor.set_href(url);
+        anchor.set_download("");
+        anchor.click();
+    }
 }
 
 /// 需要連線才能用的頁面：帶使用者回工作區開連線
