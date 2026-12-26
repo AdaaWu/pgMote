@@ -20,7 +20,7 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::{
     audit,
-    auth::{ClientIp, Owner, SessionId},
+    auth::{Actor, Owner, SessionId},
     clock, crypto,
     ddl_ops::prepare,
     error::{ApiErr, ApiJson, ApiResult},
@@ -276,7 +276,7 @@ pub async fn remove(
 pub async fn start_ddl(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path((lid, db)): Path<(String, String)>,
     ApiJson(request): ApiJson<DdlRequest>,
 ) -> ApiResult<(StatusCode, Json<JobInfo>)> {
@@ -303,7 +303,7 @@ pub async fn start_ddl(
             .ok()
             .and_then(|v| v.get("action").and_then(|a| a.as_str()).map(str::to_owned))
             .unwrap_or_default();
-        audit::record(&state, "ddl.changed", ok, ip, Some(link_name), Some(format!("{action} {} @ {db}", built.summary)))
+        audit::record(&state, "ddl.changed", ok, who, Some(link_name), Some(format!("{action} {} @ {db}", built.summary)))
             .await;
     });
     Ok((StatusCode::ACCEPTED, Json(info)))

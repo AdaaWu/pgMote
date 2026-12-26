@@ -37,7 +37,7 @@ use tokio::sync::{Notify, mpsc};
 
 use crate::{
     audit,
-    auth::{ClientIp, Owner, SessionId},
+    auth::{Actor, Owner, SessionId},
     clock, crypto,
     error::{ApiErr, ApiJson, ApiResult},
     history,
@@ -287,7 +287,7 @@ fn line(event: &ExecEvent) -> Bytes {
 
 pub async fn execute(
     State(state): State<AppState>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Extension(Owner(owner)): Extension<Owner>,
     Path(tid): Path<String>,
     ApiJson(request): ApiJson<ExecuteRequest>,
@@ -305,7 +305,7 @@ pub async fn execute(
         }
         if words.first().is_some_and(|word| sqlscan::is_audited(word)) {
             let target = format!("{} · {}", words.join(" "), tab.database);
-            audit::record(&state, "sql.statement", true, ip, Some(tab.link_name.clone()), Some(target)).await;
+            audit::record(&state, "sql.statement", true, who, Some(tab.link_name.clone()), Some(target)).await;
         }
     }
 

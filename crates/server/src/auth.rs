@@ -31,9 +31,11 @@ const MAX_SESSIONS: usize = 5;
 
 pub type SessionId = [u8; 32];
 
-/// 請求的用戶端位址，只取 TCP 對端
+/// 發出請求的人；位址只取 TCP 對端
 #[derive(Debug, Clone, Copy)]
-pub struct ClientIp(pub IpAddr);
+pub struct Actor {
+    pub ip: IpAddr,
+}
 
 /// 請求對應到的登入狀態
 #[derive(Debug, Clone, Copy)]
@@ -261,10 +263,10 @@ async fn throttle_gate(state: &AppState, ip: IpAddr) -> ApiResult<()> {
     Ok(())
 }
 
-async fn record_failure(state: &AppState, ip: IpAddr) {
-    let locked = state.auth().throttle.fail(ip, Instant::now());
+async fn record_failure(state: &AppState, who: Actor) {
+    let locked = state.auth().throttle.fail(who.ip, Instant::now());
     if let Some(secs) = locked {
-        audit::record(state, "auth.locked", true, ip, None, Some(secs.to_string())).await;
+        audit::record(state, "auth.locked", true, who, None, Some(secs.to_string())).await;
     }
 }
 
@@ -303,9 +305,9 @@ pub fn dev_password(config: &Config) -> Option<Zeroizing<String>> {
 
 /// 開發模式：自己的網頁來問登入狀態時直接登入；密碼不符就照常顯示登入頁
 #[cfg(debug_assertions)]
-async fn dev_login(state: &AppState, headers: &HeaderMap, ip: IpAddr) -> Option<Response> {
+async fn dev_login(state: &AppState, headers: &HeaderMap, who: Actor) -> Option<Response> {
     let same_origin = headers.get("sec-fetch-site").is_some_and(|site| site == "same-origin");
-    if !same_origin || !ip.is_loopback() {
+    if !same_origin || !who.ip.is_loopback() {
         return None;
     }
     let dek = verify_admin(state, dev_password(&state.config)?).await.ok()??;
@@ -315,13 +317,13 @@ async fn dev_login(state: &AppState, headers: &HeaderMap, ip: IpAddr) -> Option<
         auth.create_session()
     };
     state.sessions_ended(&evicted);
-    audit::record(state, "auth.login", true, ip, None, Some("dev".into())).await;
+    audit::record(state, "auth.login", true, who, None, Some("dev".into())).await;
     Some(respond(StatusCode::OK, AuthStage::Authenticated, session_cookie(&state.config, &token, false)))
 }
 
 pub async fn state_handler(
     State(state): State<AppState>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Extension(current): Extension<CurrentSession>,
     headers: HeaderMap,
 ) -> Response {
@@ -331,11 +333,11 @@ pub async fn state_handler(
         AuthStage::Authenticated
     } else {
         #[cfg(debug_assertions)]
-        if let Some(response) = dev_login(&state, &headers, ip).await {
+        if let Some(response) = dev_login(&state, &headers, who).await {
             return response;
         }
         #[cfg(not(debug_assertions))]
-        let _ = (&headers, ip);
+        let _ = (&headers, who);
         AuthStage::LoginRequired
     };
     Json(AuthState { state: stage, user: None }).into_response()
@@ -343,14 +345,14 @@ pub async fn state_handler(
 
 pub async fn setup(
     State(state): State<AppState>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     ApiJson(request): ApiJson<SetupRequest>,
 ) -> ApiResult<Response> {
     let password = Zeroizing::new(request.password);
     if state.auth().has_admin {
         return Err(ApiErr::conflict("管理員已經設定過"));
     }
-    throttle_gate(&state, ip).await?;
+    throttle_gate(&state, who.ip).await?;
 
     let given = request.setup_code.chars().filter(|c| !c.is_whitespace() && *c != '-').collect::<String>();
     let given = given.to_ascii_uppercase();
@@ -359,8 +361,8 @@ pub async fn setup(
         None => false,
     };
     if !matched {
-        record_failure(&state, ip).await;
-        audit::record(&state, "auth.setup", false, ip, None, None).await;
+        record_failure(&state, who).await;
+        audit::record(&state, "auth.setup", false, who, None, None).await;
         return Err(ApiErr::new(StatusCode::UNAUTHORIZED, "invalid_setup_code", "設定碼不正確"));
     }
     validate_password("password", &password)?;
@@ -396,11 +398,11 @@ pub async fn setup(
         auth.has_admin = true;
         auth.setup_code = None;
         auth.dek = Some(dek);
-        auth.throttle.success(ip);
+        auth.throttle.success(who.ip);
         auth.create_session()
     };
     state.sessions_ended(&evicted);
-    audit::record(&state, "auth.setup", true, ip, None, None).await;
+    audit::record(&state, "auth.setup", true, who, None, None).await;
 
     Ok(respond(StatusCode::CREATED, AuthStage::Authenticated, session_cookie(&state.config, &token, false)))
 }
@@ -423,58 +425,58 @@ async fn verify_admin(state: &AppState, password: Zeroizing<String>) -> ApiResul
 
 pub async fn login(
     State(state): State<AppState>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     ApiJson(request): ApiJson<LoginRequest>,
 ) -> ApiResult<Response> {
     let password = Zeroizing::new(request.password);
     if !state.auth().has_admin {
         return Err(ApiErr::conflict("尚未設定管理員"));
     }
-    throttle_gate(&state, ip).await?;
+    throttle_gate(&state, who.ip).await?;
 
     let Some(dek) = verify_admin(&state, password).await? else {
-        record_failure(&state, ip).await;
-        audit::record(&state, "auth.login", false, ip, None, None).await;
+        record_failure(&state, who).await;
+        audit::record(&state, "auth.login", false, who, None, None).await;
         return Err(ApiErr::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "密碼不正確"));
     };
 
     let (token, evicted) = {
         let mut auth = state.auth();
         auth.dek = Some(dek);
-        auth.throttle.success(ip);
+        auth.throttle.success(who.ip);
         auth.create_session()
     };
     state.sessions_ended(&evicted);
-    audit::record(&state, "auth.login", true, ip, None, None).await;
+    audit::record(&state, "auth.login", true, who, None, None).await;
 
     Ok(respond(StatusCode::OK, AuthStage::Authenticated, session_cookie(&state.config, &token, false)))
 }
 
 pub async fn logout(
     State(state): State<AppState>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Extension(Owner(session)): Extension<Owner>,
     ApiJson(_): ApiJson<Empty>,
 ) -> Response {
     state.auth().remove(&session);
     state.sessions_ended(&[session]);
-    audit::record(&state, "auth.logout", true, ip, None, None).await;
+    audit::record(&state, "auth.logout", true, who, None, None).await;
 
     respond(StatusCode::OK, AuthStage::LoginRequired, session_cookie(&state.config, "", true))
 }
 
 pub async fn change_password(
     State(state): State<AppState>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     ApiJson(request): ApiJson<PasswordChangeRequest>,
 ) -> ApiResult<Response> {
     let current = Zeroizing::new(request.current_password);
     let new = Zeroizing::new(request.new_password);
-    throttle_gate(&state, ip).await?;
+    throttle_gate(&state, who.ip).await?;
 
     let Some(dek) = verify_admin(&state, current).await? else {
-        record_failure(&state, ip).await;
-        audit::record(&state, "auth.password_changed", false, ip, None, None).await;
+        record_failure(&state, who).await;
+        audit::record(&state, "auth.password_changed", false, who, None, None).await;
         return Err(ApiErr::new(StatusCode::UNAUTHORIZED, "invalid_credentials", "目前的密碼不正確"));
     };
     validate_password("new_password", &new)?;
@@ -501,11 +503,11 @@ pub async fn change_password(
 
     let ended = {
         let mut auth = state.auth();
-        auth.throttle.success(ip);
+        auth.throttle.success(who.ip);
         auth.remove_all()
     };
     state.sessions_ended(&ended);
-    audit::record(&state, "auth.password_changed", true, ip, None, None).await;
+    audit::record(&state, "auth.password_changed", true, who, None, None).await;
 
     Ok(respond(StatusCode::OK, AuthStage::LoginRequired, session_cookie(&state.config, "", true)))
 }

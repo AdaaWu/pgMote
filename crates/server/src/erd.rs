@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use crate::{
     audit,
-    auth::{ClientIp, Owner},
+    auth::{Actor, Owner},
     ddl_ops::op_error,
     error::{ApiErr, ApiJson, ApiResult},
     jobs::pg_text,
@@ -45,7 +45,7 @@ pub async fn sql(
 pub async fn apply(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path((lid, db)): Path<(String, String)>,
     ApiJson(design): ApiJson<ErdDesign>,
 ) -> ApiResult<Json<ErdStatements>> {
@@ -69,7 +69,7 @@ pub async fn apply(
     .await;
     let names: Vec<String> = design.tables.iter().map(|t| format!("{}.{}", design.schema, t.name)).collect();
     let target = format!("erd {} @ {db}", if names.is_empty() { "新增關聯".to_owned() } else { names.join(", ") });
-    audit::record(&state, "ddl.changed", result.is_ok(), ip, Some(link.info.name.clone()), Some(target)).await;
+    audit::record(&state, "ddl.changed", result.is_ok(), who, Some(link.info.name.clone()), Some(target)).await;
     result?;
     Ok(Json(ErdStatements { statements }))
 }

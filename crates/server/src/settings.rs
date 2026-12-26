@@ -9,7 +9,7 @@ use pgmote_shared::{Items, SettingItem, SettingsApplied, SettingsPlan, SettingsR
 
 use crate::{
     audit,
-    auth::{ClientIp, Owner},
+    auth::{Actor, Owner},
     ddl_ops::op_error,
     error::{ApiErr, ApiJson, ApiResult},
     jobs::pg_text,
@@ -40,7 +40,7 @@ pub async fn preview(
 pub async fn apply(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(lid): Path<String>,
     ApiJson(request): ApiJson<SettingsRequest>,
 ) -> ApiResult<Json<SettingsApplied>> {
@@ -57,7 +57,7 @@ pub async fn apply(
             break;
         }
     }
-    audit::record(&state, "settings.changed", failure.is_none(), ip, Some(link.info.name.clone()), Some(names.join(", "))).await;
+    audit::record(&state, "settings.changed", failure.is_none(), who, Some(link.info.name.clone()), Some(names.join(", "))).await;
     if let Some(error) = failure {
         return Err(error);
     }

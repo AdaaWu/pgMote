@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use crate::{
     audit,
-    auth::{ClientIp, Owner},
+    auth::{Actor, Owner},
     error::{ApiErr, ApiJson, ApiResult},
     links::Link,
     state::AppState,
@@ -106,7 +106,7 @@ pub async fn preview(
 pub async fn apply(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path((lid, db)): Path<(String, String)>,
     ApiJson(request): ApiJson<DdlRequest>,
 ) -> ApiResult<Json<DdlApplied>> {
@@ -123,7 +123,7 @@ pub async fn apply(
         .and_then(|v| v.get("action").and_then(|a| a.as_str()).map(str::to_owned))
         .unwrap_or_default();
     let target = format!("{action} {} @ {db}", built.summary);
-    audit::record(&state, "ddl.changed", result.is_ok(), ip, Some(link.info.name.clone()), Some(target)).await;
+    audit::record(&state, "ddl.changed", result.is_ok(), who, Some(link.info.name.clone()), Some(target)).await;
     result.map_err(|e| ApiErr::pg(&e))?;
     Ok(Json(DdlApplied { sql: built.sql, summary: built.summary, dropped: built.dropped }))
 }

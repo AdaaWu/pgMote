@@ -19,7 +19,7 @@ use pgmote_shared::{IdResponse, Items, LinkInfo, OpenLinkRequest};
 
 use crate::{
     audit,
-    auth::{ClientIp, Owner, SessionId},
+    auth::{Actor, Owner, SessionId},
     clock,
     connections::{prepare_tunnel, resolve_input, resolve_stored},
     crypto,
@@ -100,7 +100,7 @@ impl Links {
 
 pub async fn open(
     State(state): State<AppState>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Extension(Owner(owner)): Extension<Owner>,
     ApiJson(request): ApiJson<OpenLinkRequest>,
 ) -> ApiResult<(StatusCode, Json<LinkInfo>)> {
@@ -121,8 +121,8 @@ pub async fn open(
         return Err(ApiErr::limit_reached("已開啟的連線數達到上限，請先關閉不用的連線"));
     }
 
-    if let Err(error) = prepare_tunnel(&state, &resolved, ip).await {
-        audit::record(&state, "link.opened", false, ip, Some(resolved.name), Some(error.body.code.clone())).await;
+    if let Err(error) = prepare_tunnel(&state, &resolved, who).await {
+        audit::record(&state, "link.opened", false, who, Some(resolved.name), Some(error.body.code.clone())).await;
         return Err(error);
     }
     let params = resolved.params;
@@ -130,7 +130,7 @@ pub async fn open(
         Ok(connected) => connected,
         Err(failure) => {
             let diagnosis = doctor::diagnose(&failure, &params);
-            audit::record(&state, "link.opened", false, ip, Some(resolved.name), Some(diagnosis.cause.clone())).await;
+            audit::record(&state, "link.opened", false, who, Some(resolved.name), Some(diagnosis.cause.clone())).await;
             return Err(ApiErr::pg_connect_failed(diagnosis));
         }
     };
@@ -154,7 +154,7 @@ pub async fn open(
     link.pool(&link.params.database).seed(connected.client, connected.server_version_num);
     state.links.lock().insert(info.id.clone(), Arc::new(link));
 
-    audit::record(&state, "link.opened", true, ip, Some(info.name.clone()), None).await;
+    audit::record(&state, "link.opened", true, who, Some(info.name.clone()), None).await;
     Ok((StatusCode::CREATED, Json(info)))
 }
 

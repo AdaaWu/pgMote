@@ -9,7 +9,7 @@ use pgmote_shared::{Empty, TerminalInfo, TerminalInput, TerminalList, TerminalOp
 use serde::Deserialize;
 
 use crate::{
-    auth::{ClientIp, Owner},
+    auth::{Actor, Owner},
     backup,
     error::{ApiErr, ApiJson, ApiResult},
     state::AppState,
@@ -51,7 +51,7 @@ pub async fn list(State(state): State<AppState>, Extension(Owner(owner)): Extens
 pub async fn open(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(lid): Path<String>,
     ApiJson(request): ApiJson<TerminalOpen>,
 ) -> ApiResult<(StatusCode, Json<TerminalInfo>)> {
@@ -75,11 +75,11 @@ pub async fn open(
         Ok(entry) => entry,
         Err(OpenError::Limit) => return Err(ApiErr::field("terminal", "每個登入狀態最多開 3 個終端機，請先關閉一個")),
         Err(OpenError::Failed(message)) => {
-            crate::audit::record(&state, "terminal.opened", false, ip, Some(link_name), Some(database)).await;
+            crate::audit::record(&state, "terminal.opened", false, who, Some(link_name), Some(database)).await;
             return Err(ApiErr::internal(message));
         }
     };
-    crate::audit::record(&state, "terminal.opened", true, ip, Some(link_name), Some(database)).await;
+    crate::audit::record(&state, "terminal.opened", true, who, Some(link_name), Some(database)).await;
     Ok((StatusCode::CREATED, Json(entry.info())))
 }
 
@@ -121,7 +121,7 @@ pub async fn output(State(state): State<AppState>) -> ApiResult<Json<TerminalOut
 pub async fn input(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(id): Path<String>,
     ApiJson(request): ApiJson<TerminalInput>,
 ) -> ApiResult<Json<Empty>> {
@@ -141,7 +141,7 @@ pub async fn input(
         } else {
             (blocked.command.clone(), blocked.to_string())
         };
-        crate::audit::record(&state, "terminal.blocked", false, ip, Some(entry.link_name().to_owned()), Some(command)).await;
+        crate::audit::record(&state, "terminal.blocked", false, who, Some(entry.link_name().to_owned()), Some(command)).await;
         return Err(ApiErr::field("line", message));
     }
     if !entry.terminal.running() {
@@ -175,7 +175,7 @@ pub async fn input(State(state): State<AppState>) -> ApiResult<Json<Empty>> {
 pub async fn close(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Empty>> {
     require_enabled(&state)?;
@@ -184,7 +184,7 @@ pub async fn close(
     if !state.terminals.close(&owner, &id) {
         return Err(ApiErr::not_found());
     }
-    crate::audit::record(&state, "terminal.closed", true, ip, Some(link_name), Some(id)).await;
+    crate::audit::record(&state, "terminal.closed", true, who, Some(link_name), Some(id)).await;
     Ok(Json(Empty {}))
 }
 

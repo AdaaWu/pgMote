@@ -17,7 +17,7 @@ use pgmote_shared::{
 
 use crate::{
     audit,
-    auth::{ClientIp, Owner},
+    auth::{Actor, Owner},
     error::{ApiErr, ApiJson, ApiResult, Fields},
     state::AppState,
 };
@@ -367,7 +367,7 @@ async fn run_changes(client: &Client, meta: &Meta, changes: &[RowChange]) -> Api
 pub async fn edits(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path((lid, db, oid)): Path<(String, String, u32)>,
     ApiJson(request): ApiJson<EditsRequest>,
 ) -> ApiResult<Json<EditsDone>> {
@@ -395,7 +395,7 @@ pub async fn edits(
         Ok(done) => format!("{target}（新增 {}、修改 {}、刪除 {}）", done.inserted, done.updated, done.deleted),
         Err(_) => target,
     };
-    audit::record(&state, "data.edited", result.is_ok(), ip, Some(link.info.name.clone()), Some(summary)).await;
+    audit::record(&state, "data.edited", result.is_ok(), who, Some(link.info.name.clone()), Some(summary)).await;
     result.map(Json)
 }
 

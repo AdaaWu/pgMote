@@ -9,7 +9,7 @@ use pgmote_shared::{WizardApplied, WizardPreview, WizardRequest, WizardWarning};
 
 use crate::{
     audit,
-    auth::{ClientIp, Owner},
+    auth::{Actor, Owner},
     error::{ApiErr, ApiJson, ApiResult, Fields},
     links::Link,
     state::AppState,
@@ -188,7 +188,7 @@ pub async fn preview(
 pub async fn apply(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(lid): Path<String>,
     ApiJson(request): ApiJson<WizardRequest>,
 ) -> ApiResult<Json<WizardApplied>> {
@@ -201,7 +201,7 @@ pub async fn apply(
     let client = link.client(&request.database).await?;
     let result = client.batch_execute(&plan.statements.join("\n")).await;
     drop(client);
-    audit::record(&state, "wizard.applied", result.is_ok(), ip, Some(link.info.name.clone()), Some(target_name)).await;
+    audit::record(&state, "wizard.applied", result.is_ok(), who, Some(link.info.name.clone()), Some(target_name)).await;
     result.map_err(|e| ApiErr::pg(&e))?;
 
     Ok(Json(WizardApplied {

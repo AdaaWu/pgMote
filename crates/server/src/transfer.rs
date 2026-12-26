@@ -2,7 +2,6 @@
 
 use std::{
     collections::HashMap,
-    net::IpAddr,
     sync::{Mutex, MutexGuard},
     time::{Duration, Instant},
 };
@@ -28,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     audit,
     jobs::{self, Job, pg_text},
-    auth::{ClientIp, Owner, SessionId},
+    auth::{Actor, Owner, SessionId},
     crypto,
     error::{ApiErr, ApiJson, ApiResult},
     links::Link,
@@ -128,7 +127,7 @@ fn disposition(name: &str) -> HeaderValue {
 pub async fn export(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path((lid, db, oid)): Path<(String, String, u32)>,
     Query(query): Query<CopyQuery>,
 ) -> ApiResult<Response> {
@@ -146,7 +145,7 @@ pub async fn export(
         return Ok(Json(Empty {}).into_response());
     }
     let format = format_name(&options);
-    download(&state, owner, ip, &link, &db, Source { client, notices, canceller }, prepared, format).await
+    download(&state, owner, who, &link, &db, Source { client, notices, canceller }, prepared, format).await
 }
 
 /// 等待下載的查詢匯出
@@ -226,14 +225,14 @@ pub async fn prepare_query_export(
 pub async fn query_export(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(id): Path<String>,
 ) -> ApiResult<Response> {
     let ticket = state.query_exports.take(&owner, &id).ok_or_else(ApiErr::not_found)?;
     let link = state.links.get(&owner, &ticket.link_id)?;
     let (source, prepared) = prepare_query(&link, &ticket.db, &ticket.sql, &ticket.options).await?;
     let format = format_name(&ticket.options);
-    download(&state, owner, ip, &link, &ticket.db, source, prepared, format).await
+    download(&state, owner, who, &link, &ticket.db, source, prepared, format).await
 }
 
 fn format_name(options: &CopyOptions) -> &'static str {
@@ -256,7 +255,7 @@ struct Source {
 async fn download(
     state: &AppState,
     owner: SessionId,
-    ip: IpAddr,
+    who: Actor,
     link: &Link,
     db: &str,
     source: Source,
@@ -268,7 +267,7 @@ async fn download(
     job.pump(notices);
     let started = client.copy_out(prepared.sql.as_str()).await;
     let target = format!("{} · {format} @ {db}", prepared.name);
-    audit::record(state, "data.exported", started.is_ok(), ip, Some(link.info.name.clone()), Some(target)).await;
+    audit::record(state, "data.exported", started.is_ok(), who, Some(link.info.name.clone()), Some(target)).await;
     let stream = match started {
         Ok(stream) => stream,
         Err(e) => {
@@ -316,7 +315,7 @@ async fn download(
 pub async fn import(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path((lid, db, oid)): Path<(String, String, u32)>,
     Query(query): Query<CopyQuery>,
     body: Body,
@@ -355,7 +354,7 @@ pub async fn import(
         Ok(rows) => format!("{} · {rows} 列 @ {db}", prepared.name),
         Err(_) => format!("{} @ {db}", prepared.name),
     };
-    audit::record(&state, "data.imported", result.is_ok(), ip, Some(link.info.name.clone()), Some(target)).await;
+    audit::record(&state, "data.imported", result.is_ok(), who, Some(link.info.name.clone()), Some(target)).await;
     Ok(Json(Imported { rows: result? }))
 }
 

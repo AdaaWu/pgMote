@@ -11,7 +11,7 @@ use axum::{
 };
 
 use crate::{
-    auth::{COOKIE_NAME, ClientIp, CurrentSession, Owner},
+    auth::{Actor, COOKIE_NAME, CurrentSession, Owner},
     config::TlsMode,
     error::ApiErr,
     net::ClientAddr,
@@ -133,7 +133,7 @@ fn content_security_policy(state: &AppState, nonce: Option<&str>) -> String {
 pub async fn guard(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     let is_api = req.uri().path().starts_with("/api");
     if let Some(ConnectInfo(ClientAddr(addr))) = req.extensions().get::<ConnectInfo<ClientAddr>>().copied() {
-        req.extensions_mut().insert(ClientIp(addr.ip()));
+        req.extensions_mut().insert(Actor { ip: addr.ip() });
     }
 
     let mut response = match check(&state, &mut req) {

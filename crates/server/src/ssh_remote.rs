@@ -22,7 +22,7 @@ use tokio::{
 
 use crate::{
     audit,
-    auth::{ClientIp, Owner},
+    auth::{Actor, Owner},
     clock, crypto,
     error::{ApiErr, ApiJson, ApiResult, Fields},
     hba_file,
@@ -118,10 +118,10 @@ async fn target(state: &AppState, owner: &crate::auth::SessionId, lid: &str, kin
     Ok(Target { link, profile, path })
 }
 
-async fn open(state: &AppState, ip: std::net::IpAddr, target: &Target) -> ApiResult<Conn> {
+async fn open(state: &AppState, who: Actor, target: &Target) -> ApiResult<Conn> {
     match ssh::open(&target.link.params.host, &target.profile).await {
         Ok(conn) => Ok(conn),
-        Err(e) => Err(e.into_api(state, ip, &target.link.info.name).await),
+        Err(e) => Err(e.into_api(state, who, &target.link.info.name).await),
     }
 }
 
@@ -165,12 +165,12 @@ async fn write_verified(sftp: &SftpSession, path: &str, content: &[u8]) -> Resul
 pub async fn read(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path((lid, file)): Path<(String, String)>,
 ) -> ApiResult<Json<RemoteFile>> {
     let kind = Kind::parse(&file)?;
     let target = target(&state, &owner, &lid, kind).await?;
-    let conn = open(&state, ip, &target).await?;
+    let conn = open(&state, who, &target).await?;
     let result = read_file(&conn.sftp, &target.path).await;
     conn.close().await;
     let bytes = result?;
@@ -271,14 +271,14 @@ fn check_size(content: &str) -> ApiResult<()> {
 pub async fn preview(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path((lid, file)): Path<(String, String)>,
     ApiJson(request): ApiJson<HbaContent>,
 ) -> ApiResult<Json<HbaPreview>> {
     let kind = Kind::parse(&file)?;
     check_size(&request.content)?;
     let target = target(&state, &owner, &lid, kind).await?;
-    let conn = open(&state, ip, &target).await?;
+    let conn = open(&state, who, &target).await?;
     let result = read_file(&conn.sftp, &target.path).await;
     conn.close().await;
     let current = utf8(result?)?;
@@ -380,7 +380,7 @@ async fn write_backup(sftp: &SftpSession, backup: &str, content: &[u8]) -> Resul
 pub async fn apply(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path((lid, file)): Path<(String, String)>,
     ApiJson(request): ApiJson<ApplyRequest>,
 ) -> ApiResult<Json<Applied>> {
@@ -400,18 +400,18 @@ pub async fn apply(
     let target = target(&state, &owner, &lid, kind).await?;
     let name = target.link.info.name.clone();
     let _guard = APPLY_LOCK.lock().await;
-    let conn = open(&state, ip, &target).await?;
-    let result = run_apply(&state, ip, &target, kind, &conn.sftp, &request).await;
+    let conn = open(&state, who, &target).await?;
+    let result = run_apply(&state, who, &target, kind, &conn.sftp, &request).await;
     conn.close().await;
 
     match &result {
         Ok(applied) if applied.reloaded => {
-            audit::record(&state, "ssh.file_applied", true, ip, Some(name), Some(format!("{} {}", kind.label(), applied.backup))).await;
+            audit::record(&state, "ssh.file_applied", true, who, Some(name), Some(format!("{} {}", kind.label(), applied.backup))).await;
         }
         Ok(_) => {}
         Err(error) => {
             let stage = error.body.stage.clone().unwrap_or_else(|| error.body.code.clone());
-            audit::record(&state, "ssh.file_applied", false, ip, Some(name), Some(format!("{} {stage}", kind.label()))).await;
+            audit::record(&state, "ssh.file_applied", false, who, Some(name), Some(format!("{} {stage}", kind.label()))).await;
         }
     }
     result.map(Json)
@@ -419,7 +419,7 @@ pub async fn apply(
 
 async fn run_apply(
     state: &AppState,
-    ip: std::net::IpAddr,
+    who: Actor,
     target: &Target,
     kind: Kind,
     sftp: &SftpSession,
@@ -485,12 +485,12 @@ async fn run_apply(
     match write_verified(sftp, path, &original).await {
         Ok(()) => {
             let reloaded = db.reload().await.is_ok();
-            audit::record(state, "ssh.file_restored", true, ip, name, Some(format!("{} {backup}", kind.label()))).await;
+            audit::record(state, "ssh.file_restored", true, who, name, Some(format!("{} {backup}", kind.label()))).await;
             let note = if reloaded { message.to_owned() } else { format!("{message}；檔案已還原，但舊設定還沒重新載入，請手動重載") };
             Err(apply_failed(stage, &format!("{note}，已還原原本的內容"), true, Some(&backup), details))
         }
         Err(restore_message) => {
-            audit::record(state, "ssh.file_restored", false, ip, name, Some(format!("{} {backup}", kind.label()))).await;
+            audit::record(state, "ssh.file_restored", false, who, name, Some(format!("{} {backup}", kind.label()))).await;
             let mut error = ApiErr::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "ssh_restore_failed",

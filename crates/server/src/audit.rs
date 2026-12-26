@@ -1,9 +1,6 @@
 //! 稽核紀錄：寫入、查詢、保留期清理
 
-use std::{
-    net::IpAddr,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
     Json,
@@ -14,6 +11,7 @@ use rusqlite::params;
 use serde::Deserialize;
 
 use crate::{
+    auth::Actor,
     clock,
     error::{ApiErr, ApiResult},
     state::AppState,
@@ -25,13 +23,13 @@ pub async fn record(
     state: &AppState,
     event: &'static str,
     ok: bool,
-    ip: IpAddr,
+    who: Actor,
     connection_name: Option<String>,
     target: Option<String>,
 ) {
     let result = state
         .store
-        .call(move |conn| insert(conn, event, ok, &ip.to_string(), connection_name.as_deref(), target.as_deref()))
+        .call(move |conn| insert(conn, event, ok, &who.ip.to_string(), connection_name.as_deref(), target.as_deref()))
         .await;
     if let Err(error) = result {
         eprintln!("稽核紀錄寫入失敗（{event}）：{error}");

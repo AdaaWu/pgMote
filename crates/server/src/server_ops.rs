@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     audit,
-    auth::{ClientIp, Owner},
+    auth::{Actor, Owner},
     connections,
     error::{ApiErr, ApiJson, ApiResult},
     state::AppState,
@@ -64,14 +64,14 @@ pub async fn status(
 pub async fn reload(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(lid): Path<String>,
 ) -> ApiResult<Json<Done>> {
     let link = state.links.get(&owner, &lid)?;
     let client = link.default_client().await?;
     let result = client.query_one("SELECT pg_catalog.pg_reload_conf()", &[]).await;
     let ok = result.as_ref().map(|r| r.get::<_, bool>(0)).unwrap_or(false);
-    audit::record(&state, "server.reloaded", ok, ip, Some(link.info.name.clone()), None).await;
+    audit::record(&state, "server.reloaded", ok, who, Some(link.info.name.clone()), None).await;
     result.map_err(|e| ApiErr::pg(&e))?;
     Ok(Json(Done { ok }))
 }
@@ -89,7 +89,7 @@ pub struct RestorePoint {
 pub async fn restore_point(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(lid): Path<String>,
     ApiJson(request): ApiJson<RestorePointRequest>,
 ) -> ApiResult<Json<RestorePoint>> {
@@ -100,7 +100,7 @@ pub async fn restore_point(
     let link = state.links.get(&owner, &lid)?;
     let client = link.default_client().await?;
     let result = client.query_one("SELECT pg_catalog.pg_create_restore_point($1)::text", &[&name]).await;
-    audit::record(&state, "server.restore_point", result.is_ok(), ip, Some(link.info.name.clone()), Some(name)).await;
+    audit::record(&state, "server.restore_point", result.is_ok(), who, Some(link.info.name.clone()), Some(name)).await;
     let lsn: String = result.map_err(|e| ApiErr::pg(&e))?.get(0);
     Ok(Json(RestorePoint { lsn }))
 }
@@ -113,7 +113,7 @@ pub struct ReplayRequest {
 pub async fn replay(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(lid): Path<String>,
     ApiJson(request): ApiJson<ReplayRequest>,
 ) -> ApiResult<Json<Done>> {
@@ -127,7 +127,7 @@ pub async fn replay(
     let sql = if request.paused { "SELECT pg_catalog.pg_wal_replay_pause()" } else { "SELECT pg_catalog.pg_wal_replay_resume()" };
     let result = client.execute(sql, &[]).await;
     let action = if request.paused { "暫停" } else { "恢復" };
-    audit::record(&state, "server.replay", result.is_ok(), ip, Some(link.info.name.clone()), Some(action.into())).await;
+    audit::record(&state, "server.replay", result.is_ok(), who, Some(link.info.name.clone()), Some(action.into())).await;
     result.map_err(|e| ApiErr::pg(&e))?;
     Ok(Json(Done { ok: true }))
 }
@@ -145,7 +145,7 @@ pub struct PasswordChanged {
 pub async fn password(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(lid): Path<String>,
     ApiJson(request): ApiJson<PasswordRequest>,
 ) -> ApiResult<Json<PasswordChanged>> {
@@ -159,7 +159,7 @@ pub async fn password(
     let result = client.execute(sql.as_str(), &[]).await;
     drop(client);
     let role = link.params.username.clone();
-    audit::record(&state, "server.password_changed", result.is_ok(), ip, Some(link.info.name.clone()), Some(role.clone()))
+    audit::record(&state, "server.password_changed", result.is_ok(), who, Some(link.info.name.clone()), Some(role.clone()))
         .await;
     result.map_err(|e| ApiErr::pg(&e))?;
     let saved = match link.info.connection_id {

@@ -24,7 +24,7 @@ use tokio::sync::Mutex;
 
 use crate::{
     audit,
-    auth::{ClientIp, Owner},
+    auth::{Actor, Owner},
     crypto,
     error::{ApiErr, ApiJson, ApiResult, Fields},
     links::Link,
@@ -203,7 +203,7 @@ fn apply_failed(stage: &str, message: &str, restored: bool, details: Vec<String>
 pub async fn apply_rules(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(lid): Path<String>,
     ApiJson(request): ApiJson<HbaApplyRequest>,
 ) -> ApiResult<Json<HbaApplied>> {
@@ -292,6 +292,6 @@ pub async fn apply_rules(
             (false, stage.to_owned(), Err(err))
         }
     };
-    audit::record(&state, "hba.applied", ok, ip, Some(link.info.name.clone()), Some(target)).await;
+    audit::record(&state, "hba.applied", ok, who, Some(link.info.name.clone()), Some(target)).await;
     response.map(Json)
 }

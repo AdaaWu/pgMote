@@ -14,7 +14,7 @@ use pgmote_shared::{CreateApplied, CreatePreview, CreateRequest};
 
 use crate::{
     audit,
-    auth::{ClientIp, Owner},
+    auth::{Actor, Owner},
     error::{ApiErr, ApiJson, ApiResult, Fields},
     state::AppState,
 };
@@ -109,7 +109,7 @@ pub async fn preview(
 pub async fn apply(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path((lid, db)): Path<(String, String)>,
     ApiJson(request): ApiJson<CreateRequest>,
 ) -> ApiResult<Json<CreateApplied>> {
@@ -122,7 +122,7 @@ pub async fn apply(
     let result = client.execute(sql.as_str(), &[]).await;
     drop(client);
     let target = format!("{} {qualified_name}", request.kind);
-    audit::record(&state, "ddl.created", result.is_ok(), ip, Some(link.info.name.clone()), Some(target)).await;
+    audit::record(&state, "ddl.created", result.is_ok(), who, Some(link.info.name.clone()), Some(target)).await;
     result.map_err(|e| ApiErr::pg(&e))?;
 
     Ok(Json(CreateApplied { sql, kind: request.kind, qualified_name }))

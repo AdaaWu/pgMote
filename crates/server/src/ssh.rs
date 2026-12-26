@@ -21,7 +21,7 @@ use zeroize::Zeroize;
 
 use crate::{
     audit,
-    auth::ClientIp,
+    auth::Actor,
     clock,
     crypto::{self, Key},
     error::{ApiErr, ApiJson, ApiResult, Fields},
@@ -203,7 +203,7 @@ fn non_empty(value: Option<String>) -> Option<String> {
 
 pub async fn put(
     State(state): State<AppState>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(id): Path<i64>,
     ApiJson(input): ApiJson<SshInput>,
 ) -> ApiResult<Json<SshInfo>> {
@@ -288,13 +288,13 @@ pub async fn put(
         .await?;
 
     let profile = load(&state, id).await?.ok_or_else(ApiErr::not_found)?;
-    audit::record(&state, "ssh.profile_changed", true, ip, Some(conn_name), Some("儲存".into())).await;
+    audit::record(&state, "ssh.profile_changed", true, who, Some(conn_name), Some("儲存".into())).await;
     Ok(Json(info(&profile)))
 }
 
 pub async fn delete(
     State(state): State<AppState>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Done>> {
     let (conn_name, _) = connection_row(&state, id).await?;
@@ -302,7 +302,7 @@ pub async fn delete(
     if removed == 0 {
         return Err(ApiErr::not_found());
     }
-    audit::record(&state, "ssh.profile_changed", true, ip, Some(conn_name), Some("刪除".into())).await;
+    audit::record(&state, "ssh.profile_changed", true, who, Some(conn_name), Some("刪除".into())).await;
     Ok(Json(Done { ok: true }))
 }
 
@@ -328,7 +328,7 @@ impl SshErr {
     }
 
     /// 轉成 API 錯誤，主機金鑰不符時寫稽核
-    pub async fn into_api(self, state: &AppState, ip: std::net::IpAddr, name: &str) -> ApiErr {
+    pub async fn into_api(self, state: &AppState, who: Actor, name: &str) -> ApiErr {
         match self {
             SshErr::Unknown { fingerprint } => {
                 let mut error = ApiErr::new(StatusCode::CONFLICT, "ssh_host_unknown", "尚未確認這台主機的金鑰指紋");
@@ -336,7 +336,7 @@ impl SshErr {
                 error
             }
             SshErr::Changed { old, new } => {
-                audit::record(state, "ssh.host_mismatch", false, ip, Some(name.to_owned()), Some(new.clone())).await;
+                audit::record(state, "ssh.host_mismatch", false, who, Some(name.to_owned()), Some(new.clone())).await;
                 let mut error = ApiErr::new(
                     StatusCode::CONFLICT,
                     "ssh_host_changed",
@@ -475,12 +475,16 @@ pub async fn open(db_host: &str, profile: &Profile) -> Result<Conn, SshErr> {
     }
 }
 
-pub async fn probe(State(state): State<AppState>, Path(id): Path<i64>) -> ApiResult<Json<Probe>> {
-    let (_, db_host) = connection_row(&state, id).await?;
+pub async fn probe(
+    State(state): State<AppState>,
+    Extension(who): Extension<Actor>,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Probe>> {
+    let (name, db_host) = connection_row(&state, id).await?;
     let profile = load(&state, id).await?.ok_or_else(ApiErr::not_found)?;
     let (fingerprint, key_type) = match probe_host(profile.target_host(&db_host), profile.port).await {
         Ok(seen) => seen,
-        Err(e) => return Err(e.into_api(&state, std::net::Ipv4Addr::LOCALHOST.into(), "").await),
+        Err(e) => return Err(e.into_api(&state, who, &name).await),
     };
     let trusted = profile.fingerprint.as_deref() == Some(fingerprint.as_str());
     Ok(Json(Probe { fingerprint, key_type, trusted }))
@@ -488,7 +492,7 @@ pub async fn probe(State(state): State<AppState>, Path(id): Path<i64>) -> ApiRes
 
 pub async fn trust(
     State(state): State<AppState>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(id): Path<i64>,
     ApiJson(request): ApiJson<TrustRequest>,
 ) -> ApiResult<Json<Done>> {
@@ -504,7 +508,7 @@ pub async fn trust(
     // 重新取得主機目前的金鑰，必須等於使用者看到並確認的指紋
     let (fingerprint, _) = match probe_host(profile.target_host(&db_host), profile.port).await {
         Ok(seen) => seen,
-        Err(e) => return Err(e.into_api(&state, ip, &name).await),
+        Err(e) => return Err(e.into_api(&state, who, &name).await),
     };
     if fingerprint != request.fingerprint {
         return Err(ApiErr::new(StatusCode::CONFLICT, "ssh_probe_mismatch", "主機目前的金鑰與你確認的指紋不同，請重新探測"));
@@ -519,6 +523,6 @@ pub async fn trust(
             )
         })
         .await?;
-    audit::record(&state, "ssh.host_trusted", true, ip, Some(name), Some(fingerprint)).await;
+    audit::record(&state, "ssh.host_trusted", true, who, Some(name), Some(fingerprint)).await;
     Ok(Json(Done { ok: true }))
 }

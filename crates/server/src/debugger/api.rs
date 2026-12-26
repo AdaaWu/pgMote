@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use super::{Rejected, Start, StartKind};
 use crate::{
-    auth::{ClientIp, Owner},
+    auth::{Actor, Owner},
     error::{ApiErr, ApiJson, ApiResult},
     jobs,
     state::AppState,
@@ -80,7 +80,7 @@ pub async fn status(
 pub async fn open(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path((lid, db)): Path<(String, String)>,
     ApiJson(request): ApiJson<DebugOpen>,
 ) -> ApiResult<(StatusCode, Json<DebugInfo>)> {
@@ -149,7 +149,7 @@ pub async fn open(
     let detail = format!("{}（{mode}）", info.signature);
     let start = Start { owner, link_name: link.info.name.clone(), function: info.signature, proxy, kind };
     let session = state.debuggers.start(start).ok_or_else(limit)?;
-    crate::audit::record(&state, "debug.started", true, ip, Some(session.link_name().to_owned()), Some(detail)).await;
+    crate::audit::record(&state, "debug.started", true, who, Some(session.link_name().to_owned()), Some(detail)).await;
     Ok((StatusCode::CREATED, Json(session.info())))
 }
 
@@ -177,7 +177,7 @@ pub async fn state(
 pub async fn command(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(id): Path<String>,
     ApiJson(request): ApiJson<DebugCommand>,
 ) -> ApiResult<Json<Empty>> {
@@ -190,7 +190,7 @@ pub async fn command(
         DebugAction::Stop => {
             session.shutdown("已停止除錯").await;
             let detail = Some(session.function().to_owned());
-            crate::audit::record(&state, "debug.stopped", true, ip, Some(session.link_name().to_owned()), detail).await;
+            crate::audit::record(&state, "debug.stopped", true, who, Some(session.link_name().to_owned()), detail).await;
         }
         DebugAction::ToggleBreakpoint => {
             let oid = request.oid.ok_or_else(|| ApiErr::field("oid", "必須提供 oid"))?;
@@ -214,12 +214,12 @@ pub async fn command(
 pub async fn close(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Empty>> {
     let session = state.debuggers.remove(&owner, &id).ok_or_else(ApiErr::not_found)?;
     session.shutdown("已結束除錯").await;
     let detail = Some(session.function().to_owned());
-    crate::audit::record(&state, "debug.stopped", true, ip, Some(session.link_name().to_owned()), detail).await;
+    crate::audit::record(&state, "debug.stopped", true, who, Some(session.link_name().to_owned()), detail).await;
     Ok(Json(Empty {}))
 }

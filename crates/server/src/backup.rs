@@ -27,7 +27,7 @@ use tokio::{
 
 use crate::{
     audit,
-    auth::{ClientIp, Owner},
+    auth::{Actor, Owner},
     clock,
     config::Config,
     error::{ApiErr, ApiJson, ApiResult},
@@ -495,7 +495,7 @@ fn start_job(state: &AppState, owner: [u8; 32], kind: &'static str, title: Strin
 pub async fn backup(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(lid): Path<String>,
     ApiJson(request): ApiJson<BackupRequest>,
 ) -> ApiResult<(StatusCode, Json<JobInfo>)> {
@@ -642,7 +642,7 @@ pub async fn backup(
         }
         let ok = result.is_ok();
         job.finish(result.map(|_| format!("已寫入 {file_name}")));
-        audit::record(&state, "backup.created", ok, ip, Some(link_name), Some(format!("{} {file_name}", request.scope))).await;
+        audit::record(&state, "backup.created", ok, who, Some(link_name), Some(format!("{} {file_name}", request.scope))).await;
     });
     Ok((StatusCode::ACCEPTED, Json(info)))
 }
@@ -650,7 +650,7 @@ pub async fn backup(
 pub async fn restore(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(lid): Path<String>,
     ApiJson(request): ApiJson<RestoreRequest>,
 ) -> ApiResult<(StatusCode, Json<JobInfo>)> {
@@ -771,7 +771,7 @@ pub async fn restore(
         }
         let ok = result.is_ok();
         job.finish(result.map(|_| format!("已還原到 {database}")));
-        audit::record(&state, "backup.restored", ok, ip, Some(link_name), Some(format!("{name} → {database}"))).await;
+        audit::record(&state, "backup.restored", ok, who, Some(link_name), Some(format!("{name} → {database}"))).await;
     });
     Ok((StatusCode::ACCEPTED, Json(info)))
 }
@@ -827,7 +827,7 @@ fn tokio_util_stream(file: tokio::fs::File) -> impl futures_util::Stream<Item = 
 
 pub async fn remove(
     State(state): State<AppState>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(name): Path<String>,
 ) -> ApiResult<Json<Empty>> {
     let name = name_ok(&name)?.to_owned();
@@ -836,7 +836,7 @@ pub async fn remove(
         return Err(ApiErr::not_found());
     }
     let result = std::fs::remove_file(&path);
-    audit::record(&state, "backup.deleted", result.is_ok(), ip, None, Some(name)).await;
+    audit::record(&state, "backup.deleted", result.is_ok(), who, None, Some(name)).await;
     result.map_err(ApiErr::internal)?;
     Ok(Json(Empty {}))
 }

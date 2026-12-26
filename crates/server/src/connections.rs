@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     audit,
-    auth::ClientIp,
+    auth::Actor,
     clock,
     crypto::{self, Key},
     error::{ApiErr, ApiJson, ApiResult, Fields},
@@ -267,7 +267,7 @@ pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Items<Connect
 
 pub async fn create(
     State(state): State<AppState>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     ApiJson(input): ApiJson<ConnectionInput>,
 ) -> ApiResult<(StatusCode, Json<ConnectionInfo>)> {
     let input = normalize(input);
@@ -322,13 +322,13 @@ pub async fn create(
         .await
         .map_err(name_conflict)?;
 
-    audit::record(&state, "connection.created", true, ip, Some(name), None).await;
+    audit::record(&state, "connection.created", true, who, Some(name), None).await;
     Ok((StatusCode::CREATED, Json(info)))
 }
 
 pub async fn update(
     State(state): State<AppState>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(id): Path<i64>,
     ApiJson(input): ApiJson<ConnectionInput>,
 ) -> ApiResult<Json<ConnectionInfo>> {
@@ -412,13 +412,13 @@ pub async fn update(
         .map_err(name_conflict)?
         .ok_or_else(ApiErr::not_found)?;
 
-    audit::record(&state, "connection.updated", true, ip, Some(name), Some(changed.join(","))).await;
+    audit::record(&state, "connection.updated", true, who, Some(name), Some(changed.join(","))).await;
     Ok(Json(info))
 }
 
 pub async fn delete(
     State(state): State<AppState>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<IdResponse<i64>>> {
     let name = state
@@ -432,7 +432,7 @@ pub async fn delete(
         .ok_or_else(ApiErr::not_found)?;
 
     state.close_links_of_connection(id);
-    audit::record(&state, "connection.deleted", true, ip, Some(name), None).await;
+    audit::record(&state, "connection.deleted", true, who, Some(name), None).await;
     Ok(Json(IdResponse { id }))
 }
 
@@ -628,17 +628,17 @@ pub async fn resolve_stored(state: &AppState, id: i64, given: Option<String>) ->
 }
 
 /// 走 SSH 通道的連線先登入 SSH，主機金鑰與帳密的問題在這裡回報
-pub async fn prepare_tunnel(state: &AppState, resolved: &Resolved, ip: std::net::IpAddr) -> ApiResult<()> {
+pub async fn prepare_tunnel(state: &AppState, resolved: &Resolved, who: Actor) -> ApiResult<()> {
     let Some(tunnel) = &resolved.tunnel else { return Ok(()) };
     match tunnel.ready().await {
         Ok(()) => Ok(()),
-        Err(e) => Err(e.into_api(state, ip, &resolved.name).await),
+        Err(e) => Err(e.into_api(state, who, &resolved.name).await),
     }
 }
 
 pub async fn test(
     State(state): State<AppState>,
-    Extension(ClientIp(ip)): Extension<ClientIp>,
+    Extension(who): Extension<Actor>,
     ApiJson(request): ApiJson<TestRequest>,
 ) -> ApiResult<Json<TestResult>> {
     let resolved = match (request.connection_id, request.params) {
@@ -647,7 +647,7 @@ pub async fn test(
         (None, Some(params)) => resolve_input(params, false).await?,
         (None, None) => return Err(ApiErr::field("connection_id", "connection_id 與 params 至少要提供一個")),
     };
-    prepare_tunnel(&state, &resolved, ip).await?;
+    prepare_tunnel(&state, &resolved, who).await?;
 
     let result = match connect::connect(&resolved.params).await {
         Ok(connected) => TestResult {
