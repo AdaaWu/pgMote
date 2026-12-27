@@ -87,6 +87,16 @@ jobs:
           cp "$src" "out/${{ matrix.name }}"
       - name: 體積檢查
         run: scripts/check-size.sh "out/${{ matrix.name }}" 30
+      - name: 啟動檢查
+        if: matrix.target != 'aarch64-unknown-linux-gnu'
+        run: |
+          PGMOTE_DATA_DIR="$PWD/start-check" "out/${{ matrix.name }}" > start.log 2>&1 &
+          for _ in $(seq 30); do
+            curl -fsS http://127.0.0.1:8432/api/health && exit 0
+            sleep 1
+          done
+          cat start.log
+          exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
