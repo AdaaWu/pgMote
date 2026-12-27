@@ -49,7 +49,7 @@ docker logs pgmote   # 看設定碼
 - 資料目錄：macOS 為 `~/Library/Application Support/pgmote`，Linux 為 `~/.local/share/pgmote`，Windows 為 `%APPDATA%\pgmote`；可用 `PGMOTE_DATA_DIR` 改。
 - `bind`：監聽位址，預設 `127.0.0.1:8432`。監聽非本機位址時必須啟用 TLS。
 - `[tls] mode`：`off`、`self_signed`（首次啟動自動產生自簽憑證）或 `files`（搭配 `cert_file`、`key_file`）。
-- `[tools] bin_dir`：備份還原用的 `pg_dump`、`pg_restore`、`psql` 所在目錄；空白時自動偵測。
+- `[tools] bin_dir`：備份還原用的 `pg_dump`、`pg_restore`、`psql` 所在目錄；空白時自動偵測。還原要 14.25、15.20、16.16、17.12、18.7 以上或 19，更舊的有安全漏洞，pgMote 不使用。
 - `[files] quota`：每個帳號的檔案空間上限，預設 `50GiB`。
 - `[auth] require_mfa`：設為 `true` 時每個帳號都要啟用兩階段驗證，預設 `false`。
 
