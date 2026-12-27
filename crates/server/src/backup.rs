@@ -342,6 +342,7 @@ async fn send_script(job: &Arc<Job>, script: Script, stdin: &mut ChildStdin) -> 
 }
 
 /// 先請工具自己停，它會連子程序一起結束並取消資料庫端的語句；不理會就強制結束
+#[cfg(unix)]
 async fn stop(child: &mut Child) {
     let Some(pid) = child.id() else { return };
     // SAFETY: 還沒回收，pid 不會被重用；負號表示整個程序群組
@@ -353,6 +354,12 @@ async fn stop(child: &mut Child) {
     }
 }
 
+/// 這些系統沒有程序群組，直接結束工具
+#[cfg(not(unix))]
+async fn stop(child: &mut Child) {
+    let _ = child.kill().await;
+}
+
 async fn cancelled(notify: &Notify) -> String {
     notify.notified().await;
     "已終止".into()
@@ -360,6 +367,7 @@ async fn cancelled(notify: &Notify) -> String {
 
 /// 執行工具：stderr 與 stdout 逐行寫進輸出，`halt` 有結果就中止；有 SQL 內容就從標準輸入送
 async fn run_tool(job: &Arc<Job>, halt: impl Future<Output = String>, mut command: Command, script: Option<Script>) -> Result<(), String> {
+    #[cfg(unix)]
     command.process_group(0);
     command.stdin(if script.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let mut child = command.spawn().map_err(|e| format!("無法啟動工具：{e}"))?;
