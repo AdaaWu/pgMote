@@ -95,6 +95,11 @@ fn open_link(ws: Ws, dialog: RwSignal<Dialog>, connection: ConnectionInfo, typed
 }
 
 /// 點連線：還沒開就開啟，已經開啟就看它的總覽
+/// 和樣式表的窄螢幕寬度一致
+fn narrow() -> bool {
+    window().inner_width().ok().and_then(|width| width.as_f64()).is_some_and(|width| width <= 700.0)
+}
+
 pub fn activate(ws: Ws, dialog: RwSignal<Dialog>, connection: ConnectionInfo) {
     match link_of(ws, connection.id) {
         Some(link) => ws.show_overview(&link),
@@ -287,13 +292,24 @@ pub fn Sidebar() -> impl IntoView {
         moving.remove();
         released.remove();
     });
-    if let Some(open) = load_flag(OPEN_KEY) {
+    if !narrow()
+        && let Some(open) = load_flag(OPEN_KEY)
+    {
         ws.sidebar.set(open);
     }
     let toggle = move |_| {
         ws.sidebar.update(|open| *open = !*open);
-        save_flag(OPEN_KEY, ws.sidebar.get_untracked());
+        if !narrow() {
+            save_flag(OPEN_KEY, ws.sidebar.get_untracked());
+        }
     };
+    // 窄螢幕的側欄蓋在內容上，換了內容就收起
+    Effect::new(move |before: Option<()>| {
+        ws.active.track();
+        if before.is_some() && narrow() {
+            ws.sidebar.set(false);
+        }
+    });
 
     view! {
         <div class="side-strip" class:hidden=move || ws.sidebar.get()>
@@ -301,6 +317,7 @@ pub fn Sidebar() -> impl IntoView {
                 <Icon name="expand" />
             </button>
         </div>
+        <div class="side-cover" class:hidden=move || !ws.sidebar.get() on:click=move |_| ws.sidebar.set(false)></div>
         <aside
             node_ref=aside
             class="sidebar"

@@ -1159,6 +1159,10 @@ table.data tr:last-child td {
   user-select: none;
 }
 
+.side-cover {
+  display: none;
+}
+
 .side-scroll {
   position: relative;
   flex: 1;
@@ -5403,5 +5407,69 @@ table.data td.clip {
   .time-label {
     display: flex;
     gap: 10px;
+  }
+}
+
+@media (max-width: 700px) {
+  .topbar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 8px;
+    padding: 0 10px;
+  }
+
+  .topbar .wordmark,
+  .top-search kbd {
+    display: none;
+  }
+
+  .workspace {
+    position: relative;
+  }
+
+  .sidebar {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 30;
+    max-width: calc(100% - 40px);
+  }
+
+  .side-cover {
+    position: absolute;
+    inset: 0;
+    z-index: 29;
+    display: block;
+    background: rgb(20 16 40 / 45%);
+  }
+  /* 編輯器與結果各留最小高度，整頁一起捲 */
+  .sql-tab {
+    grid-template-rows: auto 220px minmax(420px, 1fr);
+    overflow: auto;
+  }
+
+  .sql-tab.with-ai {
+    grid-template-rows: auto auto 220px minmax(420px, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .sql-tab.with-ai > .ai-side {
+    grid-row: 2;
+    grid-column: 1;
+    max-height: 70vh;
+  }
+
+  .geo-body {
+    flex: none;
+    flex-direction: column;
+  }
+
+  .geo-canvas {
+    flex: none;
+    height: 260px;
+  }
+
+  .geo-details {
+    width: auto;
   }
 }
