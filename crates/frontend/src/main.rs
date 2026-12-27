@@ -17,6 +17,7 @@ mod pages;
 mod prefs;
 mod tour;
 mod proto;
+mod qr;
 mod ui;
 mod workspace;
 

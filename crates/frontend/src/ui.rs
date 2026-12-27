@@ -77,6 +77,7 @@ pub fn field_label(field: &str) -> String {
         "connect_timeout" => t("連線逾時（秒）"),
         "role" | "role_id" => t("角色"),
         "display_name" => t("顯示名稱"),
+        "email" => t("信箱"),
         "transfer_to" => t("接收連線與檔案的帳號"),
         "permissions" => t("權限"),
         "params" => t("參數"),
