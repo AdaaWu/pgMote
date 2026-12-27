@@ -75,7 +75,7 @@ const OPS: TourDef = TourDef {
         Step { target: "ops-panel", title: "操作分頁", body: "左邊依用途分組：「欄位」「建立」「修改」「維護」「進階」「危險操作」，點一項，右邊就出現它的表單。", act: Act::Click(OBJECT_OPS_TAB) },
         Step { target: "ops-alter", title: "改名、擁有者、刪除", body: "「修改」區有「改名」「變更擁有者」「註解」。刪除這類無法復原的動作放在最下面的「危險操作」，用紅字標示。", act: Act::None },
         Step { target: "ops-maintain", title: "維護", body: "「維護」區有「VACUUM 清理」「ANALYZE 更新統計」「REINDEX 重建索引」等；這幾項在背景執行，進度到背景程序頁看。", act: Act::None },
-        Step { target: "ops-preview", title: "先預覽再執行", body: "填好欄位按「預覽語句」，先看到實際要跑的 SQL，確認後才出現「確認並執行」；結果會寫入稽核紀錄。", act: Act::None },
+        Step { target: "ops-preview", title: "先預覽再執行", body: "填好欄位就會列出實際要跑的 SQL，按「確認並執行」才送出；刪除類的操作要自己按「預覽語句」。結果會寫入稽核紀錄。", act: Act::None },
     ],
 };
 
@@ -143,10 +143,10 @@ const CREATE: TourDef = TourDef {
     trigger: Trigger::Seen("[data-tour=\"create-view\"]"),
     steps: &[
         Step { target: "create-kinds", title: "開啟建立頁", body: "點連線下的「建立」，在目前展開的資料庫建立物件；上方切換要建立的種類。", act: Act::Click("[data-tour-node=\"link-create\"]") },
-        Step { target: "create-columns", title: "建立資料表", body: "選 schema、填名稱，在表格設定每個欄位的名稱、型別、可為 NULL、預設值、主鍵與自動編號，「新增欄位」可加欄。", act: Act::Click("[data-tour-node=\"create-kind-table\"]") },
+        Step { target: "create-columns", title: "建立資料表", body: "選 schema、填名稱，在表格設定每個欄位的名稱、型別、可為 NULL、預設值、主鍵與自動編號；最後一列填了名稱就會多出下一列。", act: Act::Click("[data-tour-node=\"create-kind-table\"]") },
         Step { target: "create-index-cols", title: "建立索引", body: "選資料表後依點選順序挑欄位，可設唯一、不鎖表建立與索引方法。", act: Act::Click("[data-tour-node=\"create-kind-index\"]") },
         Step { target: "create-schema-owner", title: "建立 Schema", body: "只要填名稱，擁有者可以不填。", act: Act::Click("[data-tour-node=\"create-kind-schema\"]") },
-        Step { target: "create-preview", title: "先預覽再建立", body: "按「預覽語句」先看 SQL，確認後按「確認並建立」；建好後左側清單會自己更新。", act: Act::None },
+        Step { target: "create-preview", title: "先預覽再建立", body: "填好就會列出 SQL，確認後按「確認並建立」；建好後左側清單會自己更新。", act: Act::None },
     ],
 };
 
@@ -158,7 +158,7 @@ const ACCESS: TourDef = TourDef {
     steps: &[
         Step { target: "wizard-form", title: "新增使用者", body: "點連線下的「使用者」，填使用者名稱、密碼（可「重新產生」）、資料庫與權限（唯讀、讀寫、全部）。", act: Act::Click("[data-tour-node=\"link-wizard\"]") },
         Step { target: "wizard-cidr", title: "來源網段", body: "填允許連入的位址範圍，單一主機用 /32，再選認證方式；可勾「只允許加密連線」。", act: Act::None },
-        Step { target: "wizard-preview", title: "預覽語句", body: "「預覽語句」列出要執行的建使用者與授權語句，確認後在同一個交易內執行，也會產生要加進存取規則檔的規則行。", act: Act::None },
+        Step { target: "wizard-preview", title: "預覽語句", body: "填好就會列出要執行的建使用者與授權語句，確認後在同一個交易內執行，也會產生要加進存取規則檔的規則行。", act: Act::None },
         Step { target: "hba-view", title: "存取規則檢視", body: "點連線下的「規則」，依檔案順序唯讀列出規則，並標示被前面規則遮蔽或有錯誤的行。", act: Act::Click("[data-tour-node=\"link-hba\"]") },
         Step { target: "hba-view", title: "套用規則檔", body: "pgMote 與資料庫在同一台主機時才有「編輯規則檔」；預覽差異後套用，會先備份、驗證並重新載入，失敗自動還原。", act: Act::None },
     ],

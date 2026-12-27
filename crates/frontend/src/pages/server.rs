@@ -14,7 +14,7 @@ use crate::{
         scheduler::SchedulerPanel,
         server_ops::ServerOpsPanel,
     },
-    ui::{ErrorBox, NeedLink},
+    ui::{ErrorBox, NeedLink, focused},
     workspace::Ws,
 };
 
@@ -32,7 +32,7 @@ fn link_picker(links: RwSignal<Vec<LinkInfo>>, link: RwSignal<String>) -> impl I
         <label class="field">
             <span>{t("連線")}</span>
             <select prop:value=move || link.get() on:change=move |e| link.set(event_target_value(&e))>
-                {move || links.get().into_iter().map(|l| view! { <option value=l.id.clone()>{l.name.clone()}</option> }).collect_view()}
+                {move || links.get().into_iter().map(|l| view! { <option value=l.id.clone() selected=link.get_untracked() == l.id>{l.name.clone()}</option> }).collect_view()}
             </select>
         </label>
     }
@@ -178,27 +178,36 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
             .collect::<Vec<_>>()
     };
 
+    // 變更清單一動就重新預覽；只採用最後一次的結果
+    let ticket = StoredValue::new(0u32);
+    let preview = move || {
+        plan.set(None);
+        error.set(None);
+        notice.set(None);
+        let serial = ticket.get_value() + 1;
+        ticket.set_value(serial);
+        let request = SettingsRequest { changes: pending.get_untracked() };
+        if request.changes.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            let found = api::post::<_, SettingsPlan>(&format!("{}/preview", base.get_value()), &request).await;
+            if ticket.try_get_value() != Some(serial) {
+                return;
+            }
+            match found {
+                Ok(found) => plan.set(Some(found)),
+                Err(e) => error.set(Some(e)),
+            }
+        });
+    };
     let queue = move |change: SettingChange| {
         pending.update(|list| {
             list.retain(|c| c.name != change.name);
             list.push(change);
         });
-        plan.set(None);
         editing.set(None);
-    };
-
-    let do_preview = move |_| {
-        error.set(None);
-        notice.set(None);
-        let request = SettingsRequest { changes: pending.get_untracked() };
-        busy.set(true);
-        spawn_local(async move {
-            match api::post::<_, SettingsPlan>(&format!("{}/preview", base.get_value()), &request).await {
-                Ok(found) => plan.set(Some(found)),
-                Err(e) => error.set(Some(e)),
-            }
-            busy.set(false);
-        });
+        preview();
     };
     let do_apply = move |_| {
         error.set(None);
@@ -228,6 +237,7 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
             <div class="actions left" data-tour="srv-set-search">
                 <input
                     class="search-wide"
+                    node_ref=focused()
                     placeholder=t("搜尋名稱、分類或說明")
                     prop:value=move || search.get()
                     on:input=move |e| search.set(event_target_value(&e))
@@ -257,7 +267,7 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
                                             " "
                                             <button class="btn small" on:click=move |_| {
                                                 pending.update(|list| list.retain(|x| x.name != name));
-                                                plan.set(None);
+                                                preview();
                                             }>{t("移除")}</button>
                                         </li>
                                     }
@@ -265,9 +275,6 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
                                 .collect_view()
                         }}
                     </ul>
-                    <div class="actions">
-                        <button class="btn" disabled=move || busy.get() on:click=do_preview>{t("預覽語句")}</button>
-                    </div>
                     {move || {
                         plan.get().map(|found| {
                             view! {
@@ -289,7 +296,7 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
                     let reset_name = item.name.clone();
                     let input = match item.vartype.as_str() {
                         "bool" => view! {
-                            <select prop:value=move || value.get() on:change=move |e| value.set(event_target_value(&e))>
+                            <select node_ref=focused() prop:value=move || value.get() on:change=move |e| value.set(event_target_value(&e))>
                                 <option value="on">"on"</option>
                                 <option value="off">"off"</option>
                             </select>
@@ -298,14 +305,14 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
                         "enum" => {
                             let options = item.enumvals.clone();
                             view! {
-                                <select prop:value=move || value.get() on:change=move |e| value.set(event_target_value(&e))>
+                                <select node_ref=focused() prop:value=move || value.get() on:change=move |e| value.set(event_target_value(&e))>
                                     {options.into_iter().map(|v| view! { <option value=v.clone()>{v.clone()}</option> }).collect_view()}
                                 </select>
                             }
                             .into_any()
                         }
                         _ => view! {
-                            <input class="mono" prop:value=move || value.get() on:input=move |e| value.set(event_target_value(&e)) />
+                            <input node_ref=focused() class="mono" prop:value=move || value.get() on:input=move |e| value.set(event_target_value(&e)) />
                         }
                         .into_any(),
                     };
@@ -314,7 +321,13 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
                         _ => String::new(),
                     };
                     view! {
-                        <div class="op-form">
+                        <form
+                            class="op-form"
+                            on:submit=move |ev| {
+                                ev.prevent_default();
+                                queue(SettingChange { name: name.clone(), value: Some(value.get_untracked()) });
+                            }
+                        >
                             <h3 class="mono">{item.name.clone()}</h3>
                             <p class="muted small">{item.description.clone()}</p>
                             <p class="muted small">{tf("目前 {0} · 預設 {1}{2} · 來源 {3} {4}", &[&item.setting, &item.boot_value.clone().unwrap_or_default(), &item.unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default(), &item.source, &range])}</p>
@@ -323,11 +336,11 @@ fn SettingsPanel(link_id: String) -> impl IntoView {
                                 {input}
                             </label>
                             <div class="actions">
-                                <button class="btn" on:click=move |_| editing.set(None)>{t("取消")}</button>
-                                <button class="btn" on:click=move |_| queue(SettingChange { name: reset_name.clone(), value: None })>{t("恢復預設")}</button>
-                                <button class="btn primary" on:click=move |_| queue(SettingChange { name: name.clone(), value: Some(value.get_untracked()) })>{t("加入變更")}</button>
+                                <button type="button" class="btn" on:click=move |_| editing.set(None)>{t("取消")}</button>
+                                <button type="button" class="btn" on:click=move |_| queue(SettingChange { name: reset_name.clone(), value: None })>{t("恢復預設")}</button>
+                                <button type="submit" class="btn primary">{t("加入變更")}</button>
                             </div>
-                        </div>
+                        </form>
                     }
                 })
             }}

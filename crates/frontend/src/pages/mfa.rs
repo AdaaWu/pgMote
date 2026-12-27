@@ -14,7 +14,7 @@ use crate::{
     ctx::ctx,
     pages::auth::{AuthCard, logout},
     qr::Qr,
-    ui::{ErrorBox, Modal, copy_text, download},
+    ui::{ErrorBox, Modal, copy_text, download, focused},
 };
 
 /// 重新讀登入階段；設定或移除後可能要換頁
@@ -22,17 +22,6 @@ async fn refresh_state() {
     if let Ok(state) = api::get::<AuthState>("/api/auth/state").await {
         ctx().signed(state);
     }
-}
-
-/// 出現時就取得游標的輸入欄；換步驟時瀏覽器不會處理 autofocus
-fn focused() -> NodeRef<leptos::html::Input> {
-    let input = NodeRef::<leptos::html::Input>::new();
-    Effect::new(move |_| {
-        if let Some(input) = input.get() {
-            let _ = input.focus();
-        }
-    });
-    input
 }
 
 /// 6 位數字的驗證碼

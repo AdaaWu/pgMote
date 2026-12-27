@@ -6,7 +6,7 @@ use pgmote_shared::{ApiError, DdlApplied, DdlPreview, FieldError, JobInfo};
 use serde_json::{Map, Value};
 
 use super::{ObjectRef, Ws, create_view::TYPES};
-use crate::{api, ui::ErrorBox};
+use crate::{api, ui::{ErrorBox, when_settled}};
 use crate::icons::Icon;
 
 /// 欄位的輸入方式與送出格式
@@ -1699,23 +1699,44 @@ pub fn OpForm(
         let action = values.with_value(|v| action_json(op, v))?;
         Ok(serde_json::json!({ "target": place().1, "action": action }))
     };
+    // 表單改過就遞增，較早送出的預覽回來時丟棄
+    let version = StoredValue::new(0u32);
+    let run_preview = move |by_hand: bool| {
+        let body = match body() {
+            Ok(body) => body,
+            Err(e) if by_hand => return error.set(Some(e)),
+            Err(_) => return,
+        };
+        if by_hand {
+            busy.set(true);
+        }
+        let asked = version.get_value();
+        let url = url("preview");
+        spawn_local(async move {
+            let found = api::post::<_, DdlPreview>(&url, &body).await;
+            if by_hand {
+                busy.try_set(false);
+            }
+            if version.try_get_value() != Some(asked) {
+                return;
+            }
+            match found {
+                Ok(found) => {
+                    error.set(None);
+                    done.set(None);
+                    started.set(None);
+                    preview.set(Some(found));
+                }
+                Err(e) if by_hand => error.set(Some(e)),
+                Err(_) => {}
+            }
+        });
+    };
     let do_preview = move |_| {
         error.set(None);
         preview.set(None);
         done.set(None);
-        let body = match body() {
-            Ok(body) => body,
-            Err(e) => return error.set(Some(e)),
-        };
-        busy.set(true);
-        let url = url("preview");
-        spawn_local(async move {
-            match api::post::<_, DdlPreview>(&url, &body).await {
-                Ok(found) => preview.set(Some(found)),
-                Err(e) => error.set(Some(e)),
-            }
-            busy.set(false);
-        });
+        run_preview(true);
     };
     let do_apply = move |_| {
         error.set(None);
@@ -1761,10 +1782,16 @@ pub fn OpForm(
             .collect_view()
     };
     // 表單一改，舊的預覽就失效
+    let changed = move || values.with_value(|list| list.iter().for_each(|value| value.track()));
     Effect::new(move |_| {
-        values.with_value(|list| list.iter().for_each(|value| value.track()));
+        changed();
+        version.update_value(|n| *n += 1);
         preview.set(None);
     });
+    // 填好就直接看到語句；危險的操作與帶密碼的要自己按
+    if !op.danger && !op.fields.iter().any(|field| field.ty == Ty::Secret) {
+        when_settled(changed, move || run_preview(false));
+    }
 
     view! {
         <div class="op-form">

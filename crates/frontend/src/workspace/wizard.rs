@@ -10,7 +10,7 @@ use pgmote_shared::{
 
 use crate::{
     api,
-    ui::{ErrorBox, copy_text},
+    ui::{ErrorBox, copy_text, when_settled},
 };
 
 const PASSWORD_CHARS: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
@@ -228,24 +228,49 @@ pub fn WizardView(link_id: String, link_name: String, database: String) -> impl 
         preview.with(|p| p.as_ref().and_then(|(req, out)| (*req == request()).then(|| out.clone())))
     });
 
-    let run_preview = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
+    let ask_preview = move |by_hand: bool| {
         let body = request();
-        error.set(None);
-        applied.set(None);
-        busy.set(true);
+        if by_hand {
+            busy.set(true);
+        }
         spawn_local(async move {
             let url = format!("/api/links/{}/wizard/preview", api::enc(&link_id.get_value()));
-            match api::post::<_, WizardPreview>(&url, &body).await {
-                Ok(out) => preview.set(Some((body, out))),
-                Err(e) => {
-                    preview.set(None);
-                    error.set(Some(e));
-                }
+            let found = api::post::<_, WizardPreview>(&url, &body).await;
+            if by_hand {
+                busy.try_set(false);
             }
-            busy.set(false);
+            match found {
+                Ok(out) => {
+                    error.try_set(None);
+                    applied.try_set(None);
+                    preview.try_set(Some((body, out)));
+                }
+                Err(e) if by_hand => {
+                    preview.try_set(None);
+                    error.try_set(Some(e));
+                }
+                Err(_) => {}
+            }
         });
     };
+    let run_preview = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        error.set(None);
+        applied.set(None);
+        ask_preview(true);
+    };
+    // 兩個必填欄都有內容時，停手就直接看到語句
+    when_settled(
+        move || {
+            request();
+        },
+        move || {
+            let ready = untrack(request);
+            if !ready.username.is_empty() && !ready.source_cidr.is_empty() {
+                untrack(|| ask_preview(false));
+            }
+        },
+    );
     let run_apply = move |_| {
         let body = request();
         error.set(None);

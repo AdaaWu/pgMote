@@ -25,7 +25,7 @@ const SETTINGS: TourDef = TourDef {
         Step { target: "srv-set-search", title: "搜尋參數", body: "切到「參數」分頁，在搜尋框輸入名稱、分類或說明。勾「只看改過的」只留下你動過的參數。", act: Act::Click("[data-tour-tab=\"settings\"]") },
         Step { target: "srv-set-apply", title: "生效方式", body: "「重載生效」的參數改完重載就用得到，「需重啟」的要重啟伺服器才生效，「唯讀」不能改。", act: Act::None },
         Step { target: "srv-set-table", title: "修改或恢復預設", body: "點一列參數會開編輯區：「加入變更」記下新值，「恢復預設」把它還原。這時還沒寫進伺服器。", act: Act::None },
-        Step { target: "", title: "預覽後再套用", body: "變更會集中在「待套用的變更」，按「預覽語句」看實際會執行的內容，確認後才按「確認並套用」。導覽中不用真的套用。", act: Act::None },
+        Step { target: "", title: "預覽後再套用", body: "變更會集中在「待套用的變更」，並列出實際會執行的語句，確認後按「確認並套用」。導覽中不用真的套用。", act: Act::None },
     ],
 };
 

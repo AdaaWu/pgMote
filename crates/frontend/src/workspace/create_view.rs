@@ -15,7 +15,7 @@ use super::{
 use crate::{
     api,
     edb::{EdbCreate, is_edb},
-    ui::ErrorBox,
+    ui::{ErrorBox, when_settled},
 };
 
 pub const TYPES: [&str; 14] = [
@@ -95,6 +95,18 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
     let name = RwSignal::new(String::new());
     let next_id = StoredValue::new(1_usize);
     let columns = RwSignal::new(vec![ColumnForm::new(0, "id", "bigint", true)]);
+    // 最後一列固定留白，填了名稱就再長一列；新的一列歸元件持有，效果重跑時才不會被回收
+    let holder = StoredValue::new(Owner::current());
+    Effect::new(move |_| {
+        let full = columns.with(|list| list.last().is_none_or(|last| last.name.with(|name| !name.trim().is_empty())));
+        if full {
+            let id = next_id.get_value();
+            next_id.set_value(id + 1);
+            let blank = || ColumnForm::new(id, "", "text", false);
+            let blank = holder.with_value(|holder| holder.as_ref().map_or_else(blank, |holder| holder.with(blank)));
+            columns.update(|list| list.push(blank));
+        }
+    });
     let tables = RwSignal::new(Vec::<ObjectItem>::new());
     let table = RwSignal::new(String::new());
     let table_columns = RwSignal::new(Vec::<String>::new());
@@ -153,7 +165,11 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
         CreateRequest {
             schema: (kind != "schema").then(|| schema.get()),
             name: name.get(),
-            columns: if kind == "table" { columns.get().iter().map(ColumnForm::value).collect() } else { Vec::new() },
+            columns: if kind == "table" {
+                columns.get().iter().map(ColumnForm::value).filter(|column| !column.name.trim().is_empty()).collect()
+            } else {
+                Vec::new()
+            },
             table: (kind == "index").then(|| table.get()),
             index_columns: if kind == "index" { index_columns.get() } else { Vec::new() },
             unique: kind == "index" && unique.get(),
@@ -170,24 +186,56 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
         error.set(None);
     });
     // 表單一改，舊的預覽就失效
+    let by_form = move || matches!(kind.get().as_str(), "view" | "function" | "database") || is_edb(&kind.get());
+    // 較早送出的預覽回來時丟棄
+    let version = StoredValue::new(0u32);
     Effect::new(move |_| {
         request();
+        version.update_value(|n| *n += 1);
         preview.set(None);
     });
 
-    let do_preview = move |_| {
-        let body = request();
-        error.set(None);
-        created.set(None);
-        busy.set(true);
+    let run_preview = move |by_hand: bool| {
+        let body = untrack(request);
+        if by_hand {
+            busy.set(true);
+        }
+        let asked = version.get_value();
         spawn_local(async move {
-            match api::post::<_, CreatePreview>(&format!("{}/create/preview", base.get_value()), &body).await {
-                Ok(found) => preview.set(Some(found.sql)),
-                Err(e) => error.set(Some(e)),
+            let found = api::post::<_, CreatePreview>(&format!("{}/create/preview", base.get_value()), &body).await;
+            if by_hand {
+                busy.try_set(false);
             }
-            busy.set(false);
+            if version.try_get_value() != Some(asked) {
+                return;
+            }
+            match found {
+                Ok(found) => {
+                    error.set(None);
+                    created.set(None);
+                    preview.set(Some(found.sql));
+                }
+                Err(e) if by_hand => error.set(Some(e)),
+                Err(_) => {}
+            }
         });
     };
+    let do_preview = move |_| {
+        error.set(None);
+        created.set(None);
+        run_preview(true);
+    };
+    // 有名稱時，停手就直接看到語句
+    when_settled(
+        move || {
+            request();
+        },
+        move || {
+            if !untrack(|| name.with(|name| name.trim().is_empty()) || by_form()) {
+                run_preview(false);
+            }
+        },
+    );
     let do_apply = move |_| {
         let body = request();
         error.set(None);
@@ -213,7 +261,6 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
         let (oid, name) = picked.filter(|_| !in_database).unwrap_or_else(|| (0, db.clone()));
         ObjectRef { link_id, link_name, db, kind: if in_database { "database" } else { "schema" }.into(), oid, name }
     });
-    let by_form = move || matches!(kind.get().as_str(), "view" | "function" | "database") || is_edb(&kind.get());
     let epas = move || place.with_value(|(id, ..)| ws.links.with(|links| links.iter().any(|link| link.id == *id && link.epas)));
     let kind_button = move |value: &'static str, label: &'static str| {
         view! {
@@ -266,7 +313,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                                 tables
                                     .get()
                                     .into_iter()
-                                    .map(|t| view! { <option value=t.name.clone()>{t.name.clone()}</option> })
+                                    .map(|t| view! { <option value=t.name.clone() selected=t.name == table.get_untracked()>{t.name.clone()}</option> })
                                     .collect_view()
                             }}
                         </select>
@@ -325,6 +372,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                                         <input
                                             class="mono"
                                             aria-label=t("欄位名稱")
+                                            placeholder=t("新欄位")
                                             prop:value=move || column.name.get()
                                             on:input=move |e| column.name.set(event_target_value(&e))
                                         />
@@ -353,6 +401,7 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                                     <td>
                                         <button
                                             class="btn tiny ghost"
+                                            class:hidden=move || column.name.with(|name| name.trim().is_empty())
                                             title=t("移除這個欄位")
                                             on:click=move |_| columns.update(|list| list.retain(|c| c.id != column.id))
                                         >
@@ -364,16 +413,6 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                         </tbody>
                     </table>
                 </div>
-                <button
-                    class="btn small"
-                    on:click=move |_| {
-                        let id = next_id.get_value();
-                        next_id.set_value(id + 1);
-                        columns.update(|list| list.push(ColumnForm::new(id, "", "text", false)));
-                    }
-                >
-                    {t("新增欄位")}
-                </button>
             </Show>
 
             <Show when=move || kind.get() == "index">

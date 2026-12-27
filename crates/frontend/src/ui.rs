@@ -203,6 +203,37 @@ pub fn number(value: i64) -> String {
     if value < 0 { format!("-{out}") } else { out }
 }
 
+/// 出現時就取得游標的欄位；後來才放進畫面的元素，瀏覽器不處理 autofocus
+pub fn focused<E>() -> NodeRef<E>
+where
+    E: leptos::html::ElementType + 'static,
+    E::Output: JsCast + Clone + 'static,
+{
+    let field = NodeRef::<E>::new();
+    Effect::new(move |_| {
+        if let Some(field) = field.get() {
+            let _ = field.unchecked_into::<web_sys::HtmlElement>().focus();
+        }
+    });
+    field
+}
+
+/// `watch` 讀到的值停止變動半秒後執行
+pub fn when_settled(watch: impl Fn() + 'static, run: impl Fn() + Copy + 'static) {
+    let ticket = StoredValue::new(0u32);
+    Effect::new(move |_| {
+        watch();
+        let serial = ticket.get_value() + 1;
+        ticket.set_value(serial);
+        let settled = move || {
+            if ticket.try_get_value() == Some(serial) {
+                run();
+            }
+        };
+        set_timeout(settled, std::time::Duration::from_millis(500));
+    });
+}
+
 /// 覆蓋層對話框
 #[component]
 pub fn Modal(
