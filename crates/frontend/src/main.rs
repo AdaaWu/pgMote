@@ -1,6 +1,7 @@
 // 錯誤型別與後端共用、畫面狀態的列舉都不在熱路徑上，不另外裝箱
 #![allow(clippy::result_large_err, clippy::large_enum_variant)]
 
+mod ai;
 mod api;
 mod ctx;
 mod diagram;

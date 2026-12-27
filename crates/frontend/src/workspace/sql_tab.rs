@@ -33,6 +33,7 @@ const OPTIONS_KEY: &str = "pgmote.explain";
 const OPEN_LIMIT: u64 = 10 * 1024 * 1024;
 const ROLLBACK_KEY: &str = "pgmote.auto-rollback";
 use crate::{
+    ai::{AiPanel, Chat, PlanSource, Report},
     api,
     ctx::can,
     editor::Editor,
@@ -237,7 +238,9 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
     let switching = RwSignal::new(false);
     let here = RwSignal::new(sql.clone());
     let side = RwSignal::new(None::<&'static str>);
-    let plan = RwSignal::new(None::<ExplainResult>);
+    let plan = RwSignal::new(None::<(ExplainResult, PlanSource)>);
+    let advice = Report::new();
+    let chat = Chat::new();
     let snippets = RwSignal::new(Vec::<Snippet>::new());
     load_snippets(snippets);
     let edit = RwSignal::new(None::<Editable>);
@@ -615,11 +618,14 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
         }
         running.set(true);
         spawn_local(async move {
+            let (link_id, database) = here.with_untracked(|s| (s.link_id.clone(), s.database.clone()));
+            let source = PlanSource { link_id, database, sql: text.clone(), advice };
             let body = ExplainRequest { sql: text, analyze, options: options.get_untracked() };
             match api::post::<_, ExplainResult>(&format!("{}/explain", base()), &body).await {
                 Ok(found) => {
                     tx.set(found.tx.clone());
-                    plan.set(Some(found));
+                    advice.clear();
+                    plan.set(Some((found, source)));
                     shown.set(Some(PLAN));
                 }
                 Err(e) => {
@@ -841,7 +847,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
     let can_finish = move || tx.get() != "idle" && !running.get();
 
     view! {
-        <section class="sql-tab">
+        <section class="sql-tab" class:with-ai=move || side.get() == Some("ai")>
             <div class="sql-head">
                 <div class="sql-place" data-tour="sql-place">
                     <Icon name="database" />
@@ -930,6 +936,21 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                             }
                         })
                         .collect_view()}
+                    {can(Permission::Ai)
+                        .then(|| {
+                            view! {
+                                <button
+                                    class="btn small ghost"
+                                    data-tour="sql-ai"
+                                    class:active=move || side.get() == Some("ai")
+                                    title=t("說出想查什麼，由 AI 產生 SQL")
+                                    on:click=move |_| side.update(|s| *s = if *s == Some("ai") { None } else { Some("ai") })
+                                >
+                                    <Icon name="ai" />
+                                    "AI"
+                                </button>
+                            }
+                        })}
                     <input class="hidden" type="file" accept=".sql,.txt,text/plain" node_ref=file_input on:change=on_file />
                 </div>
                 <div class="sql-toolbar" role="toolbar" aria-label=t("SQL 工具列")>
@@ -1039,10 +1060,18 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
             </div>
             <div class="sql-editor-row">
                 <div class="sql-editor" data-tour="sql-editor" node_ref=host></div>
-                <Show when=move || side.get().is_some()>
+                <Show when=move || side.get().is_some_and(|s| s != "ai")>
                     <Library panel=side snippets on_pick=insert current=current_text picked=picked_text />
                 </Show>
             </div>
+            <Show when=move || side.get() == Some("ai")>
+                <AiPanel
+                    chat
+                    place=Signal::derive(move || here.with(|s| (s.link_id.clone(), s.database.clone())))
+                    on_pick=insert
+                    on_close=move |_| side.set(None)
+                />
+            </Show>
             <div class="sql-results" data-tour="sql-results">
                 <div class="result-tabs">
                   <div class="result-list">
@@ -1148,7 +1177,7 @@ pub fn SqlTab(sql: SqlRef, ui_id: u32) -> impl IntoView {
                     {move || match (shown.get(), edit.get()) {
                         (Some(PLAN), _) => {
                             match plan.get() {
-                                Some(found) => view! { <PlanView json=found.plan analyze=found.analyze /> }.into_any(),
+                                Some((found, source)) => view! { <PlanView json=found.plan analyze=found.analyze source /> }.into_any(),
                                 None => ().into_any(),
                             }
                         }

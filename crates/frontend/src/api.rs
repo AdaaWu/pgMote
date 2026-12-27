@@ -74,6 +74,15 @@ pub async fn post<B: Serialize, T: DeserializeOwned>(url: &str, body: &B) -> Api
     with_body(Request::post(url), body).await
 }
 
+/// 可以用 `signal` 中止的 post
+pub async fn post_until<B: Serialize, T: DeserializeOwned>(
+    url: &str,
+    body: &B,
+    signal: Option<&web_sys::AbortSignal>,
+) -> ApiResult<T> {
+    with_body(Request::post(url).abort_signal(signal), body).await
+}
+
 pub async fn put<B: Serialize, T: DeserializeOwned>(url: &str, body: &B) -> ApiResult<T> {
     with_body(Request::put(url), body).await
 }

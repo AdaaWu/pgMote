@@ -57,6 +57,8 @@ const EVENTS: &[(&str, &str)] = &[
     ("ssh.host_trusted", "確認 SSH 主機金鑰"),
     ("ssh.host_mismatch", "SSH 主機金鑰不符"),
     ("ssh.file_applied", "套用遠端設定檔"),
+    ("ai.request", "送出內容給 AI 服務"),
+    ("ai.settings", "變更 AI 設定"),
     ("ssh.file_restored", "遠端設定檔套用失敗後還原"),
 ];
 

@@ -57,6 +57,7 @@ pub struct TourDef {
 fn tour_allowed(key: &str) -> bool {
     match key {
         "srv-ops" => can(Permission::ServerOps),
+        "ws-ai" => can(Permission::Ai),
         "srv-remote" | "ws-access" => can(Permission::HbaApply),
         _ => true,
     }

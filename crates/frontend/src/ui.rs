@@ -112,6 +112,11 @@ pub fn field_label(field: &str) -> String {
         "program_type" => t("種類"),
         "arguments" => t("參數"),
         "action" => t("動作"),
+        "api_key" => t("Anthropic API 金鑰"),
+        "model" => t("模型"),
+        "question" => t("問題"),
+        "plan" => t("執行計畫"),
+        "language" => t("語系"),
         "repeat_interval" => t("重複頻率"),
         other => other,
     };

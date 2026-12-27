@@ -108,6 +108,19 @@ const SQL: TourDef = TourDef {
     ],
 };
 
+const AI: TourDef = TourDef {
+    key: "ws-ai",
+    title: "用 AI 寫 SQL",
+    page: "/",
+    trigger: Trigger::Seen("[data-tour=\"ai-panel\"]"),
+    steps: &[
+        Step { target: "ai-panel", title: "打開 AI 側欄", body: "在 SQL 分頁上方按「AI」。第一次使用要由管理員在設定檔開啟，再到帳號選單的「AI 設定」填金鑰。", act: Act::Click("[data-tour=\"sql-ai\"]:not(.active)") },
+        Step { target: "ai-panel", title: "選範圍、說需求", body: "勾選要參考的 schema，寫下想查什麼，按「產生 SQL」。只送出結構，不送資料列。", act: Act::None },
+        Step { target: "ai-panel", title: "看過再執行", body: "產生的 SQL 不會自己執行：「唯讀試跑」在唯讀交易裡執行，「插入編輯器」後由你檢查與執行。", act: Act::None },
+        Step { target: "", title: "計畫建議與報告", body: "看執行計畫時有「AI 建議」；伺服器頁有「AI 報告」，可以檢查安全與效能。", act: Act::None },
+    ],
+};
+
 const ROLES: TourDef = TourDef {
     key: "ws-roles",
     title: "權限管理",
@@ -151,4 +164,4 @@ const ACCESS: TourDef = TourDef {
     ],
 };
 
-pub const CHAPTERS: &[&TourDef] = &[&CONNECTIONS, &TREE, &OBJECT, &DATA, &OPS, &TRANSFER, &SQL, &ROLES, &CREATE, &ACCESS];
+pub const CHAPTERS: &[&TourDef] = &[&CONNECTIONS, &TREE, &OBJECT, &DATA, &OPS, &TRANSFER, &SQL, &AI, &ROLES, &CREATE, &ACCESS];

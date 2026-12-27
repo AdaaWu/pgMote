@@ -5,6 +5,7 @@ use leptos::{ev, prelude::*, task::spawn_local};
 use pgmote_shared::{AuthState, Permission};
 
 use crate::{
+    ai::{Ai, AiSettingsDialog},
     api,
     ctx::{can, ctx, navigate},
     icons::Icon,
@@ -149,6 +150,7 @@ fn ThemeButton() -> impl IntoView {
 
 #[component]
 fn AccountMenu(changing_password: RwSignal<bool>, mfa: RwSignal<bool>) -> impl IntoView {
+    let ai = expect_context::<Ai>();
     let prefs = expect_context::<Prefs>();
     let open = RwSignal::new(false);
     let outside = window_event_listener(ev::mousedown, move |_| open.set(false));
@@ -202,6 +204,15 @@ fn AccountMenu(changing_password: RwSignal<bool>, mfa: RwSignal<bool>) -> impl I
                         <Icon name="shield" />
                         {t("兩階段驗證")}
                     </button>
+                    {can(Permission::Ai)
+                        .then(|| {
+                            view! {
+                                <button class="menu-item" role="menuitem" on:click=move |_| show(ai.dialog)>
+                                    <Icon name="ai" />
+                                    {t("AI 設定")}
+                                </button>
+                            }
+                        })}
                     <hr />
                     <button class="menu-item" role="menuitem" on:click=move |_| logout()>
                         <Icon name="logout" />
@@ -246,6 +257,8 @@ pub fn Shell() -> impl IntoView {
     provide_context(prefs);
     provide_context(ws);
     provide_context(Debugs::new());
+    let ai = Ai::new();
+    provide_context(ai);
     report_activity();
     let tour = Tour::new();
     let on = move |path: &'static str| move || route.get() == path && page_allowed(path);
@@ -351,6 +364,9 @@ pub fn Shell() -> impl IntoView {
             </Show>
             <Show when=move || mfa.get()>
                 <MfaDialog on_close=move |_| mfa.set(false) />
+            </Show>
+            <Show when=move || ai.dialog.get()>
+                <AiSettingsDialog />
             </Show>
         </div>
     }

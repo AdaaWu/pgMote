@@ -4,7 +4,13 @@ use crate::i18n::{t, tf};
 use std::collections::BTreeMap;
 
 use leptos::prelude::*;
+use pgmote_shared::Permission;
 use serde_json::Value;
+
+use crate::{
+    ai::{PlanAdvice, PlanSource},
+    ctx::can,
+};
 
 /// 計畫中的一個節點
 #[derive(Clone)]
@@ -121,7 +127,8 @@ fn weight(node: &Node) -> f64 {
 }
 
 #[component]
-pub fn PlanView(json: String, analyze: bool) -> impl IntoView {
+pub fn PlanView(json: String, analyze: bool, source: PlanSource) -> impl IntoView {
+    let original = StoredValue::new((source, json.clone()));
     let Some(plan) = parse(&json) else {
         return view! { <p class="notice error">{t("✕ 無法解讀執行計畫")}</p> }.into_any();
     };
@@ -288,6 +295,14 @@ pub fn PlanView(json: String, analyze: bool) -> impl IntoView {
                 <button class="nav-btn" class:active=move || mode.get() == "stats" on:click=move |_| mode.set("stats")>
                     {t("統計")}
                 </button>
+                {can(Permission::Ai)
+                    .then(|| {
+                        view! {
+                            <button class="nav-btn" class:active=move || mode.get() == "ai" on:click=move |_| mode.set("ai")>
+                                {t("AI 建議")}
+                            </button>
+                        }
+                    })}
                 <span class="spacer"></span>
                 <span class="muted small">
                     {if analyze { t("實際執行後已復原；長條是各節點自身花的時間") } else { t("未實際執行；長條是估計成本") }}
@@ -296,6 +311,10 @@ pub fn PlanView(json: String, analyze: bool) -> impl IntoView {
             {move || match mode.get() {
                 "table" => table().into_any(),
                 "stats" => stats().into_any(),
+                "ai" => {
+                    let (source, plan) = original.get_value();
+                    view! { <PlanAdvice source plan /> }.into_any()
+                }
                 _ => view! { <div class="plan-graph">{graph()}</div> }.into_any(),
             }}
         </div>
