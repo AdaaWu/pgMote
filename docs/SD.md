@@ -240,6 +240,7 @@ flowchart TD
 | `debugger` | 預存程序除錯器 |
 | `ai` | AI 功能；會用到管理員設定的金鑰 |
 | `cloud` | 用自己的雲端帳戶列出、匯入、部署執行個體；部署會產生費用 |
+| `jobs.schedule` | 建立、修改、刪除、執行 pgAgent 與 pg_timetable 的工作；工作可以在排程器的主機執行指令 |
 
 | 內建角色 | 權限 |
 | --- | --- |
@@ -848,6 +849,16 @@ flowchart TD
 | 132 | PUT | `/api/connections/{id}/my-credentials` | 被共用的人記住自己的資料庫帳密（P5） | 40.4 |
 | 133 | GET、POST | `/api/connections/export`、`/api/connections/import` | 連線清單匯出、匯入（P5） | 40.6、40.7 |
 | 134 | POST | `/api/batch` | 對多條連線測試或執行同一個唯讀查詢（P5） | 40.8、40.9 |
+| 135 | GET | `/api/links/{lid}/db/{db}/scheduler` | 這個資料庫裝了哪些排程器（P5） | 41.1 |
+| 136 | GET | `/api/links/{lid}/db/{db}/agent/jobs` | pgAgent 工作清單（P5） | 41.2 |
+| 137 | GET | `/api/links/{lid}/db/{db}/agent/jobs/{id}` | 一個工作的步驟、排程、例外（P5） | 41.6 |
+| 138 | POST | `/api/links/{lid}/db/{db}/agent/jobs` | 建立工作（P5） | 41.2、41.7 |
+| 139 | PUT | `/api/links/{lid}/db/{db}/agent/jobs/{id}` | 修改工作（P5） | 41.5 |
+| 140 | DELETE | `/api/links/{lid}/db/{db}/agent/jobs/{id}` | 刪除工作與它的紀錄（P5） | 41.5 |
+| 141 | POST | `/api/links/{lid}/db/{db}/agent/jobs/{id}/run` | 請 pgAgent 下一輪就執行（P5） | 41.3 |
+| 142 | GET | `/api/links/{lid}/db/{db}/agent/jobs/{id}/runs?limit=` | 執行紀錄與各步驟輸出（P5） | 41.4 |
+| 143 | GET | `/api/links/{lid}/db/{db}/timetable/chains`、`…/{id}/runs?limit=` | pg_timetable 的工作與執行紀錄（P5） | 41.8 |
+| 144 | POST、DELETE | `/api/links/{lid}/db/{db}/timetable/chains`、`…/{id}`、`…/{id}/{action}` | 建立、刪除、停用、啟用、立即執行（P5） | 41.8 |
 | 145 | GET、POST | `/api/cloud/accounts` | 自己的雲端帳戶清單、新增（P5） | 42.1、42.2 |
 | 146 | DELETE | `/api/cloud/accounts/{id}` | 刪除雲端帳戶，不動雲端上的東西（P5） | 42.1 |
 | 147 | GET | `/api/cloud/my-ip` | pgMote 主機對外的 IP（P5） | 42.6 |
@@ -3228,6 +3239,80 @@ sequenceDiagram
 | 422 | 欄位格式；分組不是自己的；共用對象不存在或是自己；共用用服務檔的連線；匯入內容不是支援的格式 |
 | 423 | 記憶體中沒有 DEK |
 
+#### 135–144 排程工作（P5）
+
+**用途**：管理資料庫裡的 pgAgent 與 pg_timetable 工作。pgMote 只讀寫排程器自己的資料表，真正執行的是排程器的程式。
+
+**135 Response (200)**：沒裝的那一種是 `null`。`agents` 與 `workers` 只列還在連線中的程式。`time_zone` 是伺服器的時區，排程照它執行。
+
+```json
+{ "pgagent": { "version": "4.2", "classes": ["Routine Maintenance"], "agents": ["db1"] }, "timetable": { "workers": ["worker-1"] }, "time_zone": "Asia/Taipei" }
+```
+
+**136 Response (200)**：`times` 是啟用中的排程；`last_status` 為 `r` 執行中、`s` 成功、`f` 失敗、`i` 沒有步驟、`d` 中斷。
+
+```json
+{ "items": [ { "id": 1, "name": "每日整理", "class": "Routine Maintenance", "enabled": true, "running": false, "last_run": "…", "next_run": "…", "last_status": "s", "times": [ { "minutes": [0], "hours": [2], "weekdays": [], "monthdays": [], "months": [] } ] } ] }
+```
+
+**137 Response (200)**、**138 Request**、**139 Request**：同一個形狀。新增的步驟與排程 `id` 填 `null`。
+
+```json
+{
+  "name": "每日整理", "class": "Routine Maintenance", "description": "", "host": "", "enabled": true,
+  "steps": [ { "id": null, "name": "01 整理", "description": "", "enabled": true, "kind": "sql", "code": "VACUUM", "database": "app", "connection": "", "on_error": "fail" } ],
+  "schedules": [ { "id": null, "name": "半夜", "description": "", "enabled": true, "start": "2026-01-01T00:00:00Z", "end": null, "times": { "minutes": [0], "hours": [2], "weekdays": [], "monthdays": [], "months": [] }, "exceptions": [ { "date": "2026-12-31", "time": null } ] } ]
+}
+```
+
+- `kind`：`sql` 或 `batch`（在 pgAgent 的主機執行指令）；`on_error`：`fail`、`success`、`ignore`。
+- `times`：空的代表不限；`weekdays` 的 0 是星期日；`monthdays` 的 32 是當月最後一天。
+
+**138 Response (201)**：`{ "id": 1 }`；**139、140、141 Response (200)**：`{}`
+
+**142 Response (200)**：新的在前，`limit` 預設 50、最多 200；每個步驟的輸出最多回傳 20000 個字元。
+
+```json
+{ "items": [ { "status": "f", "start": "…", "duration_ms": 2500, "steps": [ { "name": "01 整理", "status": "f", "result": 1, "start": "…", "duration_ms": 1000, "output": "…" } ] } ] }
+```
+
+**143 Response (200)**：`remote` 表示在別台資料庫執行，它的連線字串不回傳；`parameters` 每行一組。
+
+```json
+{ "items": [ { "id": 1, "name": "每晚", "schedule": "0 2 * * *", "live": true, "client_name": null, "max_instances": 1, "self_destruct": false, "exclusive": false, "running": false, "last_run": "…", "last_code": 0, "tasks": [ { "name": null, "kind": "SQL", "command": "SELECT 1", "parameters": null, "ignore_error": false, "live": true, "run_as": null, "remote": false } ] } ] }
+```
+
+`…/{id}/runs` 的每筆是 `{ "task", "command", "start", "duration_ms", "code", "output" }`。
+
+**144 POST Request**：建立只有一個步驟的工作；`kind` 為 `sql` 或 `program`，`arguments` 只給 `program` 用。**Response (201)**：`{ "id": 1 }`
+
+```json
+{ "name": "每晚", "schedule": "0 2 * * *", "kind": "sql", "command": "SELECT 1", "arguments": [], "live": true, "client_name": null, "max_instances": 1, "self_destruct": false, "ignore_errors": false, "exclusive": false }
+```
+
+`…/{id}/{action}` 的 `action` 為 `pause`、`resume`、`run`；**Response (200)**：`{}`
+
+**業務邏輯**
+
+- 建立與修改在一個交易裡完成，失敗就全部復原；名稱與內容都用綁定變數，SQL 文字是固定的。
+- 修改時留住 `id` 還在的步驟，它的執行紀錄不會消失；少掉的步驟連同紀錄一起刪除。
+- 送來的 `id` 不屬於這個工作時回 409，代表剛被別人改過。
+- pgAgent 依步驟名稱的順序執行，清單也照名稱排。
+- 下次執行時間由 pgAgent 自己的觸發程序計算，pgMote 不算。
+- cron 字串先交給 pg_timetable 自己的型別檢查，看不懂時附上它的說明。
+- pg_timetable 立即執行要通知一個連線中的程式；沒有就回 409。
+- 稽核：`schedule.created`、`schedule.updated`、`schedule.deleted`、`schedule.run`，記名稱與主機指令的數量，不記內容。
+
+**錯誤**
+
+| 狀態 | 情況 |
+| --- | --- |
+| 403 | 寫入時沒有 `jobs.schedule` 權限 |
+| 404 | 工作不存在 |
+| 409 | 工作剛被別人改過；停用中的工作不能立即執行；沒有連線中的 pg_timetable |
+| 422 | `scheduler_missing` 沒裝或版本太舊；欄位格式；沒有這個分類；cron 看不懂 |
+| 502 | 資料庫拒絕，例如沒有權限讀寫排程器的資料表、pg_timetable 的工作名稱重複 |
+
 #### 145–152 雲端資料庫（P5）
 
 **用途**：用自己的雲端帳戶列出 PostgreSQL 執行個體並匯入成連線、建立新的執行個體、允許自己的位址連入。支援 AWS RDS、Azure Database for PostgreSQL、Google Cloud SQL、pgEdge Starfleet。
@@ -4401,6 +4486,23 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 40.11 | 擁有者改主機後，dev 再開啟 | 要重新輸入密碼，不會把記住的密碼送到新主機 |
 | 40.12 | 沒有 `connections.share` 的帳號設定共用 | 403 |
 
+### 41 排程工作（P5）
+
+用自建的模擬資料表驗收端點與畫面；標「待實測」的要接真的 pgAgent 與 pg_timetable。
+
+| # | 操作 | 預期 |
+| --- | --- | --- |
+| 41.1 | 開沒裝排程器的資料庫 | 說明兩種排程器的安裝方式 |
+| 41.2 | 建立 SQL 步驟、每分鐘執行的工作 | 清單顯示下次執行時間；2 分鐘內出現成功紀錄（待實測） |
+| 41.3 | 立即執行；對停用中的工作立即執行 | 1 分鐘內出現紀錄（待實測）；409 |
+| 41.4 | 步驟的 SQL 寫錯 | 紀錄顯示失敗與錯誤訊息（真的執行待實測） |
+| 41.5 | 改名、少一個步驟、停用、刪除 | 還在的步驟保留紀錄；停用後沒有下次執行時間；刪除後 404 |
+| 41.6 | 儲存後再讀一次；直接查資料表 | 與送出的內容相同；布林陣列與勾選一致 |
+| 41.7 | 建立主機指令的步驟 | 畫面先警告，勾選確認後才能儲存 |
+| 41.8 | pg_timetable 建立、停用、立即執行、刪除；cron 寫錯 | 通知送到指定的程式；422 附說明；真的執行待實測 |
+| 41.9 | 名稱與說明含引號、分號 | 原樣存入，沒有語句被拆開 |
+| 41.10 | 沒有 `jobs.schedule` 的帳號 | 寫入 403，讀取正常 |
+
 ### 42 雲端資料庫（P5）
 
 用本機的假服務驗收，還沒用真的雲端帳戶測過。
@@ -4550,6 +4652,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-27 · Claude（47）（1 則）
+
+- 排程工作（P5）：端點 135 到 144、`jobs.schedule` 權限、驗收 41。
+  📍 [排程工作](#135144-排程工作p5)
 
 ### 2026-12-27 · Claude（46）（1 則）
 

@@ -7,6 +7,7 @@
 - pg_timetable：chain 與 task 的檢視、新增、刪除、執行紀錄。
 - 全部透過資料庫裡排程器自己的資料表與函式操作，pgMote 不自己排程、不執行主機指令。
 - 不新增 Rust 相依套件。
+- 程式與畫面已完成，用模擬的資料表驗過；真的執行等下載測試映像後補測。最新的端點與決策以設計書和決策紀錄為準。
 - 🟡 最大風險：pgAgent 的主機批次步驟會在 pgAgent 所在主機執行指令；建立時明確警告，並需要 `jobs.schedule` 權限。
 
 ## 開工前要下載的東西
@@ -20,7 +21,7 @@
   - 直接讀寫 `pgagent` schema 的資料表（`pga_job`、`pga_jobstep`、`pga_schedule`、`pga_exception`、`pga_joblog`、`pga_jobsteplog`、`pga_jobclass`），建立與修改在同一個交易裡完成；SQL 由後端組，名稱與值都用綁定變數。
   - pg_timetable 用它提供的函式（`timetable.add_job` 等）建立，刪除與檢視讀 `timetable.chain`、`timetable.task`、`timetable.execution_log`。
   - 排程在畫面上用勾選格（分、時、日、月、星期）編輯，和 pgAgent 的布林陣列一一對應。
-  - 狀態頁顯示 pgAgent 常駐程式是否在線（`pga_jobagent` 的最後心跳）。
+  - 狀態頁顯示 pgAgent 常駐程式是否在線（登記的連線還在不在；資料表沒有心跳時間）。
 - **原因**：與 pgAdmin 相同的資料來源，兩邊可以互相看到對方建的工作。
 - **代價**：版本差異要靠實測；pg_timetable 的進階選項（例如並行數、自訂 chain 的 task 順序）先只讀。
 
