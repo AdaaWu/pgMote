@@ -22,4 +22,13 @@ const versions = Object.fromEntries(
 );
 const sha256 = createHash("sha256").update(readFileSync(out)).digest("hex");
 writeFileSync("../assets/editor.manifest.json", JSON.stringify({ file: "editor.js", sha256, packages: versions }, null, 2) + "\n");
+
+// 打包進去的套件的授權，發行時併進第三方授權聲明
+const bundled = Object.keys(versions).filter((name) => !name.includes("esbuild"));
+const rule = "=".repeat(78);
+const notices = bundled.map((name) => {
+  const text = readFileSync(`node_modules/${name}/LICENSE`, "utf8").trim();
+  return `${rule}\n${name} ${versions[name]}\n${rule}\n\n${text}\n`;
+});
+writeFileSync("../assets/editor.licenses.txt", notices.join("\n"));
 console.log(`editor.js sha256 ${sha256}`);

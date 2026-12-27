@@ -33,6 +33,13 @@ jobs:
           name: frontend-dist
           path: crates/frontend/dist
           if-no-files-found: error
+      - name: 產生第三方授權聲明
+        run: python3 scripts/notices.py pgmote-third-party-notices.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pgmote-notices
+          path: pgmote-third-party-notices.txt
+          if-no-files-found: error
 
   build:
     needs: frontend
@@ -116,9 +123,14 @@ jobs:
           pattern: pgmote-linux-*
           path: artifacts
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: pgmote-notices
+          path: docker/bin/licenses
       - name: 放進映像檔建置目錄
         run: |
           mkdir -p docker/bin/amd64 docker/bin/arm64
+          install -m 0644 LICENSE docker/bin/licenses/LICENSE
           install -m 0755 artifacts/pgmote-linux-x86_64 docker/bin/amd64/pgmote
           install -m 0755 artifacts/pgmote-linux-arm64 docker/bin/arm64/pgmote
       - name: 映像檔名稱改小寫
