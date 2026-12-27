@@ -1783,6 +1783,37 @@ ul.plain {
   opacity: 0;
 }
 
+.tree-refresh + .tree-refresh {
+  margin-left: 0;
+}
+
+.shown-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 8px;
+}
+
+.shown-tools input {
+  flex: 1 1 180px;
+}
+
+.shown-list {
+  display: grid;
+  gap: 2px;
+  max-height: min(420px, 50vh);
+  overflow: auto;
+}
+
+.shown-list .check {
+  margin: 0;
+  padding: 5px 4px;
+}
+
+.modal .actions > .muted {
+  align-self: center;
+}
+
 .tree-row:hover .tree-refresh,
 .tree-row:focus-within .tree-refresh {
   opacity: 1;

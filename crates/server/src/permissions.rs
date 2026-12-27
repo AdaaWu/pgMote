@@ -55,7 +55,7 @@ fn rule(method: &Method, route: &str) -> Option<Rule> {
         // 開臨時連線時另外檢查
         ("GET" | "POST", "/links") | ("DELETE", "/links/{lid}") => Login,
 
-        ("GET", "/links/{lid}/databases" | "/links/{lid}/roles") => Login,
+        ("GET", "/links/{lid}/databases" | "/links/{lid}/roles") | ("PUT", "/links/{lid}/shown") => Login,
         ("GET", "/links/{lid}/db/{db}/schemas" | "/links/{lid}/db/{db}/schemas/{oid}/objects") => Login,
         ("GET", "/links/{lid}/db/{db}/tables/{oid}/indexes" | "/links/{lid}/db/{db}/tables/{oid}/profile") => Login,
         ("GET", "/links/{lid}/db/{db}/objects/{kind}/{oid}/definition") => Login,

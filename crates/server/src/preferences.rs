@@ -1,13 +1,13 @@
 //! 偏好設定：主題、語系與查詢結果列數上限
 
 use axum::{Extension, Json, extract::State};
-use pgmote_shared::Preferences;
+use pgmote_shared::{Preferences, TreeShown};
 
 use crate::{
     db::{self, Optional, params},
     assets,
     auth::Account,
-    error::{ApiJson, ApiResult, Fields},
+    error::{ApiErr, ApiJson, ApiResult, Fields},
     state::AppState,
 };
 
@@ -63,4 +63,41 @@ pub async fn put(
         })
         .await?;
     Ok(Json(saved))
+}
+
+fn tree_key(connection: i64, db: Option<&str>) -> String {
+    match db {
+        Some(db) => format!("tree/{connection}/{db}"),
+        None => format!("tree/{connection}"),
+    }
+}
+
+/// 物件樹只顯示哪些名稱，空的代表全部
+pub async fn shown(state: &AppState, user: i64, connection: Option<i64>, db: Option<&str>) -> ApiResult<Vec<String>> {
+    let Some(connection) = connection else { return Ok(Vec::new()) };
+    let key = tree_key(connection, db);
+    let sql = "SELECT value FROM preferences WHERE user_id = ?1 AND key = ?2";
+    let found = state.store.call(move |conn| conn.query_row(sql, params![user, key], |row| row.get::<String>(0)).optional());
+    Ok(found.await?.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
+}
+
+pub async fn set_shown(state: &AppState, user: i64, connection: i64, request: TreeShown) -> ApiResult<()> {
+    let key = tree_key(connection, request.database.as_deref());
+    let value = serde_json::to_string(&request.names).map_err(ApiErr::internal)?;
+    let save = move |conn: &mut db::Connection| {
+        if request.names.is_empty() {
+            return conn.execute("DELETE FROM preferences WHERE user_id = ?1 AND key = ?2", params![user, key]);
+        }
+        let upsert = "INSERT INTO preferences (user_id, key, value) VALUES (?1, ?2, ?3)
+                      ON CONFLICT (user_id, key) DO UPDATE SET value = excluded.value";
+        conn.execute(upsert, params![user, key, value])
+    };
+    state.store.call(save).await?;
+    Ok(())
+}
+
+/// 連線刪除時，所有帳號對它的設定一起清掉
+pub fn forget_connection(conn: &db::Connection, connection: i64) -> db::Result<usize> {
+    let key = tree_key(connection, None);
+    conn.execute("DELETE FROM preferences WHERE key = ?1 OR key LIKE ?2", params![key, format!("{key}/%")])
 }

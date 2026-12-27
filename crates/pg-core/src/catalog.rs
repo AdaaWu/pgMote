@@ -181,6 +181,7 @@ pub async fn databases(client: &Client) -> Result<Vec<DatabaseItem>, Error> {
             encoding: row.get(3),
             is_template: row.get(4),
             can_connect: row.get(5),
+            hidden: false,
         })
         .collect())
 }
@@ -214,7 +215,7 @@ pub async fn schemas(client: &Client) -> Result<Vec<SchemaItem>, Error> {
         .await?;
     Ok(rows
         .iter()
-        .map(|row| SchemaItem { oid: row.get(0), name: row.get(1), owner: row.get(2), is_system: row.get(3) })
+        .map(|row| SchemaItem { oid: row.get(0), name: row.get(1), owner: row.get(2), is_system: row.get(3), hidden: false })
         .collect())
 }
 

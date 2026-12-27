@@ -16,6 +16,7 @@ mod overview;
 mod palette;
 mod plan_view;
 mod share_dialog;
+mod shown;
 mod sidebar;
 mod sql_tab;
 mod stats_view;

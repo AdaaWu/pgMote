@@ -136,6 +136,7 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}", delete(links::close))
         .route("/links/{lid}/databases", get(browser::databases))
         .route("/links/{lid}/roles", get(browser::roles))
+        .route("/links/{lid}/shown", put(browser::set_shown))
         .route("/links/{lid}/db/{db}/schemas", get(browser::schemas))
         .route("/links/{lid}/db/{db}/schemas/{oid}/objects", get(browser::objects))
         .route("/links/{lid}/db/{db}/tables/{oid}/indexes", get(browser::indexes))

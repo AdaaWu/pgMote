@@ -12,25 +12,30 @@ use pgmote_core::{
     tokio_postgres::error::SqlState,
 };
 use pgmote_shared::{
-    Completion, CompletionTable, DatabaseItem, Definition, Dependencies, IndexItem, Items, ObjectItem, ObjectScript,
-    ObjectStats, RoleItem, RowCount, SchemaItem, SearchResult,
+    Completion, CompletionTable, DatabaseItem, Definition, Dependencies, Empty, IndexItem, Items, ObjectItem, ObjectScript,
+    ObjectStats, RoleItem, RowCount, SchemaItem, SearchResult, TreeShown,
 };
 use serde::Deserialize;
 
 use crate::{
-    auth::Owner,
+    auth::{Account, Owner},
     edb,
-    error::{ApiErr, ApiResult},
+    error::{ApiErr, ApiJson, ApiResult},
+    preferences,
     state::AppState,
 };
 
 pub async fn databases(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
+    Extension(account): Extension<Account>,
     Path(lid): Path<String>,
 ) -> ApiResult<Json<Items<DatabaseItem>>> {
-    let client = state.links.get(&owner, &lid)?.default_client().await?;
-    let items = catalog::databases(&client).await.map_err(|e| ApiErr::pg(&e))?;
+    let link = state.links.get(&owner, &lid)?;
+    let client = link.default_client().await?;
+    let mut items = catalog::databases(&client).await.map_err(|e| ApiErr::pg(&e))?;
+    let shown = preferences::shown(&state, account.id, link.info.connection_id, None).await?;
+    items.iter_mut().for_each(|item| item.hidden = !shown.is_empty() && !shown.contains(&item.name));
     Ok(Json(Items { items }))
 }
 
@@ -47,6 +52,7 @@ pub async fn roles(
 pub async fn schemas(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
+    Extension(account): Extension<Account>,
     Path((lid, db)): Path<(String, String)>,
 ) -> ApiResult<Json<Items<SchemaItem>>> {
     let link = state.links.get(&owner, &lid)?;
@@ -55,7 +61,29 @@ pub async fn schemas(
     if link.info.epas {
         edb::tidy_schemas(&client, &mut items).await?;
     }
+    let shown = preferences::shown(&state, account.id, link.info.connection_id, Some(&db)).await?;
+    items.iter_mut().for_each(|item| item.hidden = !item.is_system && !shown.is_empty() && !shown.contains(&item.name));
     Ok(Json(Items { items }))
+}
+
+/// 設定物件樹只顯示哪些資料庫或 schema
+pub async fn set_shown(
+    State(state): State<AppState>,
+    Extension(Owner(owner)): Extension<Owner>,
+    Extension(account): Extension<Account>,
+    Path(lid): Path<String>,
+    ApiJson(request): ApiJson<TreeShown>,
+) -> ApiResult<Json<Empty>> {
+    let link = state.links.get(&owner, &lid)?;
+    let Some(connection) = link.info.connection_id else {
+        return Err(ApiErr::field("database", "臨時連線沒有存下來，不能設定要顯示哪些"));
+    };
+    let bad = |name: &String| name.is_empty() || name.len() > 255 || name.contains('\0');
+    if request.names.iter().chain(&request.database).any(bad) {
+        return Err(ApiErr::field("names", "名稱必須是 1 到 255 位元組"));
+    }
+    preferences::set_shown(&state, account.id, connection, request).await?;
+    Ok(Json(Empty {}))
 }
 
 #[derive(Deserialize)]

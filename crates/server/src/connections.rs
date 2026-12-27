@@ -26,7 +26,7 @@ use crate::{
     clock,
     crypto::{self, Key},
     error::{ApiErr, ApiJson, ApiResult, Fields},
-    groups, shares,
+    groups, preferences, shares,
     ssh::{self, Profile},
     state::AppState,
     tunnel::Tunnel,
@@ -658,7 +658,10 @@ pub async fn delete(
     let owner = account.id;
     state
         .store
-        .call(move |conn| conn.execute("DELETE FROM connections WHERE id = ?1 AND owner_user_id = ?2", [id, owner]))
+        .call(move |conn| {
+            let gone = conn.execute("DELETE FROM connections WHERE id = ?1 AND owner_user_id = ?2", [id, owner])?;
+            if gone > 0 { preferences::forget_connection(conn, id) } else { Ok(0) }
+        })
         .await?;
 
     state.close_links_of_connection(id);

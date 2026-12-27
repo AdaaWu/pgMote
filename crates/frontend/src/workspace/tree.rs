@@ -7,7 +7,10 @@ use pgmote_shared::{
     SearchResult,
 };
 
-use super::{ObjectRef, TabKind, Ws};
+use super::{
+    ObjectRef, TabKind, Ws,
+    shown::{Scope, ShownDialog, ShownPicker},
+};
 use crate::{
     api::{self, ApiResult},
     ctx::can,
@@ -51,6 +54,8 @@ enum NodeKind {
     Roles,
     /// 內容已經備好的節點，例如其他種類
     Fixed(Vec<NodeData>),
+    /// 沒顯示的資料庫或 schema 有幾個，點了改設定
+    Hidden(Scope),
     Leaf,
 }
 
@@ -92,6 +97,16 @@ impl NodeData {
             open: false,
             target: None,
         }
+    }
+
+    fn hidden(count: usize, scope: Scope) -> Option<Self> {
+        let label = match &scope {
+            Some(_) => tf("另外 {0} 個 schema 沒有顯示", &[&count]),
+            None => tf("另外 {0} 個資料庫沒有顯示", &[&count]),
+        };
+        let mut node = Self::new(label, "filter", NodeKind::Hidden(scope));
+        node.dim = true;
+        (count > 0).then_some(node)
     }
 
     /// 同一層裡認得出是同一個節點的鍵
@@ -180,9 +195,11 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
     match kind {
         NodeKind::Server => {
             let list = api::get::<Items<DatabaseItem>>(&format!("{base}/databases")).await?;
+            let hidden = list.items.iter().filter(|db| db.hidden).count();
             let mut nodes: Vec<NodeData> = list
                 .items
                 .into_iter()
+                .filter(|db| !db.hidden)
                 .map(|db| {
                     let children = if db.can_connect { NodeKind::Database } else { NodeKind::Leaf };
                     let mut node = NodeData::new(&db.name, "database", children);
@@ -199,6 +216,7 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
                     node
                 })
                 .collect();
+            nodes.extend(NodeData::hidden(hidden, None));
             let mut roles = NodeData::new(t("角色"), "role", NodeKind::Roles);
             roles.heading = Some(t("整台伺服器"));
             nodes.push(roles);
@@ -216,17 +234,19 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
             let schemas = api::get::<Items<SchemaItem>>(&format!("{path}/schemas")).await?;
             let counts = api::get::<Items<KindCount>>(&format!("{path}/counts")).await?;
             let (mut own, mut system) = (Vec::new(), Vec::new());
-            for s in schemas.items {
+            let hidden = schemas.items.iter().filter(|s| s.hidden).count();
+            for s in schemas.items.into_iter().filter(|s| !s.hidden) {
                 let mut node = NodeData::new(&s.name, "schema", NodeKind::Schema { db: db.to_owned(), oid: s.oid });
                 node.target = target(db, "schema", s.oid, s.name);
                 if s.is_system { &mut system } else { &mut own }.push(node);
             }
-            if let Some(first) = own.first_mut() {
-                first.heading = Some("Schema");
-            }
             // 只有一個 schema 時直接展開
             if let [only] = own.as_mut_slice() {
                 only.open = true;
+            }
+            own.extend(NodeData::hidden(hidden, Some(db.to_owned())));
+            if let Some(first) = own.first_mut() {
+                first.heading = Some("Schema");
             }
             let mut rest = NodeData::new(t("系統 schema"), "schema", NodeKind::Fixed(system));
             rest.dim = true;
@@ -368,7 +388,7 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
                 })
                 .collect())
         }
-        NodeKind::Leaf => Ok(Vec::new()),
+        NodeKind::Hidden(_) | NodeKind::Leaf => Ok(Vec::new()),
     }
 }
 
@@ -498,7 +518,8 @@ fn TreeNode(link: StoredValue<LinkInfo>, entry: ArcRwSignal<NodeData>, depth: us
     let ws = expect_context::<Ws>();
     let live = RwSignal::from(entry);
     let node = StoredValue::new(live.get_untracked());
-    let expandable = !matches!(node.with_value(|n| n.kind.clone()), NodeKind::Leaf);
+    let expandable = !matches!(node.with_value(|n| n.kind.clone()), NodeKind::Leaf | NodeKind::Hidden(_));
+    let ShownPicker(picker) = expect_context::<ShownPicker>();
     let expanded = RwSignal::new(false);
     let (children, loading, fetch) = loader(link, move || live.try_get_untracked(), expanded.into());
 
@@ -536,8 +557,13 @@ fn TreeNode(link: StoredValue<LinkInfo>, entry: ArcRwSignal<NodeData>, depth: us
             }
             ws.open_object(target)
         }
-        None => toggle(),
+        None => match node.with_value(|n| n.kind.clone()) {
+            NodeKind::Hidden(scope) => picker.set(Some(scope)),
+            _ => toggle(),
+        },
     };
+    let saved = link.with_value(|l| l.connection_id.is_some());
+    let choosable = saved && node.with_value(|n| matches!(n.kind, NodeKind::Database));
 
     // 目前分頁開的物件就是這個節點時標示為選中
     let selected = move || {
@@ -601,6 +627,19 @@ fn TreeNode(link: StoredValue<LinkInfo>, entry: ArcRwSignal<NodeData>, depth: us
                 <span class="tree-label">{data.label.clone()}</span>
                 {move || count().map(|n| view! { <span class="tree-count">{n}</span> })}
                 {move || live.with(|n| n.note.clone()).map(|note| view! { <span class="tree-note">{note}</span> })}
+                <Show when=move || choosable && expanded.get()>
+                    <button
+                        class="icon-btn tree-refresh"
+                        title=t("選擇要顯示的 schema")
+                        aria-label=t("選擇要顯示的 schema")
+                        on:click=move |ev| {
+                            ev.stop_propagation();
+                            picker.set(Some(Some(node.with_value(|n| n.label.clone()))));
+                        }
+                    >
+                        <Icon name="filter" />
+                    </button>
+                </Show>
                 <Show when=move || expandable && expanded.get()>
                     <button
                         class="icon-btn tree-refresh"
@@ -719,6 +758,8 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
     let ws = expect_context::<Ws>();
     let current_db = RwSignal::new(link.database.clone());
     let stored = StoredValue::new(link.clone());
+    let picker = RwSignal::new(None::<Scope>);
+    provide_context(ShownPicker(picker));
     let root = || Some(NodeData::new("", "server", NodeKind::Server));
     let (children, loading, fetch) = loader(stored, root, Signal::stored(true));
     fetch.run(());
@@ -737,6 +778,11 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
                     view! { <span class="tag plain">{t("未加密")}</span> }.into_any()
                 }}
                 {link.ssl_downgraded.then(|| view! { <span class="tag warn" title=t("沒有完整驗證伺服器憑證")>{t("TLS 降級")}</span> })}
+                {link.connection_id.is_some().then(|| view! {
+                    <button class="icon-btn" title=t("選擇要顯示的資料庫") aria-label=t("選擇要顯示的資料庫") on:click=move |_| picker.set(Some(None))>
+                        <Icon name="filter" />
+                    </button>
+                })}
                 <button class="icon-btn" title=t("重新整理資料庫清單") aria-label=t("重新整理資料庫清單") on:click=move |_| fetch.run(())>
                     <Icon name="refresh" />
                 </button>
@@ -779,6 +825,7 @@ pub fn LinkTree(link: LinkInfo) -> impl IntoView {
             </div>
             <ObjectSearch link=link.clone() current_db=current_db />
             <Branch link=stored children=children loading=loading depth=0 current_db=current_db />
+            {move || picker.get().map(|scope| view! { <ShownDialog link=stored scope=scope /> })}
         </div>
     }
 }

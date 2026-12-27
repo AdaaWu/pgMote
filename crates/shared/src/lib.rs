@@ -754,6 +754,9 @@ pub struct DatabaseItem {
     pub encoding: String,
     pub is_template: bool,
     pub can_connect: bool,
+    /// 選擇不在物件樹顯示
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -770,6 +773,17 @@ pub struct SchemaItem {
     pub name: String,
     pub owner: String,
     pub is_system: bool,
+    /// 選擇不在物件樹顯示
+    #[serde(default)]
+    pub hidden: bool,
+}
+
+/// 物件樹只顯示這些名稱；沒給資料庫時指的是資料庫本身
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeShown {
+    pub database: Option<String>,
+    /// 空的代表全部顯示
+    pub names: Vec<String>,
 }
 
 /// schema 內的資料表、檢視或函式
