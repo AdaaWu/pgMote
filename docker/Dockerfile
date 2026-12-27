@@ -1,7 +1,25 @@
-# 精簡映像檔：只放發行檔，以非 root 帳號執行
-FROM gcr.io/distroless/cc-debian12:nonroot
+ARG PG_MAJOR=19
+
+# 從官方映像檔取出用戶端工具和它們的函式庫；C 函式庫用基底自己的
+FROM postgres:${PG_MAJOR}-trixie AS tools
+RUN set -eu; \
+    bin="/usr/lib/postgresql/$PG_MAJOR/bin"; \
+    mkdir -p "/out$bin" /out/usr/lib/ssl; \
+    cp -P /usr/lib/ssl/cert.pem /usr/lib/ssl/certs /out/usr/lib/ssl/; \
+    for tool in pg_dump pg_dumpall pg_restore psql; do \
+        cp "$bin/$tool" "/out$bin/"; \
+        ldd "$bin/$tool" | awk '$2 == "=>" { print $3 }' | grep -Ev '/lib(c|m|resolv)\.so' | while read -r lib; do \
+            place="/out/usr${lib#/usr}"; \
+            mkdir -p "${place%/*}"; \
+            cp -L "$lib" "$place"; \
+        done; \
+    done
+
+# 精簡映像檔：沒有 shell，以非 root 帳號執行
+FROM gcr.io/distroless/cc-debian13:nonroot
 
 ARG TARGETARCH
+COPY --from=tools /out/ /
 COPY --chmod=0755 bin/${TARGETARCH}/pgmote /usr/local/bin/pgmote
 # 設定檔不含機密，放在系統目錄；加 chmod 會連帶改到新建的上層目錄，所以不加
 COPY pgmote.toml /etc/pgmote/pgmote.toml

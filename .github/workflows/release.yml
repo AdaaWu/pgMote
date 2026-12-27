@@ -115,6 +115,33 @@ jobs:
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pgmote" >> "$GITHUB_ENV"
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
+      - name: 驗證映像檔以非 root 執行
+        run: |
+          docker buildx build --load --platform linux/amd64 -t pgmote:check docker
+          user=$(docker image inspect pgmote:check --format '{{.Config.User}}')
+          echo "執行帳號：$user"
+          [ "$user" = "65532:65532" ]
+          sed -E 's/^# (\[terminal\]|enabled = true)/\1/' docker/pgmote.toml > check.toml
+          docker network create check
+          docker run -d --name pgmote-check --network check -p 127.0.0.1:8432:8432 \
+            -v "$PWD/check.toml:/etc/pgmote/pgmote.toml:ro" pgmote:check
+          sleep 3
+          docker logs pgmote-check
+          curl -fsk https://localhost:8432/api/health
+      - name: 驗證映像檔裡的備份、還原與終端機
+        run: |
+          docker buildx build --load --platform linux/arm64 -t pgmote:arm docker
+          docker run --rm --platform linux/arm64 --entrypoint /usr/lib/postgresql/19/bin/pg_restore pgmote:arm --version
+          export DB_PASSWORD="$(openssl rand -hex 16)"
+          docker run -d --name db --network check -e POSTGRES_PASSWORD="$DB_PASSWORD" postgres:18
+          for _ in $(seq 60); do docker exec db pg_isready -qh 127.0.0.1 && break; sleep 1; done
+          for name in shop shop_custom shop_directory shop_plain; do docker exec db createdb -U postgres "$name"; done
+          docker exec db psql -U postgres -d shop -c "CREATE TABLE a AS SELECT generate_series(1, 1000) AS n"
+          code=$(docker logs pgmote-check 2>&1 | grep -oE '([A-Z0-9]{4}-){7}[A-Z0-9]{4}')
+          python3 scripts/image-check.py https://localhost:8432 "$code" db shop
+          for name in shop_custom shop_directory shop_plain; do
+            [ "$(docker exec db psql -U postgres -d "$name" -Atc 'SELECT count(*) FROM a')" = 1000 ]
+          done
       - name: 登入 GitHub 容器庫
         if: startsWith(github.ref, 'refs/tags/v')
         uses: docker/login-action@v3
@@ -129,16 +156,6 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: ${{ startsWith(github.ref, 'refs/tags/v') }}
           tags: ${{ env.IMAGE }}:${{ github.ref_name }}
-      - name: 驗證映像檔以非 root 執行
-        run: |
-          docker buildx build --load --platform linux/amd64 -t pgmote:check docker
-          user=$(docker image inspect pgmote:check --format '{{.Config.User}}')
-          echo "執行帳號：$user"
-          [ "$user" = "65532:65532" ]
-          docker run -d --name pgmote-check -p 127.0.0.1:8432:8432 pgmote:check
-          sleep 3
-          docker logs pgmote-check
-          curl -fsk https://localhost:8432/api/health
 
   release:
     needs: [build, docker]
