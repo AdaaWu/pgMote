@@ -1,16 +1,15 @@
 //! LDAP 用戶端：綁定、搜尋、StartTLS（RFC 4511）
 
-use std::sync::Arc;
-
-use rustls::pki_types::ServerName;
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
 };
-use tokio_rustls::TlsConnector;
 
 use super::ber::{self, Reader};
-use crate::{config::login::Ldap, https};
+use crate::{
+    config::login::Ldap,
+    https::{self, Stream},
+};
 
 const MAX_MESSAGE: usize = 4 * 1024 * 1024;
 const START_TLS: &[u8] = b"1.3.6.1.4.1.1466.20037";
@@ -28,9 +27,6 @@ const EXTENDED_DONE: u8 = 0x78;
 const SUCCESS: u32 = 0;
 const SIZE_LIMIT: u32 = 4;
 const INVALID_CREDENTIALS: u32 = 49;
-
-trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
 pub struct Entry {
     pub dn: String,
@@ -90,10 +86,7 @@ impl Connection {
             }
         }
         if ldap.tls || ldap.start_tls {
-            let config = https::tls_config(ldap.ca.as_deref())?;
-            let name = ServerName::try_from(ldap.host.clone()).map_err(|_| "主機名稱不能用來驗證憑證")?;
-            let secured = TlsConnector::from(Arc::new(config)).connect(name, connection.stream).await;
-            connection.stream = Box::new(secured.map_err(|e| format!("TLS 連線失敗：{e}"))?);
+            connection.stream = https::secure(connection.stream, &ldap.host, ldap.ca.as_deref()).await?;
         }
         Ok(connection)
     }

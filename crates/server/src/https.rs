@@ -1,4 +1,4 @@
-//! 對外的 HTTPS 請求；不跟隨轉址，預設只信任內建的公開憑證
+//! 對外的 HTTPS 請求與 TLS 連線；不跟隨轉址，預設只信任內建的公開憑證
 
 use std::{
     sync::{Arc, LazyLock},
@@ -16,7 +16,9 @@ use hyper_util::{
     rt::TokioExecutor,
 };
 use pgmote_core::tls;
-use rustls::{ClientConfig, RootCertStore};
+use rustls::{ClientConfig, RootCertStore, pki_types::ServerName};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio_rustls::TlsConnector;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -53,6 +55,16 @@ pub fn tls_config(ca: Option<&str>) -> Result<ClientConfig, String> {
         }
     };
     Ok(builder.with_no_client_auth())
+}
+
+pub trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
+
+/// 把既有的連線升級成 TLS，並驗證主機名稱
+pub async fn secure(stream: Box<dyn Stream>, host: &str, ca: Option<&str>) -> Result<Box<dyn Stream>, String> {
+    let name = ServerName::try_from(host.to_owned()).map_err(|_| "主機名稱不能用來驗證憑證")?;
+    let secured = TlsConnector::from(Arc::new(tls_config(ca)?)).connect(name, stream).await;
+    Ok(Box::new(secured.map_err(|e| format!("TLS 連線失敗：{e}"))?))
 }
 
 pub struct Http(Client<HttpsConnector<HttpConnector>, Full<Bytes>>);
