@@ -167,10 +167,12 @@ pub enum Permission {
     Debugger,
     #[serde(rename = "ai")]
     Ai,
+    #[serde(rename = "cloud")]
+    Cloud,
 }
 
 impl Permission {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::UsersManage,
         Self::AuditView,
         Self::ConnectionsManage,
@@ -183,6 +185,7 @@ impl Permission {
         Self::Terminal,
         Self::Debugger,
         Self::Ai,
+        Self::Cloud,
     ];
 
     /// 畫面上的說明
@@ -200,6 +203,7 @@ impl Permission {
             Self::Terminal => "使用網頁版 psql",
             Self::Debugger => "使用預存程序除錯器",
             Self::Ai => "使用 AI 功能",
+            Self::Cloud => "管理自己的雲端資料庫，部署會產生費用",
         }
     }
 }
@@ -2756,7 +2760,7 @@ pub struct RestoreRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobInfo {
     pub id: String,
-    /// maintenance、import、export
+    /// maintenance、import、export、backup、restore、cloud
     pub kind: String,
     pub title: String,
     pub link_name: String,
@@ -3280,4 +3284,158 @@ pub struct AiFinding {
     pub title: String,
     pub detail: String,
     pub sql: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudProvider {
+    Aws,
+    Azure,
+    Gcp,
+    Starfleet,
+}
+
+impl CloudProvider {
+    pub const ALL: [Self; 4] = [Self::Aws, Self::Azure, Self::Gcp, Self::Starfleet];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Aws => "aws",
+            Self::Azure => "azure",
+            Self::Gcp => "gcp",
+            Self::Starfleet => "starfleet",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Aws => "Amazon RDS",
+            Self::Azure => "Azure Database for PostgreSQL",
+            Self::Gcp => "Google Cloud SQL",
+            Self::Starfleet => "pgEdge Starfleet",
+        }
+    }
+}
+
+/// 雲端憑證，只進不出
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "provider", rename_all = "snake_case")]
+pub enum CloudCredentials {
+    Aws { access_key_id: String, secret_access_key: String, session_token: Option<String> },
+    Azure { tenant_id: String, client_id: String, client_secret: String, subscription_id: String },
+    /// 服務帳號金鑰檔的內容
+    Gcp { key_json: String },
+    Starfleet { client_id: String, client_secret: String },
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct CloudAccountCreate {
+    pub name: String,
+    pub credentials: CloudCredentials,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudAccount {
+    pub id: i64,
+    pub provider: CloudProvider,
+    pub name: String,
+    /// 服務回報的身分
+    pub identity: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudIp {
+    pub ip: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudInstance {
+    /// 匯入與允許連入時原樣帶回
+    pub id: String,
+    pub name: String,
+    pub region: String,
+    pub version: String,
+    /// 服務回報的原文
+    pub status: String,
+    pub ready: bool,
+    pub host: Option<String>,
+    pub port: Option<u16>,
+    pub public: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct CloudImport {
+    pub region: String,
+    pub instance: String,
+    /// 連線名稱
+    pub name: String,
+    /// Starfleet 填 admin、application、application_read_only
+    pub username: String,
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudChoice {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudClass {
+    pub id: String,
+    pub label: String,
+    pub high_availability: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudStorage {
+    pub types: Vec<String>,
+    /// 有內容時只能選其中之一
+    pub sizes_gb: Vec<u32>,
+    pub min_gb: u32,
+    pub max_gb: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudOptions {
+    pub regions: Vec<CloudChoice>,
+    /// 查規格用的版本
+    pub version: Option<String>,
+    pub versions: Vec<CloudChoice>,
+    pub classes: Vec<CloudClass>,
+    /// 空值代表大小跟著規格走
+    pub storage: Option<CloudStorage>,
+    /// 只有 Azure 有
+    pub resource_groups: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudDeploy {
+    pub region: String,
+    pub name: String,
+    pub version: String,
+    pub class: String,
+    pub storage_gb: Option<u32>,
+    pub storage_type: Option<String>,
+    pub iops: Option<u32>,
+    pub admin_user: Option<String>,
+    /// 允許連入的 IPv4 範圍；空的代表不開放公開存取
+    pub allow: Vec<String>,
+    pub high_availability: bool,
+    pub resource_group: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct CloudDeployStarted {
+    pub job: JobInfo,
+    /// 只出現這一次；由服務產生時為空
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudAllow {
+    pub region: String,
+    pub instance: String,
+    pub cidr: String,
 }

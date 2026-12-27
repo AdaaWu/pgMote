@@ -3369,5 +3369,6 @@
   "使用伺服器上的檔案空間": "Use file space on the server",
   "使用網頁版 psql": "Use the web psql terminal",
   "使用預存程序除錯器": "Use the stored procedure debugger",
-  "使用 AI 功能": "Use AI features"
+  "使用 AI 功能": "Use AI features",
+  "管理自己的雲端資料庫，部署會產生費用": "Manage your own cloud databases (deploying costs money)"
 }

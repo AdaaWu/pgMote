@@ -229,6 +229,7 @@ flowchart TD
 | `terminal` | 網頁版 psql |
 | `debugger` | 預存程序除錯器 |
 | `ai` | AI 功能；會用到管理員設定的金鑰 |
+| `cloud` | 用自己的雲端帳戶列出、匯入、部署執行個體；部署會產生費用 |
 
 | 內建角色 | 權限 |
 | --- | --- |
@@ -422,7 +423,8 @@ flowchart TD
 | PostgreSQL（官方維護中的大版本） | 資料庫協定 | 連線、catalog 查詢、執行 SQL、取消、重載設定 | 依〈開啟連線與連線診斷〉分類後回報 |
 | 主機上的存取規則檔 | 檔案系統（P1 起） | 讀取、備份、覆寫 | 依〈存取規則安全套用〉還原 |
 
-無第三方 API、無其他專案相依。
+| Anthropic Messages API（P4，預設關閉） | HTTPS | 送出結構與統計，取回 SQL 與建議 | 回 502 或 504 並說明原因 |
+| AWS、Azure、Google Cloud、pgEdge Starfleet（P5） | HTTPS | 列出、建立執行個體，修改允許連入的位址 | 回 502 並附服務的說明，不含憑證 |
 
 ## 💾 資料庫規劃
 
@@ -493,6 +495,18 @@ flowchart TD
 | id | INTEGER | 主鍵，固定為 1 |
 | model | TEXT | 模型名稱 |
 | key_enc | BLOB | 可空；AI 服務的金鑰，用 DEK 加密；DEK 換新時清空 |
+
+### cloud_accounts
+
+| **欄位** | **型別** | **說明** |
+| --- | --- | --- |
+| id | INTEGER | 主鍵 |
+| user_id | INTEGER | 擁有者；刪除帳號時一起刪除 |
+| provider | TEXT | `aws`、`azure`、`gcp`、`starfleet` |
+| name | TEXT | 顯示名稱，同一個擁有者不重複 |
+| identity | TEXT | 驗證憑證時服務回報的身分，不是機密 |
+| credentials_enc | BLOB | 憑證的 JSON，用 DEK 加密；DEK 換新時整列刪除 |
+| created_at | TEXT | 建立時間 |
 
 ### connections
 
@@ -812,6 +826,14 @@ flowchart TD
 | 132 | PUT | `/api/connections/{id}/my-credentials` | 被共用的人記住自己的資料庫帳密（P5） | 40.4 |
 | 133 | GET、POST | `/api/connections/export`、`/api/connections/import` | 連線清單匯出、匯入（P5） | 40.6、40.7 |
 | 134 | POST | `/api/batch` | 對多條連線測試或執行同一個唯讀查詢（P5） | 40.8、40.9 |
+| 145 | GET、POST | `/api/cloud/accounts` | 自己的雲端帳戶清單、新增（P5） | 42.1、42.2 |
+| 146 | DELETE | `/api/cloud/accounts/{id}` | 刪除雲端帳戶，不動雲端上的東西（P5） | 42.1 |
+| 147 | GET | `/api/cloud/my-ip` | pgMote 主機對外的 IP（P5） | 42.6 |
+| 148 | GET | `/api/cloud/accounts/{id}/instances?region=` | 帳戶裡的 PostgreSQL 執行個體（P5） | 42.3 |
+| 149 | POST | `/api/cloud/accounts/{id}/import` | 把執行個體匯入成連線（P5） | 42.3 |
+| 150 | GET | `/api/cloud/accounts/{id}/options?region=&version=` | 部署時可以選的地區、版本、規格（P5） | 42.4 |
+| 151 | POST | `/api/cloud/accounts/{id}/deploy` | 以背景程序建立執行個體（P5） | 42.4、42.5 |
+| 152 | POST | `/api/cloud/accounts/{id}/allow-ip` | 允許一段位址連入執行個體（P5） | 42.6 |
 | 153 | GET | `/api/files?path=` | 列出檔案空間的一個資料夾與用量（P5） | 43.1、43.3 |
 | 154 | GET | `/api/files/download?path=` | 下載檔案（P5） | 43.1 |
 | 155 | POST | `/api/files/upload?path=&name=` | 上傳檔案（P5） | 43.1、43.4 |
@@ -3096,6 +3118,97 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 | 422 | 欄位格式；分組不是自己的；共用對象不存在或是自己；共用用服務檔的連線；匯入內容不是支援的格式 |
 | 423 | 記憶體中沒有 DEK |
 
+#### 145–152 雲端資料庫（P5）
+
+**用途**：用自己的雲端帳戶列出 PostgreSQL 執行個體並匯入成連線、建立新的執行個體、允許自己的位址連入。支援 AWS RDS、Azure Database for PostgreSQL、Google Cloud SQL、pgEdge Starfleet。
+
+**145 GET Response (200)**：憑證不從任何端點讀回。
+
+```json
+{ "items": [ { "id": 1, "provider": "aws", "name": "公司測試", "identity": "arn:aws:iam::123456789012:user/dev", "created_at": "…" } ] }
+```
+
+**145 POST Request**：先用憑證呼叫一次服務，通過才存；**Response (201)**：形狀同清單的一筆。
+
+```json
+{ "name": "公司測試", "credentials": { "provider": "aws", "access_key_id": "AKIA…", "secret_access_key": "…", "session_token": null } }
+```
+
+- `azure`：`tenant_id`、`client_id`、`client_secret`、`subscription_id`
+- `gcp`：`key_json`，服務帳號金鑰檔的內容
+- `starfleet`：`client_id`、`client_secret`
+
+**147 Response (200)**：`{ "ip": "203.0.113.7" }`
+
+**148 Response (200)**：`region` 只有 AWS 必填，其他三家一次列出全部。`id` 原樣帶回 149 與 152。
+
+```json
+{ "items": [ { "id": "orders", "name": "orders", "region": "ap-northeast-1", "version": "18.1", "status": "available", "ready": true, "host": "orders.….rds.amazonaws.com", "port": 5432, "public": true } ] }
+```
+
+**149 Request**：`username` 在 Starfleet 填 `admin`、`application`、`application_read_only`，帳密由服務提供；`password` 為 `null` 時連線時再問。**Response (201)**：形狀同端點 8。
+
+```json
+{ "region": "ap-northeast-1", "instance": "orders", "name": "訂單", "username": "postgres", "password": null }
+```
+
+**150 Response (200)**：不帶 `region` 時只有 `regions`。不帶 `version` 時用預設版本查規格，`version` 是這次用的版本。
+
+```json
+{
+  "regions": [ { "id": "ap-northeast-1", "label": "ap-northeast-1" } ],
+  "version": "18.1",
+  "versions": [ { "id": "18.1", "label": "PostgreSQL 18.1" } ],
+  "classes": [ { "id": "db.t4g.micro", "label": "db.t4g.micro", "high_availability": true } ],
+  "storage": { "types": ["gp3", "io2"], "sizes_gb": [], "min_gb": 20, "max_gb": 65536 },
+  "resource_groups": []
+}
+```
+
+`storage` 為 `null` 代表大小跟著規格走；`sizes_gb` 有內容時只能選其中之一。
+
+**151 Request**：`allow` 是允許連入的 IPv4 範圍，空的代表不開放公開存取。`storage_type`、`iops`、`resource_group`、`admin_user` 用不到的廠商不填。
+
+```json
+{ "region": "ap-northeast-1", "name": "orders", "version": "18.1", "class": "db.t4g.micro", "storage_gb": 20, "storage_type": null, "iops": null, "admin_user": "postgres", "allow": ["203.0.113.7/32"], "high_availability": false, "resource_group": null }
+```
+
+**151 Response (202)**：`password` 只出現這一次；Starfleet 由服務產生，回 `null`。
+
+```json
+{ "job": { "id": "…", "kind": "cloud", "status": "running" }, "password": "…" }
+```
+
+**152 Request**：`{ "region": "ap-northeast-1", "instance": "orders", "cidr": "203.0.113.7/32" }`；**Response (200)**：`{}`。已經允許時也算成功。
+
+**業務邏輯**
+
+- 只連四家的官方位址，不跟隨轉址；每個請求逾時 60 秒，回應上限 16 MiB。
+- 地區、專案、訂閱這些會組進網址的值先檢查格式；執行個體的識別碼逐段編碼後才放進路徑。
+- Google 服務帳號檔裡的網址一律不用，只取帳號、專案與私鑰。
+- 部署先確認沒有同名的連線，再登記背景程序；雲端已有同名的執行個體時由背景程序回報失敗，不會改到它。每 15 秒查一次狀態，最多等 60 分鐘。
+- 送出建立要求的過程不能中斷，送完之後才理會終止，避免雲端已收到而 pgMote 不知道。
+- 部署完成後自動建立連線並存密碼。失敗、終止、登出或逾時都不建立連線，也不刪雲端上的執行個體，輸出說明要到主控台確認。
+- 密碼 32 個英文與數字，由 pgMote 產生，不寫進背景程序的輸出與日誌；雲端的錯誤訊息帶到密碼時換成「…」。
+- 連線加密：AWS 自動帶入該地區的根憑證並用 `verify-full`；Azure 用 `verify-full`；Google 帶入執行個體自己的根憑證並用 `verify-ca`；Starfleet 用 `require`。
+- AWS 部署時建一個專屬的安全群組；建立執行個體被服務明確拒絕時把剛建的群組刪掉，斷線或逾時就保留。允許連入會加在執行個體的第一個安全群組。只支援一般分區。
+- Azure 的防火牆規則在執行個體可用之後才加，遇到服務忙碌會重試。
+- `allow` 與 `cidr` 不接受 `0.0.0.0/0`。
+- 對外 IP 向 `checkip.amazonaws.com` 查詢，使用者按按鈕才送出。
+- 稽核：`cloud.account`、`cloud.account_deleted`、`cloud.imported`、`cloud.deployed`、`cloud.allow_ip`，記廠商、帳戶名稱、執行個體與位址，不記憑證。
+
+**錯誤**
+
+| 狀態 | 情況 |
+| --- | --- |
+| 403 | 沒有 `cloud` 權限；匯入與部署另外要 `connections.manage` |
+| 404 | 帳戶不是自己的或不存在；執行個體不存在 |
+| 409 | 帳戶或連線名稱重複；執行個體還沒準備好，沒有主機位址 |
+| 422 | 欄位格式；沒有選地區 |
+| 423 | 記憶體中沒有 DEK |
+| 429 | 背景程序太多 |
+| 502 | `cloud_error` 服務不接受憑證、沒有權限、回錯或連不上，附服務的說明 |
+
 #### 153–158、185 檔案空間（P5）
 
 **用途**：每個帳號在伺服器上有一塊自己的檔案空間，放備份、匯入匯出的資料與 SQL 檔。
@@ -3456,6 +3569,10 @@ require_mfa = false
 enabled = false
 # 只接受 https，本機位址可以用 http
 base_url = "https://api.anthropic.com"
+
+[cloud]
+# 驗收用：把四家雲端的請求改送到本機的假服務，只接受本機位址
+test_url = ""
 ```
 
 環境變數：
@@ -3499,7 +3616,9 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | `rustls`、`zeroize`、`tokio` | TLS 設定、清除記憶體中的密碼、連線與逾時 | `pg-core` |
 | `futures-util` | 處理查詢結果串流 | `pg-core`、`server` |
 | `postgres-protocol` | 精靈把密碼算成 SCRAM 驗證碼；已是資料庫驅動的相依，不增加套件 | `pg-ops` |
-| `hyper-rustls`、`hyper-util`、`http-body-util` | 呼叫 AI 服務（D59） | `server` |
+| `hyper-rustls`、`hyper-util`、`http-body-util` | 呼叫 AI 服務（D59）與雲端服務（D65） | `server` |
+| `quick-xml` | 讀 AWS 的 XML 回應（D65） | `server` |
+| `ring` | 簽 Google 服務帳號的登入憑證（D65）；本來就是 TLS 的相依 | `server` |
 | `web-sys`、`wasm-bindgen`、`wasm-bindgen-futures`、`js-sys` | 串流讀取、檔案開啟與下載、編輯器橋接 | `frontend` |
 | CodeMirror 6（`@codemirror/*`、`@lezer/highlight`） | SQL 編輯器；打包成同源腳本放進 repo，版本與雜湊記在清單檔 | `frontend` 的編輯器打包檔 |
 | `esbuild` | 只在打包編輯器時使用，不進發行檔 | `frontend` 的編輯器打包檔 |
@@ -4076,6 +4195,23 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 40.10 | 取消共用 | dev 開著的 link、分頁、終端機立刻關閉，連線從清單消失 |
 | 40.11 | 擁有者改主機後，dev 再開啟 | 要重新輸入密碼，不會把記住的密碼送到新主機 |
 | 40.12 | 沒有 `connections.share` 的帳號設定共用 | 403 |
+
+### 42 雲端資料庫（P5）
+
+用本機的假服務驗收，還沒用真的雲端帳戶測過。
+
+| # | 操作 | 預期 |
+| --- | --- | --- |
+| 42.1 | 四家各新增一個帳戶；憑證錯誤；刪除帳戶 | 清單看得到身分；502 且不存；雲端沒有收到刪除請求 |
+| 42.2 | 搜尋資料庫檔、日誌、回應 | 找不到任何憑證與部署密碼的明文 |
+| 42.3 | 列出執行個體並匯入 | 清單正確；連線的主機、埠、加密方式、根憑證正確 |
+| 42.4 | 四家各部署一個 | 背景程序顯示進度，完成後有連線且密碼可用；密碼只出現在 151 的回應 |
+| 42.5 | 建立時服務回錯；建立後變成失敗；中途終止 | 訊息說明原因；沒有殘留連線；AWS 剛建的安全群組已刪除 |
+| 42.6 | 查自己的 IP；允許連入；重複允許；`0.0.0.0/0` | 服務收到正確的範圍；第二次也成功；422 |
+| 42.7 | AWS 簽章 | 官方文件的範例輸入算出相同的簽章；假服務逐一驗證簽章 |
+| 42.8 | `test_url` 設成 `http://example.com` | 拒絕啟動並說明 |
+| 42.9 | 地區填 `x.example.com/`、執行個體填 `../..`、名稱含 `&` | 422 或 404，沒有請求送到別的位址或路徑 |
+| 42.10 | 用別人的帳戶編號；沒有 `cloud` 權限 | 404；403 |
 
 ### 43 檔案管理（P5）
 

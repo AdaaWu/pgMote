@@ -1,5 +1,7 @@
 # 10 雲端託管資料庫整合（P5）
 
+> 2026-12-27：BigAnimal 改成 pgEdge Starfleet，端點與做法以設計書和決策 D65 為準，下面保留原計劃。
+
 ## 重點
 
 - 支援四家：AWS RDS、Azure Database for PostgreSQL（Flexible Server）、Google Cloud SQL、EDB BigAnimal（pgAdmin 同樣支援這四家）。
