@@ -109,6 +109,14 @@ fn rule(method: &Method, route: &str) -> Option<Rule> {
         ("POST", "/links/{lid}/server/replay" | "/links/{lid}/server/password") => Needs(ServerOps),
         ("POST", "/links/{lid}/settings/preview" | "/links/{lid}/settings/apply") => Needs(ServerOps),
 
+        // EDB 專屬功能只讀取與產生語句
+        ("POST", "/links/{lid}/edb/statement") => Login,
+        ("GET", "/links/{lid}/db/{db}/packages/{oid}/members") => Login,
+        ("GET", "/links/{lid}/db/{db}/dbms-scheduler" | "/links/{lid}/db/{db}/dbms-scheduler/status") => Login,
+        ("GET", "/links/{lid}/db/{db}/dbms-scheduler/runs") => Login,
+        ("GET", "/links/{lid}/pgd/status" | "/links/{lid}/pgd/groups") => Login,
+        ("GET", "/links/{lid}/pgd/nodes" | "/links/{lid}/pgd/replication") => Login,
+
         // 規則清單是用 SQL 讀的；規則檔與遠端設定檔是主機上的檔案
         ("GET", "/links/{lid}/hba") | ("POST", "/links/{lid}/wizard/preview") => Login,
         ("GET", "/links/{lid}/hba/file" | "/links/{lid}/remote/{file}") => Needs(HbaApply),

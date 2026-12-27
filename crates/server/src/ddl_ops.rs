@@ -7,6 +7,7 @@ use axum::{
 use pgmote_core::{
     catalog::Kind,
     ops::{self, Built, OpError},
+    epas::EdbKind,
     structure::{self, ListKind},
     tokio_postgres::Client,
 };
@@ -16,6 +17,7 @@ use serde::Deserialize;
 use crate::{
     audit,
     auth::{Actor, Owner},
+    edb,
     error::{ApiErr, ApiJson, ApiResult},
     links::Link,
     state::AppState,
@@ -33,17 +35,29 @@ pub async fn list(
     Path((lid, db)): Path<(String, String)>,
     Query(query): Query<ListQuery>,
 ) -> ApiResult<Json<Items<ObjectItem>>> {
-    let kind =
-        query.kind.as_deref().and_then(ListKind::parse).ok_or_else(|| ApiErr::field("kind", "不是可列出的物件種類"))?;
+    let name = query.kind.as_deref().unwrap_or_default();
+    let special = EdbKind::parse(name);
+    let kind = ListKind::parse(name);
+    if special.is_none() && kind.is_none() {
+        return Err(ApiErr::field("kind", "不是可列出的物件種類"));
+    }
     let parent = match query.parent.as_deref() {
         Some(text) => Some(text.parse::<u32>().map_err(|_| ApiErr::field("parent", "必須是 oid"))?),
         None => None,
     };
-    if kind.needs_parent() && parent.is_none() {
+    if parent.is_none() && (special.is_some_and(EdbKind::needs_parent) || kind.is_some_and(ListKind::needs_parent)) {
         return Err(ApiErr::field("parent", "這種物件需要上層物件的 oid"));
     }
-    let client = state.links.get(&owner, &lid)?.client(&db).await?;
-    let items = structure::list(&client, kind, parent.unwrap_or_default()).await.map_err(|e| ApiErr::pg(&e))?;
+    let parent = parent.unwrap_or_default();
+    let link = state.links.get(&owner, &lid)?;
+    let Some(kind) = kind else {
+        return edb::list(&link, &db, special, parent).await;
+    };
+    let client = link.client(&db).await?;
+    let mut items = structure::list(&client, kind, parent).await.map_err(|e| ApiErr::pg(&e))?;
+    if link.info.epas && kind == ListKind::Trigger {
+        edb::drop_compound(&client, parent, &mut items).await?;
+    }
     Ok(Json(Items { items }))
 }
 

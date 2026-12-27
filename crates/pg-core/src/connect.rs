@@ -193,6 +193,8 @@ pub struct Connected {
     pub client: Client,
     pub server_version: String,
     pub server_version_num: i32,
+    /// EDB Postgres Advanced Server
+    pub epas: bool,
     pub tls: bool,
     canceller: Canceller,
     /// 伺服器送來的通知，例如 RAISE NOTICE
@@ -336,19 +338,21 @@ fn classify(error: &tokio_postgres::Error) -> ConnectFailure {
     }
 }
 
-async fn inspect(client: &Client) -> Result<(String, i32, bool), ConnectFailure> {
+async fn inspect(client: &Client) -> Result<(String, i32, bool, bool), ConnectFailure> {
     let row = client
         .query_one(
             "SELECT pg_catalog.current_setting('server_version'),
                     pg_catalog.current_setting('server_version_num')::int4,
-                    COALESCE((SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid = pg_catalog.pg_backend_pid()), false)",
+                    COALESCE((SELECT ssl FROM pg_catalog.pg_stat_ssl WHERE pid = pg_catalog.pg_backend_pid()), false),
+                    pg_catalog.version()",
             &[],
         )
         .await
         .map_err(|e| classify(&e))?;
     let version: String = row.get(0);
     let version = version.split_whitespace().next().unwrap_or("").to_owned();
-    Ok((version, row.get(1), row.get(2)))
+    let epas = row.get::<_, &str>(3).contains("EnterpriseDB");
+    Ok((version, row.get(1), row.get(2), epas))
 }
 
 /// 直接連到主機；每個位址分到的時間不超過總時間
@@ -416,7 +420,7 @@ async fn start(params: &ConnParams, stream: Stream, endpoint: Endpoint) -> Resul
         (client, Some(make), drive(connection))
     };
 
-    let (server_version, server_version_num, tls) = inspect(&client).await?;
+    let (server_version, server_version_num, tls, epas) = inspect(&client).await?;
     let role = params.role.iter().map(|role| ("role", role.as_str()));
     for (name, value) in params.settings.iter().map(|(name, value)| (name.as_str(), value.as_str())).chain(role) {
         client.query_one("SELECT pg_catalog.set_config($1, $2, false)", &[&name, &value]).await.map_err(|e| {
@@ -437,7 +441,7 @@ async fn start(params: &ConnParams, stream: Stream, endpoint: Endpoint) -> Resul
         tls: if tls { make } else { None },
         host: params.host.clone(),
     };
-    Ok(Connected { client, server_version, server_version_num, tls, canceller, notices, notifications })
+    Ok(Connected { client, server_version, server_version_num, epas, tls, canceller, notices, notifications })
 }
 
 /// 建立連線；失敗時回報卡住的階段

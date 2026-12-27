@@ -500,10 +500,8 @@ pub async fn dependencies(client: &Client, kind: Kind, oid: u32) -> Result<Depen
 }
 
 /// 搜尋使用者 schema 內的物件，名稱不分大小寫的部分比對
-pub async fn search(client: &Client, text: &str, limit: i64) -> Result<SearchResult, Error> {
-    let rows = client
-        .query(
-            "SELECT o.kind, o.oid, o.schema, o.name
+pub async fn search(client: &Client, text: &str, limit: i64, epas: bool) -> Result<SearchResult, Error> {
+    const SQL: &str = "SELECT o.kind, o.oid, o.schema, o.name
              FROM (
                  SELECT 'schema' AS kind, n.oid, n.nspname AS schema, n.nspname AS name
                  FROM pg_catalog.pg_namespace n
@@ -539,10 +537,11 @@ pub async fn search(client: &Client, text: &str, limit: i64) -> Result<SearchRes
              ORDER BY (pg_catalog.lower(o.name) = pg_catalog.lower($1)) DESC,
                       (pg_catalog.strpos(pg_catalog.lower(o.name), pg_catalog.lower($1)) = 1) DESC,
                       o.name, o.schema, o.kind, o.oid
-             LIMIT $2",
-            &[&text, &(limit + 1)],
-        )
-        .await?;
+             LIMIT $2";
+    // EPAS 的 Package 也是 pg_namespace 的一列
+    const OWN: &str = "(SELECT * FROM pg_catalog.pg_namespace WHERE nspparent = 0)";
+    let sql = if epas { SQL.replace("pg_catalog.pg_namespace", OWN) } else { SQL.to_owned() };
+    let rows = client.query(&sql, &[&text, &(limit + 1)]).await?;
     let truncated = rows.len() as i64 > limit;
     let items = rows
         .iter()

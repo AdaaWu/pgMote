@@ -155,6 +155,7 @@ pub async fn open(
         ssl_downgraded: params.ssl_mode < SslMode::VerifyFull && !params.is_local(),
         ssh_tunnel: params.dialer.is_some(),
         shared: resolved.shared,
+        epas: connected.epas,
         opened_at: clock::now(),
     };
     let link = Link { info: info.clone(), owner, user: account.id, pools: Mutex::new(HashMap::new()), params };

@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 use crate::{
     auth::Owner,
+    edb,
     error::{ApiErr, ApiResult},
     state::AppState,
 };
@@ -19,11 +20,12 @@ pub async fn database(
     Extension(Owner(owner)): Extension<Owner>,
     Path((lid, db)): Path<(String, String)>,
 ) -> ApiResult<Json<DbOverview>> {
-    let client = state.links.get(&owner, &lid)?.client(&db).await?;
+    let link = state.links.get(&owner, &lid)?;
+    let (client, epas) = (link.client(&db).await?, link.info.epas);
     // 獨立執行，請求中斷時交易仍會結束，連線不會帶著未結束的交易回到池中
     tokio::spawn(async move {
         client.batch_execute("BEGIN READ ONLY").await.map_err(|e| ApiErr::pg(&e))?;
-        let found = overview::database(&client).await.map_err(|e| ApiErr::pg(&e));
+        let found = overview::database(&client, epas).await.map_err(|e| ApiErr::pg(&e));
         client.batch_execute("ROLLBACK").await.map_err(|e| ApiErr::pg(&e))?;
         found.map(Json)
     })
@@ -46,8 +48,12 @@ pub async fn counts(
         Some(text) => Some(text.parse::<u32>().map_err(|_| ApiErr::field("schema", "必須是 oid"))?),
         None => None,
     };
-    let client = state.links.get(&owner, &lid)?.client(&db).await?;
-    let items = overview::counts(&client, schema).await.map_err(|e| ApiErr::pg(&e))?;
+    let link = state.links.get(&owner, &lid)?;
+    let client = link.client(&db).await?;
+    let mut items = overview::counts(&client, schema, link.info.epas).await.map_err(|e| ApiErr::pg(&e))?;
+    if let Some(schema) = schema.filter(|_| link.info.epas) {
+        items.extend(edb::counts(&client, schema).await?);
+    }
     Ok(Json(Items { items }))
 }
 

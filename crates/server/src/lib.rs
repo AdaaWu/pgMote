@@ -16,6 +16,7 @@ mod create;
 mod crypto;
 mod data;
 mod ddl_ops;
+mod edb;
 mod erd;
 mod error;
 mod files;
@@ -165,6 +166,15 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/restore", post(backup::restore))
         .route("/jobs/{id}", get(jobs::detail).delete(jobs::remove))
         .route("/jobs/{id}/cancel", post(jobs::cancel))
+        .route("/links/{lid}/edb/statement", post(edb::statement))
+        .route("/links/{lid}/db/{db}/packages/{oid}/members", get(edb::members))
+        .route("/links/{lid}/db/{db}/dbms-scheduler/status", get(edb::scheduler_status))
+        .route("/links/{lid}/db/{db}/dbms-scheduler", get(edb::scheduler))
+        .route("/links/{lid}/db/{db}/dbms-scheduler/runs", get(edb::scheduler_runs))
+        .route("/links/{lid}/pgd/status", get(edb::pgd_status))
+        .route("/links/{lid}/pgd/groups", get(edb::pgd_groups))
+        .route("/links/{lid}/pgd/nodes", get(edb::pgd_nodes))
+        .route("/links/{lid}/pgd/replication", get(edb::pgd_replication))
         .route("/links/{lid}/monitor/stats", get(monitor::stats))
         .route("/links/{lid}/monitor/activity", get(monitor::activity))
         .route("/links/{lid}/monitor/sessions/{pid}/{action}", post(monitor::signal))

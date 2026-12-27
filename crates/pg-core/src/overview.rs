@@ -135,7 +135,7 @@ async fn findings(client: &Client) -> Result<Vec<Finding>, Error> {
 }
 
 /// 需要在交易裡呼叫，逾時設定只對這個交易有效
-pub async fn database(client: &Client) -> Result<DbOverview, Error> {
+pub async fn database(client: &Client, epas: bool) -> Result<DbOverview, Error> {
     client.batch_execute("SET LOCAL lock_timeout = '1500ms'; SET LOCAL statement_timeout = '15s'; SAVEPOINT sizes").await?;
     let (tables, estimated) = match tables(client, true).await {
         Ok(found) => (found, false),
@@ -156,7 +156,7 @@ pub async fn database(client: &Client) -> Result<DbOverview, Error> {
             &[],
         )
         .await?;
-    let counts = counts(client, None).await?;
+    let counts = counts(client, None, epas).await?;
     let total = counts.iter().filter(|c| c.kind == "table" || c.kind == "matview").map(|c| c.count).sum::<i64>();
     Ok(DbOverview {
         size_bytes: row.get(0),
@@ -171,10 +171,12 @@ pub async fn database(client: &Client) -> Result<DbOverview, Error> {
 }
 
 /// 各種物件的數量，條件與物件樹的清單一致；沒指定 schema 時算全部使用者 schema，並附上資料庫層的種類
-pub async fn counts(client: &Client, schema: Option<u32>) -> Result<Vec<KindCount>, Error> {
+pub async fn counts(client: &Client, schema: Option<u32>, epas: bool) -> Result<Vec<KindCount>, Error> {
+    // EPAS 的 Package 也是 pg_namespace 的一列
+    let own = if epas { " AND n.nspparent = 0" } else { "" };
     let mut sql = format!(
         "WITH ns AS (SELECT n.oid FROM pg_catalog.pg_namespace n
-                     WHERE CASE WHEN $1::oid IS NULL THEN {USER_SCHEMA} ELSE n.oid = $1 END),
+                     WHERE CASE WHEN $1::oid IS NULL THEN {USER_SCHEMA}{own} ELSE n.oid = $1 END),
          rel AS (SELECT c.relkind, c.relispartition FROM pg_catalog.pg_class c JOIN ns ON ns.oid = c.relnamespace),
          fn AS (SELECT p.prokind, p.prorettype IN ('pg_catalog.trigger'::regtype, 'pg_catalog.event_trigger'::regtype) AS trg
                 FROM pg_catalog.pg_proc p JOIN ns ON ns.oid = p.pronamespace),

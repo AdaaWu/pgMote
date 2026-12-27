@@ -578,6 +578,9 @@ pub struct LinkInfo {
     /// 由別人共用的連線開啟，不能動主機上的設定檔
     #[serde(default)]
     pub shared: bool,
+    /// EDB Postgres Advanced Server
+    #[serde(default)]
+    pub epas: bool,
     pub opened_at: String,
 }
 
@@ -2966,4 +2969,220 @@ pub struct DebugCommand {
     pub name: Option<String>,
     pub value: Option<String>,
     pub frame: Option<i32>,
+}
+
+/// EDB：Package 的一個成員；kind 為 function、procedure、variable
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageMember {
+    pub kind: String,
+    pub name: String,
+    /// 函式與程序是參數，變數是型別
+    pub detail: String,
+    pub returns: Option<String>,
+    pub public: bool,
+}
+
+/// EDB：要產生的語句
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EdbStatement {
+    Package { schema: String, name: String },
+    Synonym { schema: String, name: String, target_schema: String, target_name: String },
+    CompoundTrigger { schema: String, table: String, name: String, events: Vec<String> },
+    ResourceGroup { name: String, cpu_rate_limit: Option<f64>, dirty_rate_limit: Option<f64> },
+    Program(DbmsProgramSpec),
+    Schedule(DbmsScheduleSpec),
+    Job(DbmsJobSpec),
+    Control { target: DbmsKind, name: String, action: DbmsAction, #[serde(default)] force: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DbmsKind {
+    Program,
+    Schedule,
+    Job,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DbmsAction {
+    Enable,
+    Disable,
+    Run,
+    Drop,
+}
+
+/// EDB 排程器：程式的一個參數
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbmsArgument {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub type_name: String,
+    #[serde(default)]
+    pub default_value: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbmsProgramSpec {
+    pub name: String,
+    /// PLSQL_BLOCK 或 PROCEDURE
+    pub program_type: String,
+    pub action: String,
+    #[serde(default)]
+    pub arguments: Vec<DbmsArgument>,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub comments: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbmsScheduleSpec {
+    pub name: String,
+    pub repeat_interval: String,
+    #[serde(default)]
+    pub start_date: Option<String>,
+    #[serde(default)]
+    pub end_date: Option<String>,
+    #[serde(default)]
+    pub comments: Option<String>,
+}
+
+/// 程式加排程，或動作加重複頻率，兩種擇一
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbmsJobSpec {
+    pub name: String,
+    #[serde(default)]
+    pub program: Option<String>,
+    #[serde(default)]
+    pub schedule: Option<String>,
+    /// PLSQL_BLOCK 或 STORED_PROCEDURE
+    #[serde(default)]
+    pub job_type: Option<String>,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub repeat_interval: Option<String>,
+    /// 依序傳給程式的參數值
+    #[serde(default)]
+    pub values: Vec<String>,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub comments: Option<String>,
+}
+
+/// EDB 排程器：裝好了沒有；沒有權限看設定時為空
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbmsStatus {
+    pub preloaded: Option<bool>,
+    pub database_listed: Option<bool>,
+    pub job_scheduler: bool,
+    pub dbms_scheduler: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbmsProgram {
+    pub name: String,
+    pub program_type: Option<String>,
+    pub action: Option<String>,
+    pub arguments: Option<String>,
+    pub enabled: bool,
+    pub comments: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbmsSchedule {
+    pub name: String,
+    pub repeat_interval: Option<String>,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    pub comments: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbmsJob {
+    pub name: String,
+    pub program: Option<String>,
+    pub schedule: Option<String>,
+    pub action: Option<String>,
+    pub repeat_interval: Option<String>,
+    pub enabled: bool,
+    /// r 執行中、s 成功、f 失敗
+    pub last_status: Option<String>,
+    pub last_start: Option<String>,
+    pub next_run: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbmsList {
+    pub programs: Vec<DbmsProgram>,
+    pub schedules: Vec<DbmsSchedule>,
+    pub jobs: Vec<DbmsJob>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbmsRun {
+    pub id: i64,
+    pub status: String,
+    pub started_at: Option<String>,
+    pub finished_at: Option<String>,
+    pub error: Option<String>,
+}
+
+/// PGD：連線的資料庫是不是叢集節點
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PgdStatus {
+    pub installed: bool,
+    pub version: Option<String>,
+    pub node_name: Option<String>,
+    pub group_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PgdGroup {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub group_type: Option<String>,
+    pub parent: Option<String>,
+    pub location: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PgdNode {
+    pub name: String,
+    pub group: Option<String>,
+    pub kind: Option<String>,
+    pub state: Option<String>,
+    pub target_state: Option<String>,
+    /// 其他節點沒有回應時為空
+    pub version: Option<String>,
+    pub is_local: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PgdSlot {
+    pub origin: String,
+    pub target: String,
+    pub state: Option<String>,
+    pub active: bool,
+    pub lag_seconds: Option<f64>,
+    pub lag_bytes: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PgdRaft {
+    pub group: String,
+    pub leader: Option<String>,
+    pub voting_nodes: Option<i32>,
+    pub states: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PgdReplication {
+    pub slots: Vec<PgdSlot>,
+    pub raft: Vec<PgdRaft>,
+    /// 其他節點沒有回應，Raft 只有這個節點看到的狀態
+    pub raft_partial: bool,
 }

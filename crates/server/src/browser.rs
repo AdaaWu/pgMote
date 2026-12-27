@@ -6,7 +6,9 @@ use axum::{
 };
 use pgmote_core::{
     catalog::{self, Kind},
-    ddl, script, stats,
+    ddl,
+    epas::EdbKind,
+    script, stats,
     tokio_postgres::error::SqlState,
 };
 use pgmote_shared::{
@@ -17,6 +19,7 @@ use serde::Deserialize;
 
 use crate::{
     auth::Owner,
+    edb,
     error::{ApiErr, ApiResult},
     state::AppState,
 };
@@ -46,8 +49,12 @@ pub async fn schemas(
     Extension(Owner(owner)): Extension<Owner>,
     Path((lid, db)): Path<(String, String)>,
 ) -> ApiResult<Json<Items<SchemaItem>>> {
-    let client = state.links.get(&owner, &lid)?.client(&db).await?;
-    let items = catalog::schemas(&client).await.map_err(|e| ApiErr::pg(&e))?;
+    let link = state.links.get(&owner, &lid)?;
+    let client = link.client(&db).await?;
+    let mut items = catalog::schemas(&client).await.map_err(|e| ApiErr::pg(&e))?;
+    if link.info.epas {
+        edb::tidy_schemas(&client, &mut items).await?;
+    }
     Ok(Json(Items { items }))
 }
 
@@ -88,8 +95,12 @@ pub async fn definition(
     Extension(Owner(owner)): Extension<Owner>,
     Path((lid, db, kind, oid)): Path<(String, String, String, u32)>,
 ) -> ApiResult<Json<Definition>> {
+    let link = state.links.get(&owner, &lid)?;
+    if let Some(kind) = EdbKind::parse(&kind) {
+        return edb::definition(&link, &db, kind, oid).await;
+    }
     let kind = Kind::parse(&kind).ok_or_else(ApiErr::not_found)?;
-    let client = state.links.get(&owner, &lid)?.client(&db).await?;
+    let client = link.client(&db).await?;
     ddl::definition_of(&client, kind, oid, client.version_num())
         .await
         .map_err(|e| ApiErr::pg(&e))?
@@ -102,8 +113,13 @@ pub async fn dependencies(
     Extension(Owner(owner)): Extension<Owner>,
     Path((lid, db, kind, oid)): Path<(String, String, String, u32)>,
 ) -> ApiResult<Json<Dependencies>> {
+    let link = state.links.get(&owner, &lid)?;
+    if EdbKind::parse(&kind).is_some() {
+        edb::need_epas(&link)?;
+        return Ok(Json(Dependencies { depends_on: Vec::new(), dependents: Vec::new() }));
+    }
     let kind = Kind::parse(&kind).ok_or_else(ApiErr::not_found)?;
-    let client = state.links.get(&owner, &lid)?.client(&db).await?;
+    let client = link.client(&db).await?;
     catalog::dependencies(&client, kind, oid).await.map(Json).map_err(|e| ApiErr::pg(&e))
 }
 
@@ -136,14 +152,20 @@ pub async fn object_script(
     Path((lid, db, kind, oid)): Path<(String, String, String, u32)>,
     Query(query): Query<ScriptQuery>,
 ) -> ApiResult<Json<ObjectScript>> {
+    let bad_action = || ApiErr::field("action", "這種物件沒有這個語句樣板");
+    let link = state.links.get(&owner, &lid)?;
+    if let Some(kind) = EdbKind::parse(&kind) {
+        let action = query.action.filter(|action| kind.has_action(action)).ok_or_else(bad_action)?;
+        return edb::script(&link, &db, kind, oid, &action).await;
+    }
     let kind = Kind::parse(&kind).ok_or_else(ApiErr::not_found)?;
     let action = query
         .action
         .as_deref()
         .and_then(script::Action::parse)
         .filter(|action| action.fits(kind))
-        .ok_or_else(|| ApiErr::field("action", "這種物件沒有這個語句樣板"))?;
-    let client = state.links.get(&owner, &lid)?.client(&db).await?;
+        .ok_or_else(bad_action)?;
+    let client = link.client(&db).await?;
     let sql = script::build(&client, kind, oid, action).await.map_err(|e| ApiErr::pg(&e))?;
     sql.map(|sql| Json(ObjectScript { sql })).ok_or_else(ApiErr::not_found)
 }
@@ -206,8 +228,9 @@ pub async fn search(
             _ => return Err(ApiErr::field("limit", "必須是 1 到 200 的整數")),
         },
     };
-    let client = state.links.get(&owner, &lid)?.client(&db).await?;
-    catalog::search(&client, &text, limit).await.map(Json).map_err(|e| ApiErr::pg(&e))
+    let link = state.links.get(&owner, &lid)?;
+    let client = link.client(&db).await?;
+    catalog::search(&client, &text, limit, link.info.epas).await.map(Json).map_err(|e| ApiErr::pg(&e))
 }
 
 /// 補全清單最多帶的欄位數
