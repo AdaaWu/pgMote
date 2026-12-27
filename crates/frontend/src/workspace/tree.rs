@@ -121,6 +121,9 @@ const SCHEMA_SECTIONS: &[Section] = &[
     ),
 ];
 
+/// 只有 EPAS 有的種類
+const EDB_SECTION: Section = ("EDB 專屬（實驗性）", &[("package", "Package"), ("synonym", "Synonym")]);
+
 /// 資料庫底下、不屬於任何 schema 的分類與種類
 const DATABASE_SECTIONS: &[Section] = &[
     ("擴充與語言", &[("extension", "擴充套件"), ("language", "程序語言"), ("cast", "轉型")]),
@@ -201,6 +204,10 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
             nodes.push(roles);
             let kind = NodeKind::DbGroup { db: link.database.clone(), kind: "tablespace" };
             nodes.push(NodeData::new(t("表空間"), "tablespace", kind));
+            if link.epas {
+                let kind = NodeKind::DbGroup { db: link.database.clone(), kind: "resource_group" };
+                nodes.push(NodeData::new(t("資源群組"), "resource_group", kind));
+            }
             Ok(nodes)
         }
         NodeKind::Database => {
@@ -229,7 +236,9 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
         }
         NodeKind::Schema { db, oid } => {
             let counts = api::get::<Items<KindCount>>(&format!("{base}/db/{}/counts?schema={oid}", api::enc(db))).await?;
-            Ok(sections(SCHEMA_SECTIONS, &counts.items, |kind| NodeKind::Group { db: db.clone(), schema_oid: *oid, kind }))
+            let mut list = SCHEMA_SECTIONS.to_vec();
+            list.extend(link.epas.then_some(EDB_SECTION));
+            Ok(sections(&list, &counts.items, |kind| NodeKind::Group { db: db.clone(), schema_oid: *oid, kind }))
         }
         NodeKind::Fixed(children) => Ok(children.clone()),
         NodeKind::Group { db, schema_oid, kind } => {
@@ -263,6 +272,7 @@ async fn load(link: &LinkInfo, kind: &NodeKind, name: &str) -> ApiResult<Vec<Nod
         NodeKind::Table { db, oid } => {
             Ok([("index", t("索引")), ("constraint", t("約束")), ("trigger", t("觸發器")), ("policy", t("原則")), ("rule", t("規則")), ("partition", t("分割區"))]
                 .into_iter()
+                .chain(link.epas.then_some(("compound_trigger", "Compound Trigger")))
                 .map(|(kind, label)| NodeData::new(label, kind, NodeKind::TableGroup { db: db.clone(), table_oid: *oid, kind }))
                 .collect())
         }

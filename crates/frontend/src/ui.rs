@@ -102,6 +102,17 @@ pub fn field_label(field: &str) -> String {
         "q" => t("搜尋文字"),
         "content" => t("規則檔"),
         "base_sha256" => t("讀取時的版本"),
+        "table" => t("資料表"),
+        "events" => t("事件"),
+        "target_schema" => t("指向的 schema"),
+        "target_name" => t("指向的物件"),
+        "cpu_rate_limit" => t("CPU 上限（1 代表一顆核心）"),
+        "dirty_rate_limit" => t("寫入上限（每秒 KB）"),
+        "program" => t("排程程式"),
+        "program_type" => t("種類"),
+        "arguments" => t("參數"),
+        "action" => t("動作"),
+        "repeat_interval" => t("重複頻率"),
         other => other,
     };
     label.to_owned()

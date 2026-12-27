@@ -4344,6 +4344,7 @@ table.data td.wrap {
 
 /* 標題與頁籤旁的數量 */
 h2 .count,
+.pgd-group .count,
 .nav-btn .count,
 .group-toggle .count,
 .batch .count {
@@ -4674,6 +4675,82 @@ tr.dimmed td {
   min-width: 0;
   overflow-wrap: anywhere;
   white-space: normal;
+}
+
+/* EDB 專屬 */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+table.data td.clip {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.check-list,
+.pgd-nodes {
+  display: grid;
+  gap: 10px;
+  padding: 0;
+  margin: 10px 0 18px;
+  list-style: none;
+}
+
+.check-list li {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  align-items: start;
+}
+
+.check-list .tag {
+  justify-self: start;
+}
+
+.check-list p {
+  margin: 2px 0 0;
+}
+
+.pgd-nodes {
+  margin: 10px 0 0;
+}
+
+.pgd-group h3 {
+  margin: 0;
+}
+
+.edb-panel > h2,
+.edb-panel > .section-head {
+  margin: 24px 0 8px;
+}
+
+.edb-panel .actions.left {
+  align-items: flex-end;
+}
+
+/* 視窗窄時橫向捲動，動作鈕留在右邊 */
+.edb-panel table.data td.row-actions {
+  position: sticky;
+  right: 0;
+  background: var(--surface);
+  border-left: 1px solid var(--line);
+}
+
+.pgd-node {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.pgd-node.here {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.pgd-node p {
+  margin: 4px 0 0;
 }
 
 /* 開不了 SQL 分頁的原因 */

@@ -4,8 +4,8 @@ use crate::i18n::{t, tf, sql_comments};
 use crate::icons::KindIcon;
 use leptos::{prelude::*, task::spawn_local};
 use pgmote_shared::{
-    ApiError, DdlApplied, Definition, Dependencies, DependencyItem, Empty, ObjectScript, Permission, RowCount,
-    RowsRequest, TableProfile, TableRows,
+    ApiError, DdlApplied, Definition, Dependencies, DependencyItem, Empty, Items, ObjectScript, PackageMember, Permission,
+    RowCount, RowsRequest, TableProfile, TableRows,
 };
 
 use super::{
@@ -20,6 +20,7 @@ use super::{
 use crate::{
     api,
     ctx::can,
+    edb::{Experimental, is_edb},
     pages::debugger::DebugStart,
     ui::{ErrorBox, Menu, copy_text, number},
 };
@@ -62,6 +63,10 @@ pub fn kind_label(kind: &str) -> &'static str {
         "ts_dictionary" => t("全文檢索字典"),
         "ts_parser" => t("全文檢索解析器"),
         "ts_template" => t("全文檢索樣板"),
+        "package" => "Package",
+        "synonym" => "Synonym",
+        "compound_trigger" => "Compound Trigger",
+        "resource_group" => t("資源群組"),
         _ => t("物件"),
     }
 }
@@ -86,6 +91,21 @@ fn scripts_for(kind: &str) -> Vec<(&'static str, &'static str)> {
         ],
         "matview" => vec![select],
         "function" => vec![("call", t("執行"))],
+        "package" => vec![
+            ("replace_spec", t("修改規格")),
+            ("replace_body", t("修改主體")),
+            ("drop_body", t("只刪除主體")),
+            ("drop", t("刪除")),
+        ],
+        "synonym" => vec![("replace", t("改指向")), ("owner", t("變更擁有者")), ("drop", t("刪除"))],
+        "compound_trigger" => vec![
+            ("replace", t("修改內容")),
+            ("enable", t("啟用")),
+            ("disable", t("停用")),
+            ("rename", t("重新命名")),
+            ("drop", t("刪除")),
+        ],
+        "resource_group" => vec![("limits", t("修改上限")), ("rename", t("重新命名")), ("drop", t("刪除"))],
         _ => vec![],
     }
 }
@@ -112,10 +132,13 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
     let with_stats = has_stats(&object.kind);
     let scripts = scripts_for(&object.kind);
     let is_table = matches!(object.kind.as_str(), "table" | "view" | "matview" | "foreign_table");
-    // 0 資料、1 SQL 定義、2 相依關係、3 操作、4 匯入匯出、5 結構、6 統計
+    let edb = is_edb(&object.kind);
+    let is_package = object.kind == "package";
+    // 0 資料、1 SQL 定義、2 相依關係、3 操作、4 匯入匯出、5 結構、6 統計、7 成員
     let sub = RwSignal::new(match (has_data, has_structure) {
         (true, _) => 0_u8,
         (false, true) => 5,
+        _ if is_package => 7,
         _ => 1,
     });
     let copied = RwSignal::new(false);
@@ -146,6 +169,9 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                 Err(e) => error.set(Some(e)),
             }
         });
+        if edb {
+            return;
+        }
         spawn_local(async move {
             match api::get::<Dependencies>(&format!("{}/dependencies", base())).await {
                 Ok(found) => dependencies.set(Some(found)),
@@ -288,9 +314,22 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                             </button>
                         }
                     })}
-                <button class="nav-btn" class:active=move || sub.get() == 2 on:click=move |_| sub.set(2)>
-                    {t("相依關係")}
-                </button>
+                {is_package
+                    .then(|| {
+                        view! {
+                            <button class="nav-btn" class:active=move || sub.get() == 7 on:click=move |_| sub.set(7)>
+                                {t("成員")}
+                            </button>
+                        }
+                    })}
+                {(!edb)
+                    .then(|| {
+                        view! {
+                            <button class="nav-btn" class:active=move || sub.get() == 2 on:click=move |_| sub.set(2)>
+                                {t("相依關係")}
+                            </button>
+                        }
+                    })}
                 <button class="nav-btn" class:active=move || sub.get() == 1 on:click=move |_| sub.set(1)>
                     {t("SQL 定義")}
                 </button>
@@ -311,7 +350,19 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                         }
                     })}
             </nav>
+            {edb.then(|| view! { <Experimental /> })}
             <ErrorBox error=error />
+            {is_package
+                .then(|| {
+                    view! {
+                        <div class="object-body" class:hidden=move || sub.get() != 7>
+                            {move || {
+                                definition.track();
+                                view! { <PackageMembers object=object.get_value() /> }
+                            }}
+                        </div>
+                    }
+                })}
             {has_data
                 .then(|| {
                     view! {
@@ -410,5 +461,64 @@ pub fn ObjectView(object: ObjectRef) -> impl IntoView {
                     }
                 })}
         </section>
+    }
+}
+
+/// Package 裡的函式、程序與變數
+#[component]
+fn PackageMembers(object: ObjectRef) -> impl IntoView {
+    let members = RwSignal::new(None::<Vec<PackageMember>>);
+    let error = RwSignal::new(None::<ApiError>);
+    spawn_local(async move {
+        let url = format!("/api/links/{}/db/{}/packages/{}/members", api::enc(&object.link_id), api::enc(&object.db), object.oid);
+        match api::get::<Items<PackageMember>>(&url).await {
+            Ok(found) => {
+                members.try_set(Some(found.items));
+            }
+            Err(e) => {
+                error.try_set(Some(e));
+            }
+        }
+    });
+    let kind = |kind: &str| match kind {
+        "function" => t("函式"),
+        "procedure" => t("程序"),
+        _ => t("變數"),
+    };
+    view! {
+        <ErrorBox error=error />
+        {move || members.get().map(|list| {
+            if list.is_empty() {
+                return view! { <p class="empty">{t("規格裡沒有函式、程序或變數。")}</p> }.into_any();
+            }
+            view! {
+                <div class="table-wrap">
+                    <table class="data">
+                        <thead><tr><th>{t("種類")}</th><th>{t("名稱")}</th><th>{t("參數或型別")}</th><th>{t("回傳")}</th><th>{t("可見範圍")}</th></tr></thead>
+                        <tbody>
+                            {list
+                                .into_iter()
+                                .map(|m| view! {
+                                    <tr>
+                                        <td>{kind(&m.kind)}</td>
+                                        <td class="mono">{m.name.clone()}</td>
+                                        <td class="mono">{m.detail.clone()}</td>
+                                        <td class="mono">{m.returns.clone().unwrap_or_else(|| "—".into())}</td>
+                                        <td>
+                                            {if m.public {
+                                                view! { <span class="tag ok">{t("外部可用")}</span> }
+                                            } else {
+                                                view! { <span class="tag plain">{t("只在主體內")}</span> }
+                                            }}
+                                        </td>
+                                    </tr>
+                                })
+                                .collect_view()}
+                        </tbody>
+                    </table>
+                </div>
+            }
+                .into_any()
+        })}
     }
 }

@@ -12,7 +12,11 @@ use super::{
     ObjectRef, Ws,
     ops_view::{CREATE_DATABASE, CREATE_FUNCTION, CREATE_VIEW, OpForm},
 };
-use crate::{api, ui::ErrorBox};
+use crate::{
+    api,
+    edb::{EdbCreate, is_edb},
+    ui::ErrorBox,
+};
 
 pub const TYPES: [&str; 14] = [
     "bigint",
@@ -209,7 +213,8 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
         let (oid, name) = picked.filter(|_| !in_database).unwrap_or_else(|| (0, db.clone()));
         ObjectRef { link_id, link_name, db, kind: if in_database { "database" } else { "schema" }.into(), oid, name }
     });
-    let by_form = move || matches!(kind.get().as_str(), "view" | "function" | "database");
+    let by_form = move || matches!(kind.get().as_str(), "view" | "function" | "database") || is_edb(&kind.get());
+    let epas = move || place.with_value(|(id, ..)| ws.links.with(|links| links.iter().any(|link| link.id == *id && link.epas)));
     let kind_button = move |value: &'static str, label: &'static str| {
         view! {
             <button class="nav-btn" data-tour-node=format!("create-kind-{value}") class:active=move || kind.get() == value on:click=move |_| kind.set(value.into())>
@@ -246,10 +251,14 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
             <nav class="subtabs" data-tour="create-kinds">
                 {kind_button("table", t("資料表"))} {kind_button("view", t("檢視"))} {kind_button("index", t("索引"))}
                 {kind_button("function", t("函式"))} {kind_button("schema", "Schema")} {kind_button("database", t("資料庫"))}
+                <Show when=epas>
+                    {kind_button("package", "Package")} {kind_button("synonym", "Synonym")}
+                    {kind_button("compound_trigger", "Compound Trigger")} {kind_button("resource_group", t("資源群組"))}
+                </Show>
             </nav>
             <div class="create-form">
-                <Show when=move || !matches!(kind.get().as_str(), "schema" | "database")>{schema_select}</Show>
-                <Show when=move || kind.get() == "index">
+                <Show when=move || !matches!(kind.get().as_str(), "schema" | "database" | "resource_group")>{schema_select}</Show>
+                <Show when=move || matches!(kind.get().as_str(), "index" | "compound_trigger")>
                     <label class="field">
                         <span>{t("資料表")}</span>
                         <select prop:value=move || table.get() on:change=move |e| table.set(event_target_value(&e))>
@@ -429,6 +438,11 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
                     _ => return None,
                 };
                 Some(view! { <OpForm op=op object=container column=None on_done=Callback::new(|_| ()) /> })
+            }}
+            {move || {
+                let kind = ["package", "synonym", "compound_trigger", "resource_group"].into_iter().find(|name| kind.get() == *name)?;
+                let (link_id, _, db) = place.get_value();
+                Some(view! { <EdbCreate kind=kind link_id=link_id db=db schema=schema table=table /> })
             }}
             <ErrorBox error=error />
             <div class="actions" class:hidden=by_form>

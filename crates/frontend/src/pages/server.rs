@@ -2,13 +2,16 @@
 
 use crate::i18n::{t, tf};
 use leptos::{prelude::*, task::spawn_local};
-use pgmote_shared::{ApiError, Items, LinkInfo, Permission, SettingChange, SettingItem, SettingsApplied, SettingsPlan, SettingsRequest};
+use pgmote_shared::{ApiError, Items, LinkInfo, Permission, PgdStatus, SettingChange, SettingItem, SettingsApplied, SettingsPlan, SettingsRequest};
 
 use crate::{
     api,
     ctx::can,
     guide::{PageGuide, SERVER},
-    pages::{monitor::MonitorPanel, remote_files::RemoteFilesPanel, replication::ReplicationPanel, server_ops::ServerOpsPanel},
+    pages::{
+        dbms_scheduler::DbmsSchedulerPanel, monitor::MonitorPanel, pgd::PgdPanel, remote_files::RemoteFilesPanel, replication::ReplicationPanel,
+        server_ops::ServerOpsPanel,
+    },
     ui::{ErrorBox, NeedLink},
     workspace::Ws,
 };
@@ -53,6 +56,25 @@ pub fn ServerView() -> impl IntoView {
         });
     };
     load_links();
+    let epas = Memo::new(move |_| links.with(|list| list.iter().any(|l| l.id == link.get() && l.epas)));
+    let pgd = RwSignal::new(false);
+    // 換連線後，專屬分頁不適用就回到監控
+    Effect::new(move |_| {
+        let id = link.get();
+        pgd.set(false);
+        if tab.get_untracked() == 6 || (tab.get_untracked() == 5 && !epas.get_untracked()) {
+            tab.set(0);
+        }
+        if id.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            let found = api::get::<PgdStatus>(&format!("/api/links/{}/pgd/status", api::enc(&id))).await;
+            if link.try_get_untracked() == Some(id) {
+                pgd.set(found.is_ok_and(|status| status.installed));
+            }
+        });
+    });
     // 變更密碼後這條 link 會被關閉，重新讀連線清單
     let on_closed = Callback::new(move |_: ()| load_links());
 
@@ -75,6 +97,12 @@ pub fn ServerView() -> impl IntoView {
                 <Show when=|| can(Permission::HbaApply)>
                     <button class="nav-btn" data-tour-tab="remote" class:active=move || tab.get() == 3 on:click=move |_| tab.set(3)>{t("遠端設定檔")}</button>
                 </Show>
+                <Show when=move || epas.get()>
+                    <button class="nav-btn" data-tour-tab="dbms" class:active=move || tab.get() == 5 on:click=move |_| tab.set(5)>{t("EDB 排程器")}</button>
+                </Show>
+                <Show when=move || pgd.get()>
+                    <button class="nav-btn" data-tour-tab="pgd" class:active=move || tab.get() == 6 on:click=move |_| tab.set(6)>"PGD"</button>
+                </Show>
             </nav>
             {move || {
                 let id = link.get();
@@ -85,6 +113,8 @@ pub fn ServerView() -> impl IntoView {
                     0 => view! { <MonitorPanel link_id=id /> }.into_any(),
                     1 => view! { <SettingsPanel link_id=id /> }.into_any(),
                     4 => view! { <ReplicationPanel link_id=id /> }.into_any(),
+                    5 => view! { <DbmsSchedulerPanel link_id=id /> }.into_any(),
+                    6 => view! { <PgdPanel link_id=id /> }.into_any(),
                     3 if links.with(|list| list.iter().any(|l| l.id == id && l.shared)) => {
                         view! { <p class="notice info">{t("這條連線由別人共用，遠端設定檔只有擁有者能編輯。")}</p> }.into_any()
                     }

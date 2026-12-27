@@ -1482,6 +1482,10 @@ fn ops_for(kind: &str) -> (Vec<&'static Op>, Vec<&'static Op>) {
 }
 
 pub fn has_ops(kind: &str) -> bool {
+    // EDB 專屬物件只產生語句，不提供會直接執行的操作
+    if crate::edb::is_edb(kind) {
+        return false;
+    }
     // 有操作的種類一定有註解或刪除
     let (create, alter) = ops_for(kind);
     !create.is_empty() || !alter.is_empty() || !maintenance_for(kind).is_empty()

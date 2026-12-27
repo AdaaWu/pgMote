@@ -4,6 +4,7 @@
 mod api;
 mod ctx;
 mod diagram;
+mod edb;
 mod editor;
 mod files;
 mod geometry;
