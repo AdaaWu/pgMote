@@ -177,6 +177,11 @@ pub fn GeometryView(columns: Vec<String>, rows: Vec<DataRow>, shapes: Vec<usize>
     };
     view! {
         <div class="geo-view">
+            <p class="muted">
+                <span class="tag warn">{t("實驗性")}</span>
+                " "
+                {t("照 PostGIS 官方格式撰寫，還沒在真的 PostGIS 上測過。")}
+            </p>
             {several
                 .then(|| {
                     view! {
