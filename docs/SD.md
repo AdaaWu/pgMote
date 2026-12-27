@@ -801,9 +801,18 @@ flowchart TD
 | 156 | POST | `/api/files/mkdir` | 建資料夾（P5） | 43.1 |
 | 157 | POST | `/api/files/rename` | 改名或搬移（P5） | 43.1 |
 | 158 | DELETE | `/api/files?path=` | 刪除檔案或資料夾（P5） | 43.1 |
+| 159 | POST | `/api/links/{lid}/edb/statement` | 產生 EDB 物件與排程器的語句，不執行（P6） | 45.4、46.3 |
+| 160 | GET | `/api/links/{lid}/db/{db}/packages/{oid}/members` | Package 的函式、程序與變數（P6） | 45.3 |
+| 164 | GET | `/api/links/{lid}/db/{db}/dbms-scheduler/status` | EDB 排程器裝好了沒有（P6） | 46.1 |
+| 165 | GET | `/api/links/{lid}/db/{db}/dbms-scheduler` | 程式、排程、工作清單（P6） | 46.2 |
+| 169 | GET | `/api/links/{lid}/db/{db}/dbms-scheduler/runs?job=&limit=` | 一個工作的執行紀錄（P6） | 46.4 |
+| 170 | GET | `/api/links/{lid}/pgd/status` | 這個節點有沒有 PGD（P6） | 47.1 |
+| 171 | GET | `/api/links/{lid}/pgd/groups` | 節點群組（P6） | 47.2 |
+| 172 | GET | `/api/links/{lid}/pgd/nodes` | 節點與狀態（P6） | 47.2 |
+| 173 | GET | `/api/links/{lid}/pgd/replication` | 複寫延遲與 Raft 狀態（P6） | 47.2、47.3 |
 | 185 | POST | `/api/links/{lid}/db/{db}/tables/{oid}/export` | 匯出資料表到檔案空間（P5） | 43.10 |
 
-路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`、`aggregate`、`operator`。
+路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`、`aggregate`、`operator`；連到 EPAS 時另有 `package`、`synonym`、`compound_trigger`、`resource_group`。
 
 ### 詳細設計
 
@@ -3050,6 +3059,70 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 | 413 | 超過容量上限（`quota_exceeded`）；超過單檔上限（`body_too_large`） |
 | 422 | 路徑不合規則、經過符號連結、把資料夾搬進自己裡面 |
 
+#### 159–173 EDB 專屬物件、排程器、PGD（P6，實驗性）
+
+**用途**：連到 EDB Postgres Advanced Server（EPAS）時多出的功能。查詢照官方文件與 pgAdmin 原始碼撰寫，沒有在真的 EDB 上跑過；建立、修改、刪除只產生語句（D91）。
+
+**偵測**：開啟連線時看 `version()` 是否含 `EnterpriseDB`，結果放在 `link` 的 `epas`。不是 EPAS 的連線不送任何專屬查詢，專屬端點回 422。PGD 看連線的資料庫有沒有 `bdr` 擴充套件。
+
+**既有端點的變更（只在 EPAS）**
+
+- 物件清單多 `package`、`synonym`（上層是 schema）、`compound_trigger`（上層是資料表）、`resource_group`；數量端點多前兩種。
+- 定義與語句樣板接受這四種；相依關係固定回空的。
+- schema 清單、數量、搜尋排除 Package 佔用的隱含 schema；`sys` 等目錄 schema 歸到系統 schema；一般觸發器清單排除 Compound Trigger。
+
+**語句樣板的 `action`**
+
+| 種類 | 可用的值 |
+| --- | --- |
+| `package` | `replace_spec`、`replace_body`、`drop_body`、`drop` |
+| `synonym` | `replace`、`owner`、`drop` |
+| `compound_trigger` | `replace`、`enable`、`disable`、`rename`、`drop` |
+| `resource_group` | `limits`、`rename`、`drop` |
+
+**159 Request**：`kind` 決定其他欄位；**Response (200)**：`{ "sql": "…" }`。
+
+```json
+{ "kind": "synonym", "schema": "public", "name": "emp", "target_schema": "hr", "target_name": "employees" }
+```
+
+| `kind` | 其他欄位 |
+| --- | --- |
+| `package` | `schema`、`name`；產生規格與主體的骨架 |
+| `synonym` | `schema`、`name`、`target_schema`、`target_name`；放在 `public` 就是公用的 |
+| `compound_trigger` | `schema`、`table`、`name`、`events`（`INSERT`、`UPDATE`、`DELETE`、`TRUNCATE` 至少一個） |
+| `resource_group` | `name`、`cpu_rate_limit`、`dirty_rate_limit`（可空白） |
+| `program` | `name`、`program_type`（`PLSQL_BLOCK`、`PROCEDURE`）、`action`、`arguments`、`enabled`、`comments` |
+| `schedule` | `name`、`repeat_interval`、`start_date`、`end_date`、`comments` |
+| `job` | `name`、`enabled`、`comments`、`values`，加上 `program` 與 `schedule`，或 `job_type`、`action`、`repeat_interval` |
+| `control` | `target`（`program`、`schedule`、`job`）、`name`、`action`（`enable`、`disable`、`run`、`drop`）、`force` |
+
+**160 Response (200)**：`{ "items": [ { "kind": "function", "name": "raise_pay", "detail": "id integer", "returns": "numeric", "public": true } ] }`；`kind` 為 `function`、`procedure`、`variable`，變數的 `detail` 是型別。
+
+**164 Response (200)**：`{ "preloaded": true, "database_listed": false, "job_scheduler": true, "dbms_scheduler": true }`；沒有權限看設定時前兩個是 `null`。
+
+**165 Response (200)**：`{ "programs": [ … ], "schedules": [ … ], "jobs": [ { "name": "nightly", "program": "p1", "schedule": "s1", "enabled": true, "last_status": "s", "last_start": "…", "next_run": "…" } ] }`。
+
+**169 Response (200)**：`{ "items": [ { "id": 7, "status": "f", "started_at": "…", "finished_at": "…", "error": "…" } ] }`；新的在前，`limit` 1 到 200，預設 50。
+
+**170 Response (200)**：`{ "installed": true, "version": "5.6.0", "node_name": "n1", "group_name": "g1" }`。
+
+**171**：`{ "items": [ { "name": "g1", "type": "data", "parent": "top", "location": "dc1" } ] }`；**172**：`{ "items": [ { "name": "n1", "group": "g1", "kind": "data", "state": "ACTIVE", "target_state": "ACTIVE", "version": "5.6.0", "is_local": true } ] }`；**173**：`{ "slots": [ { "origin": "n1", "target": "n2", "state": "streaming", "active": true, "lag_seconds": 0.2, "lag_bytes": 512 } ], "raft": [ { "group": "top", "leader": "n1", "voting_nodes": 3, "states": "n1:RAFT_LEADER" } ], "raft_partial": false }`。
+
+**業務邏輯**
+
+- 名稱一律加引號、文字值一律跳脫；回傳的語句使用者看過再自己執行。
+- 有參數的程式與工作先建成停用，設完參數再啟用。
+- 節點版本與 Raft 全貌要連到其他節點，最多等 3 秒；等不到時版本留空，Raft 改用這個節點自己看到的狀態，並把 `raft_partial` 設成 true。
+
+**錯誤**
+
+| 狀態 | 情況 |
+| --- | --- |
+| 404 | link 不屬於這個登入狀態；oid 不存在 |
+| 422 | 不是 EPAS；`edb_unsupported` 找不到文件上寫的欄位或檢視，附資料庫的訊息；欄位格式 |
+| 502 | 資料庫錯誤 |
+
 ## 📌 驗證規則
 
 | **欄位** | **規則** | **驗收條件** |
@@ -3911,6 +3984,36 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 43.10 | 把資料表匯出到檔案空間 | 內容與直接下載的相同；中途失敗不留檔案 |
 | 43.11 | 只有 `backup` 權限的帳號：備份、還原、存取 `backups` 以外的路徑 | 前兩項成功；最後一項 403 |
 | 43.12 | 刪除帳號並轉給 admin；另一次選一起刪除 | 檔案搬到 admin 的 `from-<帳號>`；一起刪除時檔案不存在 |
+
+### 45 EDB 專屬物件（P6，未在真的 EDB 上實測）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 45.1 | 連一般 PostgreSQL | `epas` 為 false，樹與建立頁沒有這幾種；專屬端點 422；資料庫日誌沒有專屬查詢 |
+| 45.2 | 模擬的 EPAS：展開 schema、資料表、伺服器層 | 出現 Package、Synonym、Compound Trigger、資源群組；隱含的 schema 不出現在清單 |
+| 45.3 | 模擬的 EPAS：開 Package | 成員分公開與私有；定義含規格與主體 |
+| 45.4 | 各種語句樣板與建立表單 | 開 SQL 分頁帶入語句，不自動執行；畫面標「實驗性」 |
+| 45.5 | 名稱含雙引號、單引號、分號 | 語句正確加引號 |
+| 45.6 | 游標放在 `BEGIN ATOMIC` 函式、Package、Compound Trigger 中間按「執行」 | 送出完整的一段，不從裡面的分號切開 |
+
+### 46 EDB 排程器（P6，未在真的 EDB 上實測）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 46.1 | 沒裝擴充套件 | 逐項列出缺什麼與設定方法 |
+| 46.2 | 模擬的系統檢視 | 程式、排程、工作三個清單正確 |
+| 46.3 | 建立、啟用、停用、立即執行、刪除 | 只產生語句；含參數、引號、反斜線時跳脫正確 |
+| 46.4 | 看一個工作的執行紀錄 | 新的在前，失敗的顯示錯誤訊息 |
+| 46.5 | 檢視少了欄位 | 422 並說明和文件不同，不報 500 |
+
+### 47 PGD 複寫節點（P6，未在真的 EDB 上實測）
+
+| # | 輸入 | 預期輸出 |
+| --- | --- | --- |
+| 47.1 | 一般 PostgreSQL | `installed` 為 false，伺服器頁沒有 PGD 分頁 |
+| 47.2 | 模擬的 `bdr` schema | 四個端點都有資料，畫面正確 |
+| 47.3 | 模擬其他節點沒有回應 | 3 秒後照樣顯示節點與延遲，Raft 標示只有這個節點看到的狀態 |
+| 47.4 | 模擬 schema 少了欄位 | 422 並說明和文件不同，不報 500 |
 
 ### 49 對照 pgAdmin 補上的功能（P1–P3）
 
