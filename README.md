@@ -53,6 +53,30 @@ docker logs pgmote   # 看設定碼
 - `[files] quota`：每個帳號的檔案空間上限，預設 `50GiB`。
 - `[auth] require_mfa`：設為 `true` 時每個帳號都要啟用兩階段驗證，預設 `false`。
 
+### 把設定存到 PostgreSQL
+
+帳號、連線、偏好、歷史與稽核預設存在資料目錄的 `pgmote.db`。容器部署或想集中備份時，可以改存到 PostgreSQL：
+
+1. 準備一個專用的角色與空的資料庫，編碼要是 UTF8。能改這個資料庫的人等於 pgMote 的管理員，不要和業務資料共用帳號。
+2. 設定檔加上：
+
+```toml
+[storage]
+host = "db.example.com"              # 也可填 / 開頭的 socket 目錄
+port = 5432
+database = "pgmote"
+username = "pgmote"
+password_file = "/etc/pgmote/store-secret"
+# ca_file = "/etc/pgmote/ca.pem"     # 伺服器用自己簽的憑證時填根憑證
+# tls = "off"                        # 只有本機位址可以關掉加密
+```
+
+3. 已經有資料時，停掉 pgMote 後執行 `pgmote copy-store`，再啟動。確認可以登入後，把舊的 `pgmote.db` 移到別的地方保存。
+
+- 同一個資料庫同時只能給一個 pgMote 用，中間不要放交易模式的連線池。
+- 這個資料庫斷線時 pgMote 會停止服務，恢復後自動接回。
+- 檔案空間、備份檔、憑證與金鑰檔仍在資料目錄，容器還是要掛載它。
+
 ### 用信箱收驗證碼
 
 填了郵件伺服器後，兩階段驗證會多出「信箱驗證碼」。沒填時仍可用驗證器 App。
