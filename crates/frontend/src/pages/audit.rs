@@ -19,6 +19,7 @@ const EVENTS: &[(&str, &str)] = &[
     ("auth.password_changed", "變更密碼"),
     ("auth.reset", "重設管理員"),
     ("auth.key_exported", "匯出金鑰檔"),
+    ("store.copied", "把設定資料複製到外部資料庫"),
     ("auth.mfa", "輸入驗證碼"),
     ("mfa.enabled", "啟用兩階段驗證"),
     ("mfa.removed", "移除兩階段驗證"),

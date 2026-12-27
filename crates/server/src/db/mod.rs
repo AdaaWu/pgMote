@@ -197,6 +197,13 @@ impl<T: Column> Column for Option<T> {
 
 pub struct Row(Vec<Value>);
 
+/// 整列原樣寫進另一張表
+impl Params for &Row {
+    fn values(self) -> Vec<Value> {
+        self.0.clone()
+    }
+}
+
 impl Row {
     pub fn get<T: Column>(&self, column: usize) -> Result<T> {
         let value = self.0.get(column).ok_or_else(|| Error::Other(format!("沒有第 {column} 欄")))?;

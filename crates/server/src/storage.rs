@@ -14,7 +14,7 @@ use crate::{
     db::{self, Connection, postgres},
 };
 
-const FILE: &str = "pgmote.db";
+pub const FILE: &str = "pgmote.db";
 
 /// 依序套用的結構遷移，序號即 `user_version`
 const MIGRATIONS: &[&str] = &[
@@ -354,13 +354,13 @@ fn prepare_dir(data_dir: &Path) -> Result<(), String> {
 }
 
 /// 建好之後還沒有人用過
-fn is_unused(conn: &Connection) -> db::Result<bool> {
+pub fn is_unused(conn: &Connection) -> db::Result<bool> {
     let logged = conn.query_row("SELECT EXISTS (SELECT 1 FROM audit_log)", [], |row| row.get::<bool>(0))?;
     Ok(!logged && accounts::needs_setup(conn)?)
 }
 
 /// 開啟資料目錄下的 SQLite 檔，並套用尚未執行的遷移
-fn open_file(data_dir: &Path) -> Result<Connection, String> {
+pub fn open_file(data_dir: &Path) -> Result<Connection, String> {
     prepare_dir(data_dir)?;
     let path = data_dir.join(FILE);
     if !path.exists() {
@@ -431,7 +431,7 @@ fn open_postgres(storage: &Storage, data_dir: &Path) -> Result<Connection, Strin
     let old = data_dir.join(FILE);
     if old.exists() && is_unused(&conn).map_err(|e| e.to_string())? {
         return Err(format!(
-            "資料目錄裡有舊的資料，[storage] 指定的資料庫還是空的。要重新開始請把 {} 移到別的地方",
+            "資料目錄裡有舊的資料，[storage] 指定的資料庫還是空的。要沿用請先執行 pgmote copy-store；要重新開始請把 {} 移到別的地方",
             old.display()
         ));
     }

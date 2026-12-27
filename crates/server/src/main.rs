@@ -27,8 +27,14 @@ fn main() -> ExitCode {
                 Err(message) => fail(message),
             };
         }
+        Some("copy-store") => {
+            return match Config::load().and_then(|config| pgmote_server::copy_store(&config)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(message) => fail(message),
+            };
+        }
         Some(other) => {
-            eprintln!("不認得的參數：{other}\n用法：pgmote [--version | reset-admin | export-key]");
+            eprintln!("不認得的參數：{other}\n用法：pgmote [--version | reset-admin | export-key | copy-store]");
             return ExitCode::FAILURE;
         }
     }

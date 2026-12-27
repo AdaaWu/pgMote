@@ -52,6 +52,7 @@ mod ssh;
 mod ssh_remote;
 mod state;
 mod storage;
+mod store_copy;
 mod tabs;
 mod debugger;
 mod terminal;
@@ -324,6 +325,7 @@ pub async fn run(config: Config) -> Result<(), String> {
 }
 
 pub use keyfile::export as export_key;
+pub use store_copy::run as copy_store;
 
 /// 清掉 admin 的密碼；沒有別人解得開資料金鑰時，一併清除已存密文
 pub fn reset_admin(config: &Config) -> Result<(), String> {
