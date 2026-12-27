@@ -1,6 +1,6 @@
 //! 登入方式的設定：來源、角色對應、各個來源的連線資訊
 
-use std::{fs, net::IpAddr, path::Path};
+use std::{fs, path::Path};
 
 use axum::http::{HeaderName, Uri};
 use pgmote_core::tls;
@@ -8,7 +8,7 @@ use pgmote_shared::AuthSource;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use super::{is_local, service_url};
+use super::{is_local, network::Networks, service_url};
 use crate::ldap::Filter;
 
 /// 誰都能申請帳號的身分提供者
@@ -113,46 +113,11 @@ pub struct Ldap {
 #[derive(Debug, Clone)]
 pub struct Proxy {
     label: String,
-    trusted: Vec<Network>,
+    pub trusted: Networks,
     pub secret: Secret,
     pub user_header: HeaderName,
     pub name_header: Option<HeaderName>,
     pub groups_header: Option<HeaderName>,
-}
-
-impl Proxy {
-    pub fn trusts(&self, ip: IpAddr) -> bool {
-        let ip = ip.to_canonical();
-        self.trusted.iter().any(|network| network.contains(ip))
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Network {
-    address: IpAddr,
-    prefix: u8,
-}
-
-impl Network {
-    fn parse(text: &str) -> Option<Self> {
-        let (address, prefix) = match text.trim().split_once('/') {
-            Some((address, prefix)) => (address, Some(prefix.parse::<u8>().ok()?)),
-            None => (text.trim(), None),
-        };
-        let address = address.parse::<IpAddr>().ok()?;
-        let longest = if address.is_ipv4() { 32 } else { 128 };
-        let prefix = prefix.unwrap_or(longest);
-        // 0 等於誰都信任
-        (1..=longest).contains(&prefix).then_some(Self { address, prefix })
-    }
-
-    fn contains(self, ip: IpAddr) -> bool {
-        match (self.address, ip) {
-            (IpAddr::V4(a), IpAddr::V4(b)) => (a.to_bits() ^ b.to_bits()) >> (32 - self.prefix) == 0,
-            (IpAddr::V6(a), IpAddr::V6(b)) => (a.to_bits() ^ b.to_bits()) >> (128 - self.prefix) == 0,
-            _ => false,
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -420,13 +385,7 @@ impl RawLdap {
 
 impl RawProxy {
     fn check(self) -> Result<Proxy, String> {
-        let trusted = self
-            .trusted_proxies
-            .iter()
-            .map(|text| {
-                Network::parse(text).ok_or(format!("auth.proxy.trusted_proxies 的 {text:?} 不是位址或網段"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let trusted = Networks::parse("auth.proxy.trusted_proxies", &self.trusted_proxies)?;
         if trusted.is_empty() {
             return Err("auth.proxy.trusted_proxies 至少要有一個位址".into());
         }

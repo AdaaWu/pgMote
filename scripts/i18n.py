@@ -18,7 +18,7 @@ SOURCE = "zh-TW"
 CJK = re.compile(r"[\u3001-\u303f\u4e00-\u9fff\uff00-\uffef]")
 SLOT = re.compile(r"\{(\d+)\}")
 # 只印在主機終端機、日誌或信裡的檔案
-CLI_ONLY = {"main.rs", "lib.rs", "config.rs", "smtp.rs", "mail.rs", "storage.rs"}
+CLI_ONLY = {"main.rs", "lib.rs", "config.rs", "network.rs", "smtp.rs", "mail.rs", "storage.rs"}
 ESCAPES = {"n": "\n", "t": "\t", '"': '"', "\\": "\\", "0": "\0", "r": "\r", "'": "'"}
 
 

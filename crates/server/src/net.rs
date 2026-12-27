@@ -31,7 +31,7 @@ use crate::{
     storage::write_private,
 };
 
-/// 用戶端位址，只取 TCP 對端
+/// TCP 對端的位址
 #[derive(Debug, Clone, Copy)]
 pub struct ClientAddr(pub SocketAddr);
 

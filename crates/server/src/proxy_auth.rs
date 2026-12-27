@@ -4,7 +4,7 @@ use std::net::IpAddr;
 
 use axum::{
     Extension,
-    extract::State,
+    extract::{ConnectInfo, State},
     http::{HeaderMap, HeaderName, StatusCode},
     response::Response,
 };
@@ -16,6 +16,7 @@ use crate::{
     config::Config,
     error::{ApiErr, ApiResult},
     external::{self, Identity},
+    net::ClientAddr,
     state::AppState,
 };
 
@@ -36,15 +37,15 @@ fn repeated(headers: &HeaderMap, name: &HeaderName) -> bool {
     headers.get_all(name).iter().count() > 1
 }
 
-/// 代理帶來的帳號；請求帶了帳號標頭但來源不能信任就拒絕
-pub fn user<'a>(config: &Config, headers: &'a HeaderMap, ip: Option<IpAddr>) -> ApiResult<Option<&'a str>> {
+/// 代理帶來的帳號；請求帶了帳號標頭但直接連進來的位址不能信任就拒絕
+pub fn user<'a>(config: &Config, headers: &'a HeaderMap, peer: Option<IpAddr>) -> ApiResult<Option<&'a str>> {
     let Some(proxy) = &config.login.proxy else { return Ok(None) };
     if !headers.contains_key(&proxy.user_header) {
         return Ok(None);
     }
     let given = headers.get(&SECRET_HEADER).map_or(&b""[..], |value| value.as_bytes());
     let secret = bool::from(given.ct_eq(proxy.secret.expose().as_bytes()));
-    if !secret || repeated(headers, &proxy.user_header) || !ip.is_some_and(|ip| proxy.trusts(ip)) {
+    if !secret || repeated(headers, &proxy.user_header) || !peer.is_some_and(|ip| proxy.trusted.contains(ip)) {
         return Err(untrusted());
     }
     Ok(text(headers, &proxy.user_header))
@@ -53,6 +54,7 @@ pub fn user<'a>(config: &Config, headers: &'a HeaderMap, ip: Option<IpAddr>) -> 
 pub async fn login(
     State(state): State<AppState>,
     Extension(who): Extension<Actor>,
+    ConnectInfo(ClientAddr(peer)): ConnectInfo<ClientAddr>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let proxy = state.config.login.proxy.as_ref().ok_or_else(ApiErr::source_disabled)?;
@@ -61,7 +63,7 @@ pub async fn login(
     if headers.get("sec-fetch-site").is_some_and(|site| site != "same-origin" && site != "none") {
         return Err(ApiErr::new(StatusCode::FORBIDDEN, "origin_rejected", "請求來源不被允許"));
     }
-    let user = user(&state.config, &headers, Some(who.ip))?.filter(|user| user.len() <= VALUE_LIMIT);
+    let user = user(&state.config, &headers, Some(peer.ip()))?.filter(|user| user.len() <= VALUE_LIMIT);
     let Some(user) = user else { return Ok(external::land(&state, Err(LoginProblem::NoUser))) };
     if [&proxy.groups_header, &proxy.name_header].into_iter().flatten().any(|name| repeated(&headers, name)) {
         return Err(untrusted());

@@ -46,7 +46,7 @@ const NO_ACCOUNT_HASH: &str =
 
 pub type SessionId = [u8; 32];
 
-/// 發出請求的人；位址只取 TCP 對端
+/// 發出請求的人
 #[derive(Debug, Clone, Copy)]
 pub struct Actor {
     pub ip: IpAddr,
@@ -424,7 +424,7 @@ impl Auth {
 
 pub fn cookie(config: &Config, name: &str, value: &str, max_age: Option<u64>) -> HeaderValue {
     let mut cookie = format!("{name}={value}; HttpOnly; SameSite=Strict; Path=/");
-    if config.tls_enabled() {
+    if config.tls_enabled() || !config.trusted_proxies.is_empty() {
         cookie.push_str("; Secure");
     }
     if let Some(secs) = max_age {

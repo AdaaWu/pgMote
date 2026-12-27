@@ -10,10 +10,12 @@ use std::{
 use serde::Deserialize;
 
 pub mod login;
+mod network;
 pub mod smtp;
 pub mod storage;
 
 use login::{Login, RawLogin};
+use network::Networks;
 use smtp::{RawSmtp, Smtp};
 use storage::{RawStorage, Storage};
 
@@ -29,6 +31,8 @@ pub enum TlsMode {
 pub struct Config {
     pub bind: SocketAddr,
     pub allowed_hosts: Vec<String>,
+    /// 前面的反向代理；空白時不採信轉送標頭
+    pub trusted_proxies: Networks,
     pub session_idle: Duration,
     pub session_absolute: Duration,
     pub audit_retention_days: u32,
@@ -66,6 +70,7 @@ pub struct Config {
 struct RawConfig {
     bind: String,
     allowed_hosts: Vec<String>,
+    trusted_proxies: Vec<String>,
     session_idle_minutes: u64,
     session_absolute_hours: u64,
     audit_retention_days: u32,
@@ -155,6 +160,7 @@ impl Default for RawConfig {
         Self {
             bind: "127.0.0.1:8432".into(),
             allowed_hosts: Vec::new(),
+            trusted_proxies: Vec::new(),
             session_idle_minutes: 30,
             session_absolute_hours: 12,
             audit_retention_days: 180,
@@ -303,6 +309,7 @@ impl Config {
         Ok(Self {
             bind,
             allowed_hosts,
+            trusted_proxies: Networks::parse("trusted_proxies", &raw.trusted_proxies)?,
             session_idle: Duration::from_secs(raw.session_idle_minutes * 60),
             session_absolute: Duration::from_secs(raw.session_absolute_hours * 3600),
             audit_retention_days: raw.audit_retention_days,

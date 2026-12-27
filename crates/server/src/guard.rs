@@ -1,5 +1,7 @@
 //! 請求管線的各層檢查與回應標頭
 
+use std::net::IpAddr;
+
 use axum::{
     extract::{ConnectInfo, MatchedPath, Request, State},
     http::{
@@ -12,7 +14,7 @@ use axum::{
 
 use crate::{
     auth::{Actor, COOKIE_NAME, CurrentSession, Owner},
-    config::TlsMode,
+    config::{Config, TlsMode},
     error::ApiErr,
     net::ClientAddr,
     permissions, proxy_auth,
@@ -25,6 +27,24 @@ pub struct StyleNonce(pub String);
 
 fn header<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Option<&'a str> {
     headers.get(name).and_then(|value| value.to_str().ok())
+}
+
+/// 代理轉送的來源位址：由右往左第一個不是代理的
+fn client_ip(config: &Config, headers: &HeaderMap, peer: IpAddr) -> IpAddr {
+    let lines = headers.get_all("x-forwarded-for").iter().map(|value| value.to_str().unwrap_or_default());
+    let mut ip = peer;
+    for hop in lines.collect::<Vec<_>>().join(",").rsplit(',') {
+        if !config.trusted_proxies.contains(ip) {
+            break;
+        }
+        let Ok(next) = hop.trim().parse::<IpAddr>() else { break };
+        ip = next;
+    }
+    ip
+}
+
+fn peer_ip(req: &Request) -> Option<IpAddr> {
+    req.extensions().get::<ConnectInfo<ClientAddr>>().map(|ConnectInfo(ClientAddr(addr))| addr.ip())
 }
 
 /// 從 `主機:埠號` 取出主機名稱
@@ -96,8 +116,16 @@ fn check(state: &AppState, req: &mut Request) -> Result<(), ApiErr> {
         return Err(ApiErr::new(StatusCode::FORBIDDEN, "host_not_allowed", "這個主機名稱不在允許清單"));
     }
 
-    let ip = req.extensions().get::<Actor>().map(|who| who.ip);
-    let proxy_user = proxy_auth::user(&state.config, headers, ip)?;
+    let peer = peer_ip(req);
+    let plain = header(headers, &HeaderName::from_static("x-forwarded-proto")).is_some_and(|v| !v.eq_ignore_ascii_case("https"));
+    if plain && peer.is_some_and(|ip| state.config.trusted_proxies.contains(ip)) {
+        return Err(ApiErr::new(
+            StatusCode::FORBIDDEN,
+            "https_required",
+            "請用 https 開啟；反向代理回報瀏覽器這一段沒有加密（X-Forwarded-Proto）",
+        ));
+    }
+    let proxy_user = proxy_auth::user(&state.config, headers, peer)?;
 
     if matches!(method, Method::POST | Method::PUT | Method::DELETE | Method::PATCH) {
         let rejected = || ApiErr::new(StatusCode::FORBIDDEN, "origin_rejected", "請求來源不被允許");
@@ -183,8 +211,9 @@ fn needs_store(req: &Request) -> bool {
 
 pub async fn guard(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     let is_api = req.uri().path().starts_with("/api");
-    if let Some(ConnectInfo(ClientAddr(addr))) = req.extensions().get::<ConnectInfo<ClientAddr>>().copied() {
-        req.extensions_mut().insert(Actor { ip: addr.ip(), user: None });
+    if let Some(peer) = peer_ip(&req) {
+        let ip = client_ip(&state.config, req.headers(), peer);
+        req.extensions_mut().insert(Actor { ip, user: None });
     }
 
     let checked = match check(&state, &mut req) {
