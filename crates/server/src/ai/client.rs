@@ -1,42 +1,22 @@
 //! 呼叫 Anthropic Messages API
 
-use std::{sync::LazyLock, time::Duration};
+use std::time::Duration;
 
 use axum::{
     body::Bytes,
     http::{HeaderValue, Method, Request, StatusCode, header},
 };
-use http_body_util::{BodyExt, Full, Limited};
-use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
-use hyper_util::{
-    client::legacy::{Client, connect::HttpConnector},
-    rt::TokioExecutor,
-};
+use http_body_util::Full;
 use serde_json::{Value, json};
 
-use crate::error::{ApiErr, ApiResult};
+use crate::{
+    error::{ApiErr, ApiResult},
+    https::{self, Failure},
+};
 
 const TIMEOUT: Duration = Duration::from_secs(180);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ANSWER: usize = 1024 * 1024;
 const MAX_TOKENS: u32 = 16_000;
-
-type Http = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
-
-static HTTP: LazyLock<Http> = LazyLock::new(|| {
-    #[allow(deprecated)]
-    let provider = rustls::crypto::ring::default_provider();
-    let mut tcp = HttpConnector::new();
-    tcp.enforce_http(false);
-    tcp.set_connect_timeout(Some(CONNECT_TIMEOUT));
-    let connector = HttpsConnectorBuilder::new()
-        .with_provider_and_webpki_roots(provider)
-        .expect("內建的加密套件支援預設的 TLS 版本")
-        .https_or_http()
-        .enable_http1()
-        .wrap_connector(tcp);
-    Client::builder(TokioExecutor::new()).build(connector)
-});
 
 pub struct Ask<'a> {
     pub base_url: &'a str,
@@ -123,17 +103,14 @@ pub async fn ask(ask: Ask<'_>) -> ApiResult<Value> {
     let request = request.body(Full::new(Bytes::from(body.to_string()))).map_err(ApiErr::internal)?;
 
     let work = async {
-        let unreachable = |e: hyper_util::client::legacy::Error| {
-            failed("連不上 AI 服務", Some(std::error::Error::source(&e).map_or_else(|| e.to_string(), ToString::to_string)))
-        };
-        let response = HTTP.request(request).await.map_err(unreachable)?;
-        let status = response.status();
-        let body = Limited::new(response.into_body(), MAX_ANSWER).collect().await;
-        let body = body.map_err(|_| failed("AI 服務的回應太大或中途斷線", None))?.to_bytes();
-        if !status.is_success() {
-            return Err(failed(status_message(status), service_message(&body, ask.key)));
+        let reply = https::send(request, MAX_ANSWER).await.map_err(|failure| match failure {
+            Failure::Unreachable(reason) => failed("連不上 AI 服務", Some(reason)),
+            Failure::Broken => failed("AI 服務的回應太大或中途斷線", None),
+        })?;
+        if !reply.status.is_success() {
+            return Err(failed(status_message(reply.status), service_message(&reply.body, ask.key)));
         }
-        answer(&body)
+        answer(&reply.body)
     };
     tokio::time::timeout(TIMEOUT, work)
         .await

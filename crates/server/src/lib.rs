@@ -26,6 +26,7 @@ mod guard;
 mod hba_file;
 mod hba_view;
 mod history;
+mod https;
 mod jobs;
 mod links;
 mod mfa;
