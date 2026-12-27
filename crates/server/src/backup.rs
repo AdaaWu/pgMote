@@ -90,7 +90,12 @@ pub async fn tools(State(state): State<AppState>) -> Json<Items<ToolInfo>> {
             Some(path) => version_of(path).await,
             None => None,
         };
-        items.push(ToolInfo { name: name.into(), path: path.map(|p| p.display().to_string()), version });
+        let outdated = version.as_deref().is_some_and(|version| match name {
+            "pg_restore" => !reads_safely(version),
+            "psql" => !can_restrict(version),
+            _ => false,
+        });
+        items.push(ToolInfo { name: name.into(), path: path.map(|p| p.display().to_string()), version, outdated });
     }
     Json(Items { items })
 }
@@ -191,6 +196,19 @@ fn can_restrict(version: &str) -> bool {
         16 => minor >= 10,
         17 => minor >= 6,
         _ => major >= 18,
+    }
+}
+
+/// pg_restore 讀不可信的備份檔安不安全；之前的版本會被動過手腳的檔案控制主機（CVE-2026-116314）
+fn reads_safely(version: &str) -> bool {
+    let (major, minor) = numbers(version);
+    match major {
+        14 => minor >= 25,
+        15 => minor >= 20,
+        16 => minor >= 16,
+        17 => minor >= 12,
+        18 => minor >= 7,
+        _ => major >= 19,
     }
 }
 
@@ -693,9 +711,16 @@ pub async fn restore(
         return Err(ApiErr::field("file", "純文字 SQL 備份只能整份執行，不能選內容、先刪除或設定其他選項"));
     }
     let path = tool(&state.config, if archive { "pg_restore" } else { "psql" })?;
+    let version = version_of(&path).await.unwrap_or_default();
+    if archive && !reads_safely(&version) {
+        return Err(ApiErr::field(
+            "tool",
+            "這個 pg_restore 有安全漏洞，動過手腳的備份檔能控制 pgMote 主機，請更新到 14.25、15.20、16.16、17.12、18.7 以上或 19",
+        ));
+    }
     let old_server = numbers(&link.info.server_version).0 < 17;
     // 新版 pg_restore 直接還原到舊伺服器會停在不認得的設定，改成輸出 SQL 再由 psql 執行
-    let convert = archive && old_server && version_of(&path).await.is_some_and(|v| numbers(&v).0 >= 17);
+    let convert = archive && old_server && numbers(&version).0 >= 17;
     let psql = if archive && !convert { None } else { Some(tool(&state.config, "psql")?) };
     if let Some(psql) = &psql
         && !version_of(psql).await.is_some_and(|v| can_restrict(&v))

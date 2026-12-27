@@ -4095,6 +4095,7 @@ table.data td.wrap {
 
 .tool-list li {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   color: var(--text);
 }

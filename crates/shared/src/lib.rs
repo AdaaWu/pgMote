@@ -2776,6 +2776,9 @@ pub struct ToolInfo {
     pub name: String,
     pub path: Option<String>,
     pub version: Option<String>,
+    /// 有已知的安全漏洞，還原時不使用
+    #[serde(default)]
+    pub outdated: bool,
 }
 
 /// 檔案空間的名稱規則

@@ -516,14 +516,15 @@ pub fn BackupsView() -> impl IntoView {
                         .get()
                         .into_iter()
                         .map(|tool| {
-                            let found = tool.version.is_some();
+                            let good = tool.version.is_some() && !tool.outdated;
                             // 版本字串開頭就是工具名稱，畫面上不重複
                             let version = tool.version.map(|v| v.trim_start_matches(tool.name.as_str()).trim().to_owned());
                             view! {
-                                <li class:missing=!found>
-                                    <Icon name=if found { "check" } else { "warn" } />
+                                <li class:missing=!good>
+                                    <Icon name=if good { "check" } else { "warn" } />
                                     {tool.name}
                                     <span class="muted">{version.unwrap_or_else(|| t("找不到，請在主機安裝 PostgreSQL 用戶端工具").to_owned())}</span>
+                                    {tool.outdated.then(|| view! { <span class="muted">{t("這一版有安全漏洞，不能用來還原，請更新")}</span> })}
                                 </li>
                             }
                         })
