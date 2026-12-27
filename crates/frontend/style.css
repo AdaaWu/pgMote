@@ -2331,7 +2331,8 @@ table.data-edit .row-actions {
   overflow: auto;
 }
 
-.notice.error {
+.notice.error,
+.notice.fail {
   color: var(--danger);
   background: var(--danger-soft);
 }
