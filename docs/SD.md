@@ -228,11 +228,12 @@ flowchart TD
 | `files` | 使用自己的整個檔案空間；匯入匯出、備份還原、SQL 分頁都能選裡面的檔案 |
 | `terminal` | 網頁版 psql |
 | `debugger` | 預存程序除錯器 |
+| `ai` | AI 功能；會用到管理員設定的金鑰 |
 
 | 內建角色 | 權限 |
 | --- | --- |
 | 管理員 | 全部，之後新增的權限也自動包含 |
-| 開發者 | `connections.manage`、`connections.share`、`backup`、`files`、`terminal`、`debugger` |
+| 開發者 | `connections.manage`、`connections.share`、`backup`、`files`、`terminal`、`debugger`、`ai` |
 | 一般使用者 | 無；能用別人共用的連線做查詢與瀏覽 |
 
 - pgMote 的權限只管功能。能不能改資料由連線使用的 PostgreSQL 角色決定；要真正唯讀，就用唯讀的資料庫帳號。
@@ -482,6 +483,16 @@ flowchart TD
 | --- | --- | --- |
 | user_id | INTEGER | 帳號；和 `code_hash` 一起是主鍵，刪除帳號時一起刪除 |
 | code_hash | BLOB | 備用碼的 sha256；用過就刪除 |
+
+### ai_settings
+
+整台只有一列。
+
+| **欄位** | **型別** | **說明** |
+| --- | --- | --- |
+| id | INTEGER | 主鍵，固定為 1 |
+| model | TEXT | 模型名稱 |
+| key_enc | BLOB | 可空；AI 服務的金鑰，用 DEK 加密；DEK 換新時清空 |
 
 ### connections
 
@@ -775,6 +786,12 @@ flowchart TD
 | 182 | GET | `/api/tabs/{id}/notifications?after={seq}&wait={bool}` | 讀取這個分頁收到的 NOTIFY 通知，沒有新通知時等待（P2） | 49.18 |
 | 183 | POST | `/api/links/{lid}/db/{db}/query-exports` | 檢查查詢並準備匯出，回傳一次性的下載編號（P2） | 49.26 |
 | 184 | GET | `/api/query-exports/{id}` | 下載整份查詢結果（P2） | 49.26 |
+| 100 | GET | `/api/ai/settings` | AI 有沒有開、有沒有金鑰、用哪個模型（P4） | 36.1、36.2 |
+| 101 | PUT | `/api/ai/settings` | 設定金鑰與模型（P4） | 36.2 |
+| 102 | POST | `/api/links/{lid}/db/{db}/ai/sql` | 用一句話產生 SQL（P4） | 36.3、36.7 |
+| 103 | POST | `/api/links/{lid}/db/{db}/ai/run` | 在唯讀交易中試跑一個查詢（P4） | 36.4、36.5 |
+| 104 | POST | `/api/links/{lid}/db/{db}/ai/explain` | 執行計畫的改善建議（P4） | 36.6、36.7 |
+| 105 | POST | `/api/links/{lid}/db/{db}/ai/report` | 安全或效能報告（P4） | 36.6、36.7 |
 | 106 | GET | `/api/users` | 帳號清單（P5） | 37.2 |
 | 107 | POST | `/api/users` | 新增帳號（P5） | 37.2、37.11 |
 | 108 | PUT | `/api/users/{id}` | 修改顯示名稱、角色、停用（P5） | 37.6、37.7 |
@@ -2898,6 +2915,74 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 | 422 | 欄位格式；角色或轉移對象不存在 |
 | 423 | 記憶體中沒有 DEK |
 
+#### 100–105 AI 功能（P4）
+
+**用途**：用一句話產生 SQL、看執行計畫的建議、產生安全與效能報告。預設關閉，設定檔開啟後由管理員填金鑰，有 `ai` 權限的人共用。
+
+**100 Response (200)**：`enabled` 是設定檔開關；`base_url` 只在設定檔改得到。金鑰不從任何端點讀回。
+
+```json
+{ "enabled": true, "configured": true, "model": "claude-opus-5-6", "base_url": "https://api.anthropic.com" }
+```
+
+**101 Request**：`{ "api_key": null, "model": "claude-opus-5-6" }`；`api_key` 為 `null` 時不變，空字串是刪除；**Response (200)**：形狀同 100。要 `users.manage` 權限。
+
+**102 Request**：`language` 是畫面目前的語系，AI 用它回答。
+
+```json
+{ "question": "每個客戶的訂單數", "schemas": ["public"], "language": "zh-TW" }
+```
+
+**102 Response (200)**：答不出來時 `sql` 為 `null`，原因寫在 `explanation`。`tables_sent` 小於 `tables_total` 代表結構太大，只送了一部分。
+
+```json
+{ "sql": "SELECT …", "explanation": "…", "tables_sent": 12, "tables_total": 12 }
+```
+
+**103 Request**：`{ "sql": "SELECT …" }`；**Response (200)**：
+
+```json
+{ "columns": ["name", "orders"], "rows": [["王小明", "3"]], "truncated": false, "elapsed_ms": 12 }
+```
+
+**104 Request**：`{ "sql": "SELECT …", "plan": "[{ \"Plan\": … }]", "language": "zh-TW" }`，`plan` 是端點 24 回傳的原文；**105 Request**：`{ "kind": "security", "language": "zh-TW" }`，`kind` 為 `security`、`performance`。兩者的 **Response (200)** 相同：
+
+```json
+{ "summary": "…", "findings": [ { "severity": "high", "title": "…", "detail": "…", "sql": "CREATE INDEX …" } ] }
+```
+
+`severity` 為 `high`、`medium`、`low`；沒有可執行的語句時 `sql` 為 `null`。
+
+**送出的內容**（設定視窗列出同一份）
+
+- 產生 SQL：問題、所選 schema 的資料表與檢視的名稱、欄位、型別、主鍵、外鍵、列舉的值、伺服器版本。最多 300 張表、200 KB。
+- 執行計畫建議：查詢文字、執行計畫、計畫裡的表的欄位、索引定義、大小與估計列數。
+- 安全報告：角色的名稱、屬性與群組、資料庫與 schema 的權限、開放給所有人的物件、列層級安全的狀態、以擁有者身分執行的函式名稱、存取規則、加密與登入紀錄相關參數。
+- 效能報告：資料表的大小與使用統計、索引的定義與使用次數、總覽頁列出的問題、記憶體與自動清理相關參數。
+- 不送資料列、註解、函式本體、密碼。查詢文字與執行計畫裡的常數會送出，因為它們是查詢的一部分。
+
+**業務邏輯**
+
+- 呼叫 Anthropic Messages API，不跟隨轉址，連線逾時 10 秒，整體逾時 180 秒；瀏覽器離開就中止。
+- 回覆用 JSON 結構限制格式，只讀文字區塊；內容超過 1 MiB 就放棄。安全分類誤擋時由服務端換一個模型重答。
+- 資料庫裡的名稱當成資料放在標記內，提示詞說明不可當成指令；AI 的文字一律當純文字顯示。
+- AI 產生的 SQL 不會自動執行，只能放進編輯器或試跑。
+- 試跑用獨立的短暫連線與唯讀交易，逾時 30 秒，最多 1000 列，用完就關閉。只收 `SELECT`、`WITH`、`VALUES`、`TABLE`、`SHOW` 開頭的一個語句。
+- 唯讀交易擋不住終止連線、讀主機檔案這類函式，試跑遇到已知的這些函式就拒絕，請使用者看過後到 SQL 分頁執行。清單只列內建函式，不保證完整。
+- 同時最多處理 4 個 AI 請求，超過回 429。
+- 每次送出前記稽核 `ai.request`（種類與模型），中途取消也有紀錄，不記問題與查詢；設定變更記 `ai.settings`。
+
+**錯誤**
+
+| 狀態 | 情況 |
+| --- | --- |
+| 403 | `ai_disabled` 設定檔沒開；沒有 `ai` 或 `users.manage` 權限 |
+| 422 | `ai_not_configured` 還沒有金鑰；問題空白或超過 4000 字；沒選 schema 或超過 20 個；計畫超過 1 MiB；試跑的語句不符合限制 |
+| 423 | 記憶體中沒有 DEK |
+| 429 | 同時的 AI 請求太多 |
+| 502 | `ai_error` AI 服務回錯或連不上，附原因，不含金鑰；`ai_refused` 模型拒絕回答；`pg_error` 資料庫錯誤 |
+| 504 | `ai_timeout` 超過時限 |
+
 #### 114–121 兩階段驗證（P5）
 
 **用途**：密碼之外再驗一次。驗證器 App 的一次性密碼，外加 10 組備用碼；信箱驗證碼（117、118、120）與 QR 碼等套件核准後補上。
@@ -3365,6 +3450,12 @@ quota = "50GiB"
 [auth]
 # 規定每個帳號都要啟用兩階段驗證
 require_mfa = false
+
+[ai]
+# AI 功能，預設關閉；開啟後會把結構資訊送到下面的位址
+enabled = false
+# 只接受 https，本機位址可以用 http
+base_url = "https://api.anthropic.com"
 ```
 
 環境變數：
@@ -3408,6 +3499,7 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | `rustls`、`zeroize`、`tokio` | TLS 設定、清除記憶體中的密碼、連線與逾時 | `pg-core` |
 | `futures-util` | 處理查詢結果串流 | `pg-core`、`server` |
 | `postgres-protocol` | 精靈把密碼算成 SCRAM 驗證碼；已是資料庫驅動的相依，不增加套件 | `pg-ops` |
+| `hyper-rustls`、`hyper-util`、`http-body-util` | 呼叫 AI 服務（D59） | `server` |
 | `web-sys`、`wasm-bindgen`、`wasm-bindgen-futures`、`js-sys` | 串流讀取、檔案開啟與下載、編輯器橋接 | `frontend` |
 | CodeMirror 6（`@codemirror/*`、`@lezer/highlight`） | SQL 編輯器；打包成同源腳本放進 repo，版本與雜湊記在清單檔 | `frontend` 的編輯器打包檔 |
 | `esbuild` | 只在打包編輯器時使用，不進發行檔 | `frontend` 的編輯器打包檔 |
@@ -3917,6 +4009,22 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 48.17 | 用開發腳本啟動後打開網頁 | 直接進工作區；別的網站發出的請求與正式版都不會自動登入 |
 | 48.18 | 連續快速換頁、查詢執行中關分頁、監控更新中登出 | 畫面照常可用，主控台沒有錯誤 |
 | 48.19 | SQL 分頁按 Ctrl+Enter，macOS 另按 ⌘Enter | 都執行游標所在語句 |
+
+### 36 AI 功能（P4）
+
+| # | 操作 | 預期 |
+| --- | --- | --- |
+| 36.1 | 設定檔沒開 | 100 的 `enabled` 為 false；101 到 105 都 403；畫面說明怎麼開 |
+| 36.2 | 存金鑰後讀設定、搜尋資料庫檔 | `configured` 為 true；回應與檔案都找不到金鑰明文；刪除後變 false |
+| 36.3 | 問「每個客戶的訂單數」 | 回傳 SQL 與說明，畫面不自動執行 |
+| 36.4 | 試跑 `DELETE`、兩個語句、`COPY … TO PROGRAM`、`pg_terminate_backend` | 都 422，資料與連線不變；在 `WITH` 裡改資料回 502 且資料不變 |
+| 36.5 | 試跑超過 1000 列 | 只回 1000 列，`truncated` 為 true |
+| 36.6 | 計畫建議、安全報告、效能報告 | 都有內容；附的 SQL 只能放進 SQL 分頁 |
+| 36.7 | 檢查假伺服器收到的請求 | 只有上面列的種類；沒有資料列、註解、函式本體、密碼 |
+| 36.8 | 位址設成 `http://example.com`；設成 `http://127.0.0.1:…` | 拒絕啟動並說明；可以啟動 |
+| 36.9 | AI 服務回 401、429、529、轉址、不是 JSON、超過時限 | 502 或 504，訊息說明原因，不含金鑰 |
+| 36.10 | 回覆含 `<script>` | 當文字顯示，不執行 |
+| 36.11 | 沒有 `ai` 權限的帳號；有 `ai` 但不是管理員的帳號改設定 | 403；畫面沒有 AI 按鈕；設定唯讀 |
 
 ### 37 多人帳號與角色權限（P5）
 

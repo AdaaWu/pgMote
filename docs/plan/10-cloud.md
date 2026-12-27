@@ -5,12 +5,12 @@
 - 支援四家：AWS RDS、Azure Database for PostgreSQL（Flexible Server）、Google Cloud SQL、EDB BigAnimal（pgAdmin 同樣支援這四家）。
 - 三件事：列出帳戶裡的執行個體並一鍵匯入為連線、部署精靈建立新執行個體、把使用者目前的 IP 加進防火牆規則（網路設定整合）。
 - 雲端憑證每個 pgMote 帳號各自存，用 DEK 加密；部署是背景程序，可看進度。
-- 雲端 API 直接用 HTTP 呼叫（計劃 04 的 `reqwest`），簽章自己做（AWS SigV4 用已有的 sha2 與計劃 06 的 hmac；GCP 服務帳號用計劃 07 的 jsonwebtoken 簽 JWT）。
+- 雲端 API 直接用 HTTP 呼叫（計劃 04 的 `hyper-rustls`），簽章自己做（AWS SigV4 用已有的 sha2 與計劃 06 的 hmac；GCP 服務帳號用計劃 07 的 jsonwebtoken 簽 JWT）。
 - 🔴 最大風險：真的雲端帳號會產生費用；自動驗收全部用本機假伺服器，真帳號測試由 Sunny 決定。
 
 ## 開工前要下載的東西
 
-- 無新套件（沿用 reqwest、hmac、sha2、jsonwebtoken）。
+- 無新套件（沿用 hyper-rustls、hmac、sha2、jsonwebtoken）。
 - 真雲端測試要 Sunny 提供各家的測試帳號憑證（可只提供部分廠商）。
 
 ## 決策（D65）

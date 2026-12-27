@@ -5,7 +5,7 @@
 - 四種外部登入：OIDC（OAuth 2.0 的登入標準，涵蓋 Google、Azure AD、Keycloak 等）、LDAP、反向代理登入、Kerberos。
 - 外部帳號第一次登入時自動建立（可關），角色用設定檔的預設角色或群組對應。
 - 外部帳號沒有 pgMote 密碼，解不開每人一份的 DEK，所以開啟任何外部登入時，DEK 改由資料目錄的金鑰檔提供。
-- 新增相依套件：`jsonwebtoken`（驗 ID token）、`ldap3`（LDAP）；HTTP 用計劃 04 的 `reqwest`。
+- 新增相依套件：`jsonwebtoken`（驗 ID token）、`ldap3`（LDAP）；HTTP 用計劃 04 的 `hyper-rustls`。
 - 🔴 最大風險：反向代理登入的標頭被偽造；只接受來自 `trusted_proxies` 位址的請求，其他來源帶這個標頭直接拒絕。
 
 ## 開工前要下載的東西
