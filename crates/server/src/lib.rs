@@ -33,6 +33,7 @@ mod jobs;
 mod keyfile;
 mod ldap;
 mod links;
+mod mail;
 mod mfa;
 mod monitor;
 mod net;
@@ -87,6 +88,7 @@ fn app(state: AppState) -> Router {
         .route("/auth/logout", post(auth::logout))
         .route("/auth/password", post(auth::change_password))
         .route("/auth/mfa", post(auth::mfa_login))
+        .route("/auth/mfa/send", post(auth::mfa_send))
         .route("/auth/providers", get(auth::providers))
         .route("/auth/oidc/start", get(oidc::start))
         .route("/auth/oidc/callback", get(oidc::callback))
@@ -96,6 +98,8 @@ fn app(state: AppState) -> Router {
         .route("/me/mfa", get(mfa::status))
         .route("/me/mfa/totp", post(mfa::totp_start).delete(mfa::totp_remove))
         .route("/me/mfa/totp/verify", post(mfa::totp_verify))
+        .route("/me/mfa/email", post(mfa::email::start).delete(mfa::email_remove))
+        .route("/me/mfa/email/verify", post(mfa::email::verify))
         .route("/audit", get(audit::list))
         .route("/users", get(users::list).post(users::create))
         .route("/users/{id}", put(users::update).delete(users::delete))

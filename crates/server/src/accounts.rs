@@ -113,8 +113,8 @@ pub fn clear_secrets(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute("UPDATE ssh_profiles SET secret_enc = x''", [])?;
     conn.execute("UPDATE ai_settings SET key_enc = NULL", [])?;
     conn.execute("DELETE FROM cloud_accounts", [])?;
-    conn.execute("DELETE FROM user_mfa WHERE method = 'totp'", [])?;
-    conn.execute("DELETE FROM recovery_codes WHERE user_id NOT IN (SELECT user_id FROM user_mfa)", [])?;
+    conn.execute("DELETE FROM user_mfa", [])?;
+    conn.execute("DELETE FROM recovery_codes", [])?;
     Ok(())
 }
 

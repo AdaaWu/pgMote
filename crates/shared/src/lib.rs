@@ -80,6 +80,7 @@ pub enum AuthStage {
 #[serde(rename_all = "snake_case")]
 pub enum MfaMethod {
     Totp,
+    Email,
     /// 備用碼
     Recovery,
 }
@@ -229,10 +230,33 @@ pub struct MfaPassword {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MfaStatus {
     pub totp: bool,
+    /// 啟用中的信箱
+    pub email: Option<String>,
     /// 還沒用過的備用碼數量
     pub recovery_left: i64,
     /// 設定檔規定每個帳號都要啟用
     pub required: bool,
+    /// 設定檔填了郵件伺服器
+    pub mail_ready: bool,
+}
+
+impl MfaStatus {
+    pub fn enabled(&self) -> bool {
+        self.totp || self.email.is_some()
+    }
+}
+
+/// 開始設定信箱驗證碼
+#[derive(Clone, Serialize, Deserialize)]
+pub struct MfaEmail {
+    pub email: String,
+    pub password: String,
+}
+
+/// 驗證碼寄到哪裡；地址只露出開頭
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MailSent {
+    pub sent_to: String,
 }
 
 /// 驗證器 App 要登記的密鑰
@@ -247,6 +271,7 @@ pub struct MfaCode {
     pub code: String,
 }
 
+/// 第一次啟用時的備用碼；已經有另一種方式時是空的
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RecoveryCodes {
     pub recovery_codes: Vec<String>,

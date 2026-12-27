@@ -15,8 +15,8 @@ use axum::{
     response::{AppendHeaders, IntoResponse, Response},
 };
 use pgmote_shared::{
-    AuthProvider, AuthSource, AuthStage, AuthState, CurrentUser, Empty, Items, LoginRequest, MfaLogin, MfaMethod,
-    PasswordChangeRequest, Permission, SetupRequest,
+    AuthProvider, AuthSource, AuthStage, AuthState, CurrentUser, Empty, Items, LoginRequest, MailSent, MfaLogin,
+    MfaMethod, PasswordChangeRequest, Permission, SetupRequest,
 };
 use rusqlite::params;
 use subtle::ConstantTimeEq;
@@ -39,6 +39,7 @@ const MAX_SESSIONS_PER_USER: usize = 5;
 /// 通過密碼後多久內要輸入驗證碼，也是設定驗證器的期限
 pub const MFA_WINDOW: Duration = Duration::from_secs(600);
 const MAX_MFA_TRIES: u32 = 5;
+const MAIL_INTERVAL: Duration = Duration::from_secs(60);
 /// 帳號不存在時拿來比對的雜湊，讓回應時間和密碼錯誤一樣
 const NO_ACCOUNT_HASH: &str =
     "$argon2id$v=19$m=65536,t=3,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -93,6 +94,30 @@ struct Pending {
     /// 失敗節流用的名稱
     subject: String,
     created: Instant,
+    tries: u32,
+    mail: Option<MailCode>,
+}
+
+/// 寄到信箱的驗證碼
+struct MailCode {
+    code: String,
+    sent: Instant,
+}
+
+impl MailCode {
+    fn new(code: String) -> Self {
+        Self { code, sent: Instant::now() }
+    }
+
+    fn accepts(&self, given: &str) -> bool {
+        self.sent.elapsed() < MFA_WINDOW && mfa::email::same_code(&self.code, given)
+    }
+}
+
+/// 還沒確認的信箱
+struct MailSetup {
+    address: String,
+    code: MailCode,
     tries: u32,
 }
 
@@ -192,6 +217,9 @@ pub struct Auth {
     throttle: Throttle,
     pending: HashMap<SessionId, Pending>,
     enrolling: HashMap<i64, Enrolling>,
+    mail_setups: HashMap<i64, MailSetup>,
+    /// 每個帳號最近一次寄信的時間
+    mailed: HashMap<i64, Instant>,
 }
 
 impl Auth {
@@ -206,6 +234,8 @@ impl Auth {
             throttle: Throttle::default(),
             pending: HashMap::new(),
             enrolling: HashMap::new(),
+            mail_setups: HashMap::new(),
+            mailed: HashMap::new(),
         }
     }
 
@@ -272,7 +302,7 @@ impl Auth {
             self.pending.remove(&id);
         }
         let raw = crypto::random_bytes::<32>();
-        self.pending.insert(crypto::sha256(&raw), Pending { verified, subject, created: Instant::now(), tries: 0 });
+        self.pending.insert(crypto::sha256(&raw), Pending { verified, subject, created: Instant::now(), tries: 0, mail: None });
         crypto::b64url(&raw)
     }
 
@@ -288,9 +318,37 @@ impl Auth {
         self.enrolling.get(&user).filter(|e| e.created.elapsed() < MFA_WINDOW).map(|e| e.secret.clone())
     }
 
+    /// 佔住寄信的名額；太頻繁時回傳還要等幾秒
+    pub fn reserve_mail(&mut self, user: i64) -> Result<(), u64> {
+        let now = Instant::now();
+        if let Some(until) = self.mailed.get(&user).map(|at| *at + MAIL_INTERVAL).filter(|until| *until > now) {
+            return Err(remaining_secs(until, now));
+        }
+        self.mailed.insert(user, now);
+        Ok(())
+    }
+
+    pub fn release_mail(&mut self, user: i64) {
+        self.mailed.remove(&user);
+    }
+
+    pub fn start_mail_setup(&mut self, user: i64, address: String, code: String) {
+        self.mail_setups.insert(user, MailSetup { address, code: MailCode::new(code), tries: 0 });
+    }
+
+    /// 沒有進行中的設定回 None；驗證碼正確才有信箱
+    pub fn check_mail_setup(&mut self, user: i64, given: &str) -> Option<Option<String>> {
+        let setup = self.mail_setups.get_mut(&user);
+        let setup = setup.filter(|s| s.code.sent.elapsed() < MFA_WINDOW && s.tries < MAX_MFA_TRIES)?;
+        setup.tries += 1;
+        Some(setup.code.accepts(given).then(|| setup.address.clone()))
+    }
+
     /// 啟用或移除後更新這個帳號的登入狀態
     pub fn mfa_changed(&mut self, id: i64, setup_required: bool) {
         self.enrolling.remove(&id);
+        self.mail_setups.remove(&id);
+        self.pending.retain(|_, p| p.verified.account.user.id != id);
         for session in self.sessions.values_mut().filter(|s| s.account.id == id) {
             let user = CurrentUser { mfa_setup_required: setup_required, ..(*session.account).clone() };
             session.account = Account(Arc::new(user));
@@ -357,6 +415,8 @@ impl Auth {
         self.lock_if_empty();
         self.pending.retain(|_, p| p.created.elapsed() < MFA_WINDOW);
         self.enrolling.retain(|_, e| e.created.elapsed() < MFA_WINDOW);
+        self.mail_setups.retain(|_, s| s.code.sent.elapsed() < MFA_WINDOW);
+        self.mailed.retain(|_, at| at.elapsed() < MAIL_INTERVAL);
         self.throttle.cleanup(now);
         expired
     }
@@ -794,7 +854,15 @@ pub async fn mfa_login(
     state.auth().pending(&id).ok_or_else(mfa_expired)?.tries += 1;
 
     let method = mfa::name(request.method);
-    if !mfa::check(&state, waiting.user, waiting.dek, request.method, &request.code).await? {
+    let passed = match request.method {
+        MfaMethod::Email => {
+            let auth = state.auth();
+            let mail = auth.pending.get(&id).and_then(|pending| pending.mail.as_ref());
+            mail.is_some_and(|mail| mail.accepts(&request.code))
+        }
+        other => mfa::check(&state, waiting.user, waiting.dek, other, &request.code).await?,
+    };
+    if !passed {
         record_failure(&state, who, subject).await;
         audit::record(&state, "auth.mfa", false, who, None, Some(method.into())).await;
         return Err(ApiErr::new(StatusCode::UNAUTHORIZED, "invalid_code", "驗證碼不正確，或已經用過"));
@@ -810,6 +878,20 @@ pub async fn mfa_login(
     let clear = cookie(&state.config, MFA_COOKIE, "", Some(0));
     let signed = respond(StatusCode::OK, Some(user), session_cookie(&state.config, &token, false));
     Ok((AppendHeaders([(SET_COOKIE, clear)]), signed).into_response())
+}
+
+/// 把這次登入的驗證碼寄到信箱
+pub async fn mfa_send(
+    State(state): State<AppState>,
+    Extension(who): Extension<Actor>,
+    headers: HeaderMap,
+    ApiJson(_): ApiJson<Empty>,
+) -> ApiResult<Json<MailSent>> {
+    let (id, waiting) = pending_login(&state, &headers)?;
+    throttle_gate(&state, &(who.ip, waiting.subject)).await?;
+    let (sent, code) = mfa::email::send_login_code(&state, waiting.user, waiting.dek).await?;
+    state.auth().pending(&id).ok_or_else(mfa_expired)?.mail = Some(MailCode::new(code));
+    Ok(Json(sent))
 }
 
 pub async fn logout(

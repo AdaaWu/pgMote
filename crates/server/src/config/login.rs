@@ -277,17 +277,17 @@ impl Default for RawProxy {
     }
 }
 
-fn required(key: &str, value: &str) -> Result<String, String> {
+pub fn required(key: &str, value: &str) -> Result<String, String> {
     let value = value.trim();
     if value.is_empty() { Err(format!("{key} 不能空白")) } else { Ok(value.to_owned()) }
 }
 
-fn optional(value: &str) -> Option<&str> {
+pub fn optional(value: &str) -> Option<&str> {
     Some(value.trim()).filter(|value| !value.is_empty())
 }
 
 /// 讀祕密檔；其他人也讀得到時提醒
-fn secret(key: &str, path: &str) -> Result<Secret, String> {
+pub fn secret(key: &str, path: &str) -> Result<Secret, String> {
     let path = Path::new(path);
     let text = fs::read_to_string(path).map_err(|e| format!("{key} 讀不到 {}：{e}", path.display()))?;
     let text = Zeroizing::new(text);
@@ -305,7 +305,7 @@ fn secret(key: &str, path: &str) -> Result<Secret, String> {
     Ok(Secret(Zeroizing::new(value.to_owned())))
 }
 
-fn certificate(key: &str, path: &str) -> Result<Option<String>, String> {
+pub fn certificate(key: &str, path: &str) -> Result<Option<String>, String> {
     let Some(path) = optional(path) else { return Ok(None) };
     let pem = fs::read_to_string(path).map_err(|e| format!("{key} 讀不到 {path}：{e}"))?;
     tls::parse_certs(&pem).map_err(|e| format!("{key}：{e}"))?;

@@ -45,7 +45,7 @@ fn is_public(method: &Method, path: &str) -> bool {
     matches!(
         (method.as_str(), path),
         ("GET", "/api/health") | ("GET", "/api/auth/state") | ("POST", "/api/auth/setup") | ("POST", "/api/auth/login")
-            | ("POST", "/api/auth/mfa" | "/api/auth/ldap")
+            | ("POST", "/api/auth/mfa" | "/api/auth/mfa/send" | "/api/auth/ldap")
             | ("GET", "/api/auth/providers" | "/api/auth/proxy" | "/api/auth/oidc/start" | "/api/auth/oidc/callback")
     )
 }
@@ -61,7 +61,9 @@ fn allowed_before_mfa_setup(method: &Method, path: &str) -> bool {
     allowed_before_password_change(method, path)
         || matches!(
             (method.as_str(), path),
-            ("GET", "/api/me/mfa") | ("POST", "/api/me/mfa/totp") | ("POST", "/api/me/mfa/totp/verify")
+            ("GET", "/api/me/mfa")
+                | ("POST", "/api/me/mfa/totp" | "/api/me/mfa/totp/verify")
+                | ("POST", "/api/me/mfa/email" | "/api/me/mfa/email/verify")
         )
 }
 

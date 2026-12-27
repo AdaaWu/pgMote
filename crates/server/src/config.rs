@@ -10,8 +10,10 @@ use std::{
 use serde::Deserialize;
 
 pub mod login;
+pub mod smtp;
 
 use login::{Login, RawLogin};
+use smtp::{RawSmtp, Smtp};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +47,8 @@ pub struct Config {
     /// 資料金鑰存在資料目錄的檔案
     pub key_file: bool,
     pub login: Login,
+    /// 沒設定就不能寄驗證碼
+    pub smtp: Option<Smtp>,
     /// AI 功能開關，預設關閉
     pub ai_enabled: bool,
     /// AI 服務的位址，結尾沒有斜線
@@ -71,6 +75,7 @@ struct RawConfig {
     files: RawFiles,
     security: RawSecurity,
     auth: RawLogin,
+    smtp: RawSmtp,
     ai: RawAi,
     cloud: RawCloud,
 }
@@ -158,6 +163,7 @@ impl Default for RawConfig {
             files: RawFiles::default(),
             security: RawSecurity::default(),
             auth: RawLogin::default(),
+            smtp: RawSmtp::default(),
             ai: RawAi::default(),
             cloud: RawCloud::default(),
         }
@@ -307,6 +313,7 @@ impl Config {
             files_quota: parse_size("files.quota", &raw.files.quota)? as u64,
             key_file,
             login,
+            smtp: raw.smtp.check()?,
             ai_enabled: raw.ai.enabled,
             ai_base_url: service_url("ai.base_url", &raw.ai.base_url)?,
             cloud_test_url: local_url("cloud.test_url", &raw.cloud.test_url)?,
