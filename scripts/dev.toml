@@ -1,3 +1,6 @@
-# 開發用設定：scripts/dev.sh 使用，開啟網頁版 psql
+# 開發用設定：scripts/dev.sh 使用，開啟網頁版 psql 與 AI 功能（沒填金鑰前不會送出任何內容）
 [terminal]
+enabled = true
+
+[ai]
 enabled = true
