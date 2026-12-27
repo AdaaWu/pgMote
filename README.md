@@ -53,6 +53,75 @@ docker logs pgmote   # 看設定碼
 - `[files] quota`：每個帳號的檔案空間上限，預設 `50GiB`。
 - `[auth] require_mfa`：設為 `true` 時每個帳號都要啟用兩階段驗證，預設 `false`。
 
+### 用公司帳號登入
+
+支援 OIDC（Google、Microsoft Entra ID、Keycloak 等）、LDAP（含 Active Directory）與反向代理。第一次登入自動建立帳號，角色由群組決定。
+
+1. 已經有資料時先執行 `pgmote export-key`，輸入管理員密碼。它把資料金鑰寫成資料目錄下的 `dek.key`；全新安裝會自動產生。
+2. 在 `pgmote.toml` 加上下面的設定，重新啟動。
+3. LDAP 可以在「帳號與角色」頁按「測試 LDAP 對應」，先查一個人會拿到什麼角色。
+
+> `dek.key` 能解開所有已存的連線密碼。請限制誰能讀資料目錄與它的備份。
+
+```toml
+allowed_hosts = ["pgmote.example.com"]   # 用網域名稱連進來時要填
+
+[security]
+key_source = "file"
+
+[auth]
+sources = ["local", "oidc"]          # 可用 local、oidc、ldap、proxy
+default_role = "member"              # 沒有對應到群組時的角色；不填就不能登入
+# require_approval = true            # 第一次登入先停用，等管理員啟用
+
+[[auth.role_map]]                    # 由上往下比對，第一個符合的生效
+group = "dba"                        # LDAP 要填群組的完整 DN
+role = "admin"                       # admin、developer、member 或自訂角色的名稱
+
+[auth.oidc]
+issuer = "https://login.example.com/realms/main"
+client_id = "pgmote"
+client_secret_file = "/etc/pgmote/oidc-secret"
+public_url = "https://pgmote.example.com"   # 轉回網址是它加上 /api/auth/oidc/callback
+# allowed_domains = ["example.com"]         # 發行者是 Google 時必填
+
+[auth.ldap]
+url = "ldaps://ldap.example.com"
+bind_dn = "cn=pgmote,ou=services,dc=example,dc=com"
+bind_password_file = "/etc/pgmote/ldap-secret"
+base_dn = "ou=people,dc=example,dc=com"
+user_filter = "(uid={username})"     # Active Directory 用 (sAMAccountName={username})
+username_attribute = "uid"           # Active Directory 用 sAMAccountName
+```
+
+Kerberos 由反向代理驗證，pgMote 只讀代理放進標頭的帳號。以 nginx 搭配 `auth_gss` 模組為例，密碼檔用 `openssl rand -hex 32` 產生：
+
+```toml
+[auth]
+sources = ["proxy"]
+default_role = "member"
+
+[auth.proxy]
+trusted_proxies = ["127.0.0.1"]
+secret_file = "/etc/pgmote/proxy-secret"
+user_header = "X-Remote-User"
+```
+
+```nginx
+location / {
+    auth_gss on;
+    auth_gss_keytab /etc/nginx/http.keytab;
+    proxy_set_header Host $host;
+    proxy_set_header X-Remote-User $remote_user;
+    proxy_set_header X-Pgmote-Proxy-Secret "密碼檔的內容";
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_pass http://127.0.0.1:8432;
+}
+```
+
+用到的名稱與群組標頭都要由代理覆寫，使用者自己帶的才不會通過。
+
 ## 功能
 
 - 連線管理、Connection Doctor（連不上時逐步診斷並給出存取規則）
@@ -62,7 +131,7 @@ docker logs pgmote   # 看設定碼
 - 存取規則（pg_hba）檢視與安全套用，同機或經 SSH
 - 背景程序、備份還原、伺服器參數、即時監控、伺服器層操作
 - ERD 關聯圖、結構比對（產生同步腳本）
-- 多人帳號與角色、連線分組與共用、每個帳號自己的檔案空間
+- 多人帳號與角色、公司帳號登入（OIDC、LDAP、反向代理）、連線分組與共用、每個帳號自己的檔案空間
 
 完整進度見 `docs/STATUS.md`，資安設計見 `docs/SECURITY.md`。
 
