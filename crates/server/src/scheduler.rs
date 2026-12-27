@@ -11,7 +11,7 @@ use pgmote_core::{
 };
 use pgmote_shared::{
     AgentException, AgentJob, AgentJobCreated, AgentJobItem, AgentRun, AgentSchedule, AgentStep, AgentStepKind,
-    Empty, Items, SchedulerStatus, TimetableChain, TimetableCreate, TimetableCreated, TimetableRun,
+    AgentTimes, Empty, Items, SchedulerStatus, TimetableChain, TimetableCreate, TimetableCreated, TimetableRun,
 };
 use serde::Deserialize;
 
@@ -25,8 +25,13 @@ use crate::{
 const NAME_LIMIT: usize = 200;
 const TEXT_LIMIT: usize = 100_000;
 const MAX_PARTS: usize = 100;
+const LAST_DAY: u8 = 32;
 
 fn pg(error: Error) -> ApiErr {
+    if error.code() == Some(&SqlState::QUERY_CANCELED) {
+        let message = "排程器 10 秒內沒有算完，沒有儲存任何內容；請檢查排程的時間與例外";
+        return ApiErr::new(StatusCode::UNPROCESSABLE_ENTITY, "scheduler_timeout", message);
+    }
     let missing = [SqlState::UNDEFINED_TABLE, SqlState::INVALID_SCHEMA_NAME, SqlState::UNDEFINED_FUNCTION];
     if !error.code().is_some_and(|code| missing.contains(code)) {
         return ApiErr::pg(&error);
@@ -44,7 +49,7 @@ fn pg(error: Error) -> ApiErr {
 macro_rules! in_transaction {
     ($client:ident, $work:expr) => {
         tokio::spawn(async move {
-            $client.batch_execute("BEGIN").await.map_err(pg)?;
+            $client.batch_execute("BEGIN; SET LOCAL statement_timeout = '10s'").await.map_err(pg)?;
             let result = $work.await.map_err(pg);
             let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
             $client.batch_execute(end).await.map_err(pg)?;
@@ -126,6 +131,35 @@ fn check_schedule(fields: &mut Fields, key: &str, schedule: &AgentSchedule) {
     fields.check(ok, &format!("{key}.exceptions"), "例外要填日期或時間");
 }
 
+/// pgAgent 算下次執行時間的函式碰到這些排程會出錯或算不完，工作從此停在執行中
+fn unrunnable(schedule: &AgentSchedule) -> Option<&'static str> {
+    let AgentTimes { minutes, hours, monthdays, months, .. } = &schedule.times;
+    if monthdays.contains(&LAST_DAY) && monthdays.len() > 1 {
+        return Some("「最後一天」要單獨用一個排程；和其他日子一起選時，pgAgent 不會在最後一天執行");
+    }
+    let lengths = |month: u8| match month {
+        2 => 28..=29,
+        4 | 6 | 9 | 11 => 30..=30,
+        _ => 31..=31,
+    };
+    let chosen = |month: &u8| months.is_empty() || months.contains(month);
+    let dates = || monthdays.iter().filter(|day| **day != LAST_DAY);
+    // 到了月底還沒碰到選的日子，pgAgent 會組出這個月沒有的日期
+    let missing = |length: u8| !monthdays.contains(&length) && dates().any(|day| *day > length);
+    // 1 月的 29、30 號過了以後，pgAgent 會往 2 月找同一天
+    let spills = chosen(&1) && !monthdays.contains(&31) && dates().min().is_some_and(|day| *day > 28);
+    if spills || (1..=12).filter(chosen).any(|month| lengths(month).any(missing)) {
+        return Some("29 到 31 號會讓 pgAgent 算到沒有這一天的月份而停住；每月月底執行請改選「最後一天」");
+    }
+    let skipped = |hour: u8, minute: u8| {
+        let time = format!("{hour:02}:{minute:02}");
+        schedule.exceptions.iter().any(|e| e.date.is_none() && e.time.as_ref() == Some(&time))
+    };
+    let on = |list: &[u8], n: &u8| list.is_empty() || list.contains(n);
+    let runs = (0..24).filter(|h| on(hours, h)).any(|h| (0..60).filter(|m| on(minutes, m)).any(|m| !skipped(h, m)));
+    if runs { None } else { Some("例外把每一個執行時間都排除了，這個排程不會執行") }
+}
+
 fn check_job(job: &AgentJob) -> ApiResult<()> {
     let mut fields = Fields::default();
     check_text(&mut fields, "name", &job.name, NAME_LIMIT, true);
@@ -137,6 +171,10 @@ fn check_job(job: &AgentJob) -> ApiResult<()> {
     }
     for (i, schedule) in job.schedules.iter().enumerate() {
         check_schedule(&mut fields, &format!("schedules[{i}]"), schedule);
+        if job.enabled && schedule.enabled {
+            let problem = unrunnable(schedule);
+            fields.check(problem.is_none(), &format!("schedules[{i}].times"), problem.unwrap_or_default());
+        }
     }
     fields.finish()
 }

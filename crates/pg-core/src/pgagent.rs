@@ -256,26 +256,36 @@ async fn save_parts(client: &Client, id: i32, job: &AgentJob) -> Result<(), Erro
     Ok(())
 }
 
+/// 內容都寫好才啟用，pgAgent 的觸發程序只用最後的排程算一次下次執行時間
+async fn enable(client: &Client, id: i32, job: &AgentJob) -> Result<(), Error> {
+    if job.enabled {
+        client.execute("UPDATE pgagent.pga_job SET jobenabled = true WHERE jobid = $1", &[&id]).await?;
+    }
+    Ok(())
+}
+
 /// 呼叫的人要先開交易；沒有這個分類時回 None
 pub async fn create(client: &Client, job: &AgentJob) -> Result<Option<i32>, Error> {
     let sql = "INSERT INTO pgagent.pga_job (jobjclid, jobname, jobdesc, jobhostagent, jobenabled)
-               SELECT jclid, $2, $3, $4, $5 FROM pgagent.pga_jobclass WHERE jclname = $1 RETURNING jobid";
-    let row = client.query_opt(sql, &[&job.class, &job.name, &job.description, &job.host, &job.enabled]).await?;
+               SELECT jclid, $2, $3, $4, false FROM pgagent.pga_jobclass WHERE jclname = $1 RETURNING jobid";
+    let row = client.query_opt(sql, &[&job.class, &job.name, &job.description, &job.host]).await?;
     let Some(id) = row.map(|row| row.get::<_, i32>(0)) else { return Ok(None) };
     save_parts(client, id, job).await?;
+    enable(client, id, job).await?;
     Ok(Some(id))
 }
 
 /// 呼叫的人要先開交易；沒有這個工作或分類時回 false
 pub async fn update(client: &Client, id: i32, job: &AgentJob) -> Result<bool, Error> {
     let sql = "UPDATE pgagent.pga_job j
-               SET jobjclid = c.jclid, jobname = $3, jobdesc = $4, jobhostagent = $5, jobenabled = $6, jobchanged = pg_catalog.now()
+               SET jobjclid = c.jclid, jobname = $3, jobdesc = $4, jobhostagent = $5, jobenabled = false, jobchanged = pg_catalog.now()
                FROM pgagent.pga_jobclass c WHERE j.jobid = $1 AND c.jclname = $2";
-    let changed = client.execute(sql, &[&id, &job.class, &job.name, &job.description, &job.host, &job.enabled]).await?;
+    let changed = client.execute(sql, &[&id, &job.class, &job.name, &job.description, &job.host]).await?;
     if changed == 0 {
         return Ok(false);
     }
     save_parts(client, id, job).await?;
+    enable(client, id, job).await?;
     Ok(true)
 }
 
