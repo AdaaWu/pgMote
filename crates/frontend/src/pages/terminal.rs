@@ -199,7 +199,7 @@ pub fn TerminalView() -> impl IntoView {
                                 links
                                     .get()
                                     .into_iter()
-                                    .map(|l| view! { <option value=l.id.clone()>{l.name.clone()}</option> })
+                                    .map(|l| view! { <option value=l.id.clone() selected=link.get_untracked() == l.id>{l.name.clone()}</option> })
                                     .collect_view()
                             }}
                         </select>

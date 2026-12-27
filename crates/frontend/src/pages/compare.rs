@@ -137,19 +137,19 @@ fn SidePicker(
             <label class="field">
                 <span>{t("連線")}</span>
                 <select prop:value=move || link.get() on:change=move |e| link.set(event_target_value(&e))>
-                    {move || links.get().into_iter().map(|l| view! { <option value=l.id.clone()>{l.name.clone()}</option> }).collect_view()}
+                    {move || links.get().into_iter().map(|l| view! { <option value=l.id.clone() selected=link.get_untracked() == l.id>{l.name.clone()}</option> }).collect_view()}
                 </select>
             </label>
             <label class="field">
                 <span>{t("資料庫")}</span>
                 <select prop:value=move || db.get() on:change=move |e| db.set(event_target_value(&e))>
-                    {move || databases.get().into_iter().map(|d| view! { <option value=d.name.clone()>{d.name.clone()}</option> }).collect_view()}
+                    {move || databases.get().into_iter().map(|d| view! { <option value=d.name.clone() selected=db.get_untracked() == d.name>{d.name.clone()}</option> }).collect_view()}
                 </select>
             </label>
             <label class="field">
                 <span>"Schema"</span>
                 <select prop:value=move || schema.get() on:change=move |e| schema.set(event_target_value(&e))>
-                    {move || schemas.get().into_iter().map(|s| view! { <option value=s.name.clone()>{s.name.clone()}</option> }).collect_view()}
+                    {move || schemas.get().into_iter().map(|s| view! { <option value=s.name.clone() selected=schema.get_untracked() == s.name>{s.name.clone()}</option> }).collect_view()}
                 </select>
             </label>
         </fieldset>

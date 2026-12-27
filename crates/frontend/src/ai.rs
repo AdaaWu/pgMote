@@ -660,7 +660,7 @@ pub fn ReportPanel(link_id: String) -> impl IntoView {
                     <label class="field">
                         <span>{t("資料庫")}</span>
                         <select prop:value=move || db.get() on:change=move |e| db.set(event_target_value(&e))>
-                            {move || databases.get().into_iter().map(|name| view! { <option value=name.clone()>{name.clone()}</option> }).collect_view()}
+                            {move || databases.get().into_iter().map(|name| view! { <option value=name.clone() selected=db.get_untracked() == name>{name.clone()}</option> }).collect_view()}
                         </select>
                     </label>
                     {choice(AiReportKind::Security, t("安全"))}

@@ -211,9 +211,6 @@ pub fn BackupsView() -> impl IntoView {
         }
         if let Ok(list) = api::get::<Items<LinkInfo>>("/api/links").await {
             let chosen = ws.preferred_link(&list.items);
-            let db = ws.preferred_db(&chosen).unwrap_or_default();
-            database.set(db.clone());
-            target_db.set(db);
             link.set(chosen);
             links.set(list.items);
         }
@@ -231,12 +228,20 @@ pub fn BackupsView() -> impl IntoView {
     // 換連線時重新讀資料庫清單
     Effect::new(move |_| {
         let id = link.get();
+        databases.set(Vec::new());
+        database.set(String::new());
+        target_db.set(String::new());
         if id.is_empty() {
             return;
         }
         spawn_local(async move {
             if let Ok(list) = api::get::<Items<DatabaseItem>>(&format!("/api/links/{}/databases", api::enc(&id))).await {
-                databases.set(list.items.into_iter().filter(|d| d.can_connect).map(|d| d.name).collect());
+                let names: Vec<String> = list.items.into_iter().filter(|d| d.can_connect).map(|d| d.name).collect();
+                let wanted = ws.preferred_db(&id).filter(|name| names.contains(name));
+                let name = wanted.or_else(|| names.first().cloned()).unwrap_or_default();
+                database.set(name.clone());
+                target_db.set(name);
+                databases.set(names);
             }
         });
     });
@@ -413,7 +418,7 @@ pub fn BackupsView() -> impl IntoView {
                     <span>{t("連線")}</span>
                     <select prop:value=move || link.get() on:change=move |e| link.set(event_target_value(&e))>
                         {move || {
-                            links.get().into_iter().map(|l| view! { <option value=l.id.clone()>{l.name.clone()}</option> }).collect_view()
+                            links.get().into_iter().map(|l| view! { <option value=l.id.clone() selected=link.get_untracked() == l.id>{l.name.clone()}</option> }).collect_view()
                         }}
                     </select>
                 </label>
@@ -436,7 +441,7 @@ pub fn BackupsView() -> impl IntoView {
                 <label class="field">
                     <span>{t("資料庫")}</span>
                     <select prop:value=move || database.get() on:change=move |e| database.set(event_target_value(&e))>
-                        {move || databases.get().into_iter().map(|d| view! { <option value=d.clone()>{d.clone()}</option> }).collect_view()}
+                        {move || databases.get().into_iter().map(|d| view! { <option value=d.clone() selected=database.get_untracked() == d>{d.clone()}</option> }).collect_view()}
                     </select>
                 </label>
                 <label class="field">
@@ -670,7 +675,7 @@ pub fn BackupsView() -> impl IntoView {
                                     <label class="field">
                                         <span>{t("還原到資料庫（用左邊選的連線）")}</span>
                                         <select prop:value=move || target_db.get() on:change=move |e| target_db.set(event_target_value(&e))>
-                                            {move || databases.get().into_iter().map(|d| view! { <option value=d.clone()>{d.clone()}</option> }).collect_view()}
+                                            {move || databases.get().into_iter().map(|d| view! { <option value=d.clone() selected=target_db.get_untracked() == d>{d.clone()}</option> }).collect_view()}
                                         </select>
                                     </label>
                                     {check(t("包在單一交易，出錯全部不寫入"), single)}

@@ -527,7 +527,7 @@ pub fn DataView(link_id: String, db: String, oid: u32) -> impl IntoView {
                                 .map(|d| {
                                     d.columns
                                         .iter()
-                                        .map(|c| view! { <option value=c.name.clone()>{c.name.clone()}</option> })
+                                        .map(|c| view! { <option value=c.name.clone() selected=filter_column.get_untracked() == c.name>{c.name.clone()}</option> })
                                         .collect_view()
                                 })
                         })
