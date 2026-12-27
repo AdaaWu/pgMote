@@ -4442,6 +4442,7 @@ table.data td.wrap {
 
 /* 標題與頁籤旁的數量 */
 h2 .count,
+h3 .count,
 .pgd-group .count,
 .nav-btn .count,
 .group-toggle .count,
@@ -5163,4 +5164,183 @@ table.data td.clip {
 
 .ai-sends dd {
   margin: 0;
+}
+
+/* 排程工作 */
+.modal:has(.job-form) {
+  width: min(900px, 100%);
+}
+
+.part-card {
+  min-width: 0;
+  padding: 6px 16px 14px;
+  margin: 0 0 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.part-card legend {
+  float: left;
+  width: 100%;
+  padding: 8px 0;
+  font-weight: 600;
+}
+
+.part-card legend + * {
+  clear: both;
+}
+
+.scheduler > .actions.left {
+  align-items: flex-end;
+}
+
+.scheduler > .actions.left .field {
+  margin: 0;
+}
+
+.scheduler .segmented {
+  margin: 6px 0;
+}
+
+.scheduler table.data td {
+  vertical-align: top;
+}
+
+.scheduler table.data td.row-actions {
+  min-width: 190px;
+  white-space: normal;
+}
+
+.scheduler table.data td.row-actions > * + * {
+  margin-left: 0;
+}
+
+.scheduler .job-name {
+  min-width: 170px;
+  max-width: 300px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.scheduler .job-name .tags {
+  display: flex;
+  gap: 4px 8px;
+}
+
+.time-row {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 10px;
+  margin: 12px 0;
+}
+
+.time-label {
+  display: grid;
+  gap: 2px;
+  align-content: start;
+  justify-items: start;
+}
+
+.time-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(42px, 1fr));
+  gap: 4px;
+}
+
+.time-grid.minutes {
+  grid-template-columns: repeat(auto-fill, minmax(38px, 1fr));
+}
+
+.time-grid.weekdays,
+.time-grid.months {
+  grid-template-columns: repeat(auto-fill, minmax(56px, 1fr));
+}
+
+.time-grid.monthdays button:last-child {
+  grid-column: span 2;
+}
+
+.time-grid button {
+  height: 32px;
+  padding: 0 2px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  white-space: nowrap;
+  cursor: pointer;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.time-grid button:hover {
+  border-color: var(--accent);
+}
+
+.time-grid button.on {
+  font-weight: 600;
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.exceptions {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  margin: 14px 0;
+}
+
+.exceptions p {
+  margin: 0;
+}
+
+.exception {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.run-list {
+  padding: 0;
+  margin: 10px 0;
+  list-style: none;
+}
+
+.run-list li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.run-list summary {
+  cursor: pointer;
+}
+
+.run-list pre {
+  max-height: 260px;
+  overflow: auto;
+}
+
+.run-step {
+  padding-left: 18px;
+}
+
+.chain-task code {
+  display: inline-block;
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+
+@media (max-width: 600px) {
+  .time-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .time-label {
+    display: flex;
+    gap: 10px;
+  }
 }

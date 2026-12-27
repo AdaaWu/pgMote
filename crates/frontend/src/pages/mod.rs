@@ -16,6 +16,7 @@ pub mod monitor;
 pub mod pgd;
 pub mod replication;
 pub mod remote_files;
+pub mod scheduler;
 pub mod server;
 pub mod server_ops;
 pub mod shell;

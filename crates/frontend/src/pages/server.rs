@@ -11,6 +11,7 @@ use crate::{
     guide::{PageGuide, SERVER},
     pages::{
         dbms_scheduler::DbmsSchedulerPanel, monitor::MonitorPanel, pgd::PgdPanel, remote_files::RemoteFilesPanel, replication::ReplicationPanel,
+        scheduler::SchedulerPanel,
         server_ops::ServerOpsPanel,
     },
     ui::{ErrorBox, NeedLink},
@@ -101,6 +102,7 @@ pub fn ServerView() -> impl IntoView {
                 <Show when=|| can(Permission::Ai)>
                     <button class="nav-btn" data-tour-tab="ai" class:active=move || tab.get() == 7 on:click=move |_| tab.set(7)>{t("AI 報告")}</button>
                 </Show>
+                <button class="nav-btn" data-tour-tab="scheduler" class:active=move || tab.get() == 8 on:click=move |_| tab.set(8)>{t("排程工作")}</button>
                 <Show when=move || epas.get()>
                     <button class="nav-btn" data-tour-tab="dbms" class:active=move || tab.get() == 5 on:click=move |_| tab.set(5)>{t("EDB 排程器")}</button>
                 </Show>
@@ -120,6 +122,7 @@ pub fn ServerView() -> impl IntoView {
                     5 => view! { <DbmsSchedulerPanel link_id=id /> }.into_any(),
                     6 => view! { <PgdPanel link_id=id /> }.into_any(),
                     7 => view! { <ReportPanel link_id=id /> }.into_any(),
+                    8 => view! { <SchedulerPanel link_id=id /> }.into_any(),
                     3 if links.with(|list| list.iter().any(|l| l.id == id && l.shared)) => {
                         view! { <p class="notice info">{t("這條連線由別人共用，遠端設定檔只有擁有者能編輯。")}</p> }.into_any()
                     }

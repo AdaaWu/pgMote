@@ -57,6 +57,14 @@ fn wait_text(secs: u64) -> String {
 
 /// 欄位代號的中文名稱
 pub fn field_label(field: &str) -> String {
+    // steps[0].code 這類清單裡的欄位
+    if let Some((list, rest)) = field.split_once('[')
+        && let Some((index, inner)) = rest.split_once("].")
+        && let Ok(index) = index.parse::<usize>()
+    {
+        let part = if list == "steps" { tf("步驟 {0}", &[&(index + 1)]) } else { tf("排程 {0}", &[&(index + 1)]) };
+        return format!("{part} {}", field_label(inner));
+    }
     let label = match field {
         "setup_code" => t("設定碼"),
         "password" => t("密碼"),
@@ -122,6 +130,17 @@ pub fn field_label(field: &str) -> String {
         "region" => t("地區"),
         "version" => t("版本"),
         "class" => t("規格"),
+        "job_class" => t("分類"),
+        "schedule" => t("排程"),
+        "command" => t("執行什麼"),
+        "steps" => t("步驟"),
+        "code" => t("執行什麼"),
+        "connection" => t("連線字串"),
+        "times" => t("什麼時候"),
+        "start" => t("開始時間"),
+        "end" => t("結束時間"),
+        "exceptions" => t("例外"),
+        "max_instances" => t("同時最多幾個在跑（空白不限）"),
         "storage_gb" => t("磁碟大小（GB）"),
         "storage_type" => t("磁碟類型"),
         "iops" => "IOPS",

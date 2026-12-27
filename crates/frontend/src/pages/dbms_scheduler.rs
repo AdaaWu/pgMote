@@ -43,7 +43,7 @@ enum Dialog {
     Runs(String),
 }
 
-fn status_tag(status: &str) -> impl IntoView + use<> {
+pub fn status_tag(status: &str) -> impl IntoView + use<> {
     let (class, text) = match status {
         "r" => ("tag info", t("執行中")),
         "s" => ("tag ok", t("成功")),

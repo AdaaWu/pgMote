@@ -65,6 +65,10 @@ const EVENTS: &[(&str, &str)] = &[
     ("cloud.imported", "匯入雲端執行個體"),
     ("cloud.deployed", "部署雲端執行個體"),
     ("cloud.allow_ip", "允許位址連入雲端執行個體"),
+    ("schedule.created", "建立排程工作"),
+    ("schedule.updated", "修改排程工作"),
+    ("schedule.deleted", "刪除排程工作"),
+    ("schedule.run", "立即執行排程工作"),
     ("ssh.file_restored", "遠端設定檔套用失敗後還原"),
 ];
 
