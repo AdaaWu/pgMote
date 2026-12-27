@@ -309,6 +309,7 @@ CREATE UNIQUE INDEX users_external ON users (source, external_id);
 #[derive(Clone)]
 pub struct Store {
     conn: Arc<Mutex<Connection>>,
+    remote: bool,
 }
 
 /// 把目錄或檔案的權限收緊到只有擁有者可用
@@ -444,7 +445,12 @@ impl Store {
             None => open_file(&config.data_dir)?,
             Some(storage) => wait(|| open_postgres(storage, &config.data_dir))?,
         };
-        Ok(Self { conn: Arc::new(Mutex::new(conn)) })
+        Ok(Self { conn: Arc::new(Mutex::new(conn)), remote: config.storage.is_some() })
+    }
+
+    /// 存放設定的資料庫連得上；本機檔案不必檢查
+    pub async fn available(&self) -> db::Result<()> {
+        if self.remote { self.call(|_| Ok(())).await } else { Ok(()) }
     }
 
     /// 在阻塞執行緒池上執行一段存取

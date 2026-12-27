@@ -18,7 +18,7 @@ use crate::{
     storage::Store,
 };
 
-/// 寫一筆稽核；寫入失敗只記在程序日誌，不中斷原本的操作
+/// 寫一筆稽核；寫入失敗時整筆印到程序日誌，不中斷原本的操作
 pub async fn record(
     state: &AppState,
     event: &'static str,
@@ -27,6 +27,7 @@ pub async fn record(
     connection_name: Option<String>,
     target: Option<String>,
 ) {
+    let entry = format!("{event} ok={ok} user={:?} ip={} {connection_name:?} {target:?}", who.user, who.ip);
     let result = state
         .store
         .call(move |conn| {
@@ -42,7 +43,7 @@ pub async fn record(
         })
         .await;
     if let Err(error) = result {
-        eprintln!("稽核紀錄寫入失敗（{event}）：{error}");
+        eprintln!("稽核紀錄寫入失敗：{error}；{entry}");
     }
 }
 

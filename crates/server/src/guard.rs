@@ -169,13 +169,29 @@ fn content_security_policy(state: &AppState, nonce: Option<&str>) -> String {
     )
 }
 
+/// 變更狀態或匯出資料的請求都要能寫稽核；結束自己工作的端點例外
+fn needs_store(req: &Request) -> bool {
+    let route = req.extensions().get::<MatchedPath>().map_or("", |route| route.as_str());
+    let ending = matches!(
+        (req.method().as_str(), route),
+        ("POST", "/api/auth/logout" | "/api/tabs/{tid}/cancel") | ("DELETE", "/api/tabs/{tid}" | "/api/links/{lid}")
+    );
+    let reading = matches!(*req.method(), Method::GET | Method::HEAD);
+    let exporting = route.ends_with("/export") || route.starts_with("/api/query-exports/");
+    !ending && (!reading || exporting)
+}
+
 pub async fn guard(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
     let is_api = req.uri().path().starts_with("/api");
     if let Some(ConnectInfo(ClientAddr(addr))) = req.extensions().get::<ConnectInfo<ClientAddr>>().copied() {
         req.extensions_mut().insert(Actor { ip: addr.ip(), user: None });
     }
 
-    let mut response = match check(&state, &mut req) {
+    let checked = match check(&state, &mut req) {
+        Ok(()) if needs_store(&req) => state.store.available().await.map_err(ApiErr::from),
+        other => other,
+    };
+    let mut response = match checked {
         Ok(()) => next.run(req).await,
         Err(error) => error.into_response(),
     };
