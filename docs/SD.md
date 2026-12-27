@@ -883,6 +883,7 @@ flowchart TD
 | 172 | GET | `/api/links/{lid}/pgd/nodes` | 節點與狀態（P6） | 47.2 |
 | 173 | GET | `/api/links/{lid}/pgd/replication` | 複寫延遲與 Raft 狀態（P6） | 47.2、47.3 |
 | 185 | POST | `/api/links/{lid}/db/{db}/tables/{oid}/export` | 匯出資料表到檔案空間（P5） | 43.10 |
+| 186 | PUT | `/api/connections/{id}/owner` | 把共用的連線交給另一個帳號（P5） | 40.13–40.15 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`、`aggregate`、`operator`；連到 EPAS 時另有 `package`、`synonym`、`compound_trigger`、`resource_group`。
 
@@ -3190,7 +3191,9 @@ sequenceDiagram
   "choices": [ { "kind": "role", "id": 2, "name": "開發者" }, { "kind": "user", "id": 2, "name": "開發" } ] }
 ```
 
-**131 PUT Request**：`{ "items": [ { "kind": "user", "id": 2 } ] }`；**Response (200)**：形狀同 GET。
+**131 PUT Request**：`{ "items": [ { "kind": "user", "id": 2 } ] }`；**Response (200)**：形狀同 GET。兩者都多一個 `heirs`，形狀同 `choices`，列出可以接手擁有權的帳號。
+
+**186 Request**：`{ "user_id": 2 }`；**Response (200)**：`{ "id": 5 }`。
 
 **132 Request**：`{ "username": "dev_ro", "password": "…" }`；`password` 為 `null` 時只記住帳號，並清掉已存的密碼。**Response (200)**：`{ "id": 5 }`。
 
@@ -3223,6 +3226,16 @@ sequenceDiagram
 - 取消共用時，先寫資料庫，再關閉失去使用權的人從這條連線開的 link、終端機、除錯與背景程序。開啟連線完成後會再確認一次使用權。
 - 刪除帳號並轉移連線時，分組清掉；新擁有者原本是被共用的人，就移除那筆共用。
 
+**轉移擁有權的規則**
+
+- 只能轉給已經用得到這條連線、沒停用、有 `connections.manage` 的帳號。
+- 雙方各自留著自己的資料庫帳密：對方記住的帳密變成連線的帳密，原擁有者改成被共用的人並記住自己的帳密。對方沒記住時留下原本的帳號名稱，密碼每次詢問。
+- 用戶端憑證與私鑰、密碼檔、切換角色、參數、`on_connect_sql`、分組、SSH 憑證都清掉；主機、加密方式、根憑證、逾時、SSH 位置、標籤與顏色留著。
+- 對方已有同名的連線時，名稱後面加上原擁有者的帳號。
+- 原擁有者從這條連線開著的 link、終端機、除錯與背景程序立刻關閉；其他人的不受影響。
+- 修改連線與 SSH 設定時，寫入前在同一個交易裡再確認一次擁有者。
+- 稽核：`connection.transferred`，記「誰 → 誰」。
+
 **批次的規則**
 
 - 每條連線開一條短暫連線，用完關閉；同時最多 5 條。
@@ -3233,10 +3246,10 @@ sequenceDiagram
 
 | 狀態 | 情況 |
 | --- | --- |
-| 403 | 沒有 `connections.manage` 或 `connections.share`；修改、刪除、共用別人共用的連線（`owner_only`） |
+| 403 | 沒有 `connections.manage` 或 `connections.share`；修改、刪除、共用、轉移別人共用的連線（`owner_only`） |
 | 404 | 分組或連線不存在、看不到 |
 | 409 | 分組名稱重複 |
-| 422 | 欄位格式；分組不是自己的；共用對象不存在或是自己；共用用服務檔的連線；匯入內容不是支援的格式 |
+| 422 | 欄位格式；分組不是自己的；共用對象不存在或是自己；共用用服務檔的連線；不能接手的帳號；匯入內容不是支援的格式 |
 | 423 | 記憶體中沒有 DEK |
 
 #### 135–144 排程工作（P5）
@@ -4485,6 +4498,9 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 40.10 | 取消共用 | dev 開著的 link、分頁、終端機立刻關閉，連線從清單消失 |
 | 40.11 | 擁有者改主機後，dev 再開啟 | 要重新輸入密碼，不會把記住的密碼送到新主機 |
 | 40.12 | 沒有 `connections.share` 的帳號設定共用 | 403 |
+| 40.13 | 把共用的連線轉給對方 | 對方用自己的帳密直接連上，能修改與再共用；自己變成被共用的人，不用重輸密碼 |
+| 40.14 | 轉移前設好執行語句、參數、用戶端憑證、SSH 密碼；同時送出修改與轉移 | 對方的連線都沒有這些內容 |
+| 40.15 | 轉給沒共用的、停用的、不能管理連線的帳號、自己 | 422 |
 
 ### 41 排程工作（P5）
 
@@ -4652,6 +4668,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-28 · Claude（48）（1 則）
+
+- 共用連線的擁有權轉移（P5）：端點 186、轉移的規則、驗收 40.13 到 40.15。
+  📍 [分組、共用、匯入匯出、批次](#128134-分組共用匯入匯出批次p5)
 
 ### 2026-12-27 · Claude（47）（1 則）
 
