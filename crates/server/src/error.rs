@@ -50,6 +50,11 @@ impl ApiErr {
         Self::new(StatusCode::FORBIDDEN, "mfa_setup_required", "請先設定兩階段驗證")
     }
 
+    /// 設定檔沒有開這個登入方式
+    pub fn source_disabled() -> Self {
+        Self::new(StatusCode::FORBIDDEN, "source_disabled", "沒有開放這個登入方式")
+    }
+
     pub fn not_found() -> Self {
         Self::new(StatusCode::NOT_FOUND, "not_found", "找不到這個資源")
     }

@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
-use pgmote_shared::{IdResponse, Items, UserCreate, UserDelete, UserInfo, UserPassword, UserUpdate};
+use pgmote_shared::{AuthSource, IdResponse, Items, UserCreate, UserDelete, UserInfo, UserPassword, UserUpdate};
 use rusqlite::{Connection, OptionalExtension, params};
 use zeroize::Zeroizing;
 
@@ -23,7 +23,7 @@ const NAME_LIMIT: usize = 64;
 
 const COLUMNS: &str = "u.id, u.username, u.display_name, u.role_id, r.name, u.disabled, u.must_change_password,
     (SELECT count(*) FROM connections c WHERE c.owner_user_id = u.id), u.created_at, u.last_login_at,
-    EXISTS (SELECT 1 FROM user_mfa m WHERE m.user_id = u.id)
+    EXISTS (SELECT 1 FROM user_mfa m WHERE m.user_id = u.id), u.source
     FROM users u JOIN roles r ON r.id = u.role_id";
 
 fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserInfo> {
@@ -39,6 +39,8 @@ fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserInfo> {
         created_at: row.get(8)?,
         last_login_at: row.get(9)?,
         mfa: row.get(10)?,
+        source: accounts::read_source(row, 11)?,
+        role_locked: false,
     })
 }
 
@@ -102,7 +104,8 @@ pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Items<UserInf
             statement.query_map([], read)?.collect::<rusqlite::Result<Vec<_>>>()
         })
         .await?;
-    Ok(Json(Items { items }))
+    let marked = |user: UserInfo| UserInfo { role_locked: state.config.login.role_locked(user.source), ..user };
+    Ok(Json(Items { items: items.into_iter().map(marked).collect() }))
 }
 
 pub async fn create(
@@ -163,6 +166,10 @@ pub async fn update(
     if id == account.id && (request.disabled || request.role_id != old.role_id) {
         return Err(ApiErr::conflict("不能停用自己，也不能換自己的角色"));
     }
+    let role_locked = state.config.login.role_locked(old.source);
+    if role_locked && request.role_id != old.role_id {
+        return Err(ApiErr::conflict("這個帳號的角色由外部的群組決定，請到公司的帳號系統調整群組"));
+    }
     if id == account.id && request.reset_mfa {
         return Err(ApiErr::conflict("自己的兩階段驗證請在帳號選單移除，要先輸入密碼"));
     }
@@ -206,7 +213,7 @@ pub async fn update(
     let changed = changed.iter().filter(|(_, differs)| *differs).map(|(name, _)| *name).collect::<Vec<_>>();
     let target = format!("{} · {}", info.username, changed.join(","));
     audit::record(&state, "user.updated", true, who, None, Some(target)).await;
-    Ok(Json(info))
+    Ok(Json(UserInfo { role_locked, ..info }))
 }
 
 pub async fn reset_password(
@@ -220,6 +227,9 @@ pub async fn reset_password(
     let target = state.store.call(move |conn| find(conn, id)).await?.ok_or_else(ApiErr::not_found)?;
     if id == account.id {
         return Err(ApiErr::conflict("自己的密碼請用「變更密碼」，要先輸入目前的密碼"));
+    }
+    if target.source != AuthSource::Local {
+        return Err(ApiErr::conflict("這個帳號的密碼不在 pgMote，請到公司的帳號系統重設"));
     }
     auth::validate_password("password", &password)?;
 

@@ -103,7 +103,7 @@ pub async fn check(state: &AppState, user: i64, dek: Option<Key>, method: MfaMet
 }
 
 pub async fn status(State(state): State<AppState>, Extension(account): Extension<Account>) -> ApiResult<Json<MfaStatus>> {
-    let (id, required) = (account.id, state.config.require_mfa);
+    let (id, required) = (account.id, state.config.login.require_mfa);
     let status = state.store.call(move |conn| {
         Ok(MfaStatus { totp: enabled(conn, id)?, recovery_left: recovery_left(conn, id)?, required })
     });
@@ -201,7 +201,7 @@ pub async fn totp_remove(
             tx.commit()
         })
         .await?;
-    let required = state.config.require_mfa;
+    let required = state.config.login.require_mfa;
     state.auth().mfa_changed(id, required);
     audit::record(&state, "mfa.removed", true, who, None, Some("totp".into())).await;
     Ok(Json(Empty {}))

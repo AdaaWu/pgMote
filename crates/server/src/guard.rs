@@ -15,7 +15,7 @@ use crate::{
     config::TlsMode,
     error::ApiErr,
     net::ClientAddr,
-    permissions,
+    permissions, proxy_auth,
     state::AppState,
 };
 
@@ -45,7 +45,8 @@ fn is_public(method: &Method, path: &str) -> bool {
     matches!(
         (method.as_str(), path),
         ("GET", "/api/health") | ("GET", "/api/auth/state") | ("POST", "/api/auth/setup") | ("POST", "/api/auth/login")
-            | ("POST", "/api/auth/mfa")
+            | ("POST", "/api/auth/mfa" | "/api/auth/ldap")
+            | ("GET", "/api/auth/providers" | "/api/auth/proxy" | "/api/auth/oidc/start" | "/api/auth/oidc/callback")
     )
 }
 
@@ -93,6 +94,9 @@ fn check(state: &AppState, req: &mut Request) -> Result<(), ApiErr> {
         return Err(ApiErr::new(StatusCode::FORBIDDEN, "host_not_allowed", "這個主機名稱不在允許清單"));
     }
 
+    let ip = req.extensions().get::<Actor>().map(|who| who.ip);
+    let proxy_user = proxy_auth::user(&state.config, headers, ip)?;
+
     if matches!(method, Method::POST | Method::PUT | Method::DELETE | Method::PATCH) {
         let rejected = || ApiErr::new(StatusCode::FORBIDDEN, "origin_rejected", "請求來源不被允許");
         match header(headers, &ORIGIN) {
@@ -123,7 +127,8 @@ fn check(state: &AppState, req: &mut Request) -> Result<(), ApiErr> {
 
     // 畫面定時送的讀取不延長登入狀態，開著監控頁離開座位也會逾時
     let active = !headers.contains_key("x-pgmote-poll");
-    let session = cookie_value(headers, COOKIE_NAME).and_then(|token| state.auth().touch(token, &state.config, active));
+    let session = cookie_value(headers, COOKIE_NAME)
+        .and_then(|token| state.auth().touch(token, &state.config, active, proxy_user));
     req.extensions_mut().insert(CurrentSession(session.as_ref().map(|(_, account)| account.clone())));
     match session {
         Some((id, account)) => {

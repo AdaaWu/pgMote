@@ -21,8 +21,14 @@ fn main() -> ExitCode {
                 Err(message) => fail(message),
             };
         }
+        Some("export-key") => {
+            return match Config::load().and_then(|config| pgmote_server::export_key(&config)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(message) => fail(message),
+            };
+        }
         Some(other) => {
-            eprintln!("不認得的參數：{other}\n用法：pgmote [--version | reset-admin]");
+            eprintln!("不認得的參數：{other}\n用法：pgmote [--version | reset-admin | export-key]");
             return ExitCode::FAILURE;
         }
     }

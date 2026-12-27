@@ -33,6 +33,7 @@ fn rule(method: &Method, route: &str) -> Option<Rule> {
         ("GET", "/users" | "/roles") => Needs(UsersManage),
         ("POST", "/users" | "/users/{id}/password" | "/roles") => Needs(UsersManage),
         ("PUT" | "DELETE", "/users/{id}" | "/roles/{id}") => Needs(UsersManage),
+        ("POST", "/auth/test") => Needs(UsersManage),
         ("GET", "/audit") => Needs(AuditView),
 
         // 測試已儲存的連線登入就能用；帶未儲存的內容時另外檢查

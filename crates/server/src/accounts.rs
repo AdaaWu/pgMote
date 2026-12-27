@@ -1,6 +1,6 @@
 //! 帳號與角色的資料存取：讀取帳號、算出權限、清除已存密文
 
-use pgmote_shared::{CurrentUser, Permission};
+use pgmote_shared::{AuthSource, CurrentUser, Permission};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::clock;
@@ -27,6 +27,15 @@ pub struct Account {
     pub wrapped_dek: Option<Vec<u8>>,
     /// 啟用了兩階段驗證
     pub mfa: bool,
+    /// 外部來源的固定識別
+    pub external_id: Option<String>,
+    /// 登入過
+    pub seen: bool,
+}
+
+/// 帳號的來源；資料表的限制已經保證是認得的值
+pub fn read_source(row: &Row<'_>, column: usize) -> rusqlite::Result<AuthSource> {
+    Ok(AuthSource::from_key(&row.get::<_, String>(column)?).unwrap_or(AuthSource::Local))
 }
 
 /// 角色的權限；內建角色由程式決定，自訂角色讀儲存的清單
@@ -41,7 +50,8 @@ pub fn permissions_of(builtin: Option<&str>, stored: &str) -> Vec<Permission> {
 
 const COLUMNS: &str = "u.id, u.username, u.display_name, r.name, r.builtin, r.permissions, u.must_change_password,
     u.disabled, u.password_hash, u.kdf_salt, u.wrapped_dek,
-    EXISTS (SELECT 1 FROM user_mfa m WHERE m.user_id = u.id) FROM users u JOIN roles r ON r.id = u.role_id";
+    EXISTS (SELECT 1 FROM user_mfa m WHERE m.user_id = u.id), u.source, u.external_id, u.last_login_at IS NOT NULL
+    FROM users u JOIN roles r ON r.id = u.role_id";
 
 fn read(row: &Row<'_>) -> rusqlite::Result<Account> {
     let builtin: Option<String> = row.get(4)?;
@@ -53,6 +63,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Account> {
             role_name: row.get(3)?,
             permissions: permissions_of(builtin.as_deref(), &row.get::<_, String>(5)?),
             must_change_password: row.get(6)?,
+            source: read_source(row, 12)?,
             mfa_setup_required: false,
         },
         disabled: row.get(7)?,
@@ -60,6 +71,8 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Account> {
         kdf_salt: row.get(9)?,
         wrapped_dek: row.get(10)?,
         mfa: row.get(11)?,
+        external_id: row.get(13)?,
+        seen: row.get(14)?,
     })
 }
 
@@ -122,8 +135,14 @@ pub fn admin_id(conn: &Connection) -> rusqlite::Result<i64> {
     )
 }
 
+pub fn by_external_id(conn: &Connection, source: AuthSource, id: &str) -> rusqlite::Result<Option<Account>> {
+    let sql = format!("SELECT {COLUMNS} WHERE u.source = ?1 AND u.external_id = ?2");
+    conn.query_row(&sql, [source.key(), id], read).optional()
+}
+
 /// 清掉 admin 的密碼並恢復成啟用中的管理員，帳號不在就重建；回傳是否一併清除了已存密文
-pub fn reset_admin(conn: &Connection) -> rusqlite::Result<bool> {
+/// 有金鑰檔時密文還解得開，全部保留
+pub fn reset_admin(conn: &Connection, key_file: bool) -> rusqlite::Result<bool> {
     let now = clock::now();
     conn.execute(
         "INSERT INTO users (username, display_name, role_id, created_at, password_changed_at)
@@ -140,7 +159,7 @@ pub fn reset_admin(conn: &Connection) -> rusqlite::Result<bool> {
     )?;
     let id = conn.query_row("SELECT id FROM users WHERE username = ?1", [ADMIN], |row| row.get(0))?;
     clear_mfa(conn, id)?;
-    let cleared = !vault_exists(conn)?;
+    let cleared = !key_file && !vault_exists(conn)?;
     if cleared {
         clear_secrets(conn)?;
     }

@@ -9,6 +9,10 @@ use std::{
 
 use serde::Deserialize;
 
+pub mod login;
+
+use login::{Login, RawLogin};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TlsMode {
@@ -38,8 +42,9 @@ pub struct Config {
     /// 網頁版 psql 終端機開關，預設關閉
     pub terminal_enabled: bool,
     pub files_quota: u64,
-    /// 每個帳號都要啟用兩階段驗證
-    pub require_mfa: bool,
+    /// 資料金鑰存在資料目錄的檔案
+    pub key_file: bool,
+    pub login: Login,
     /// AI 功能開關，預設關閉
     pub ai_enabled: bool,
     /// AI 服務的位址，結尾沒有斜線
@@ -64,7 +69,8 @@ struct RawConfig {
     tools: RawTools,
     terminal: RawTerminal,
     files: RawFiles,
-    auth: RawAuth,
+    security: RawSecurity,
+    auth: RawLogin,
     ai: RawAi,
     cloud: RawCloud,
 }
@@ -89,9 +95,17 @@ impl Default for RawAi {
 }
 
 #[derive(Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+enum KeySource {
+    #[default]
+    Password,
+    File,
+}
+
+#[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
-struct RawAuth {
-    require_mfa: bool,
+struct RawSecurity {
+    key_source: KeySource,
 }
 
 #[derive(Deserialize, Default)]
@@ -142,7 +156,8 @@ impl Default for RawConfig {
             tools: RawTools::default(),
             terminal: RawTerminal::default(),
             files: RawFiles::default(),
-            auth: RawAuth::default(),
+            security: RawSecurity::default(),
+            auth: RawLogin::default(),
             ai: RawAi::default(),
             cloud: RawCloud::default(),
         }
@@ -192,12 +207,26 @@ fn parse_size(key: &str, text: &str) -> Result<usize, String> {
     Ok(value)
 }
 
+fn is_local(host: &str) -> bool {
+    host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+fn host_allowed(host: &str, bind: SocketAddr, allowed: &[String]) -> bool {
+    let host = host.to_ascii_lowercase();
+    if host == "localhost" || allowed.contains(&host) {
+        return true;
+    }
+    match host.parse::<IpAddr>() {
+        Ok(ip) => ip.is_loopback() || (!bind.ip().is_unspecified() && ip == bind.ip()),
+        Err(_) => false,
+    }
+}
+
 /// 外部服務的位址：只收 https，本機位址可以用 http
-fn service_url(key: &str, text: &str) -> Result<String, String> {
+pub fn service_url(key: &str, text: &str) -> Result<String, String> {
     let text = text.trim().trim_end_matches('/');
     let uri = text.parse::<axum::http::Uri>().map_err(|_| format!("{key} 不是合法的網址：{text:?}"))?;
-    let host = uri.host().unwrap_or_default().trim_matches(['[', ']']);
-    let local = host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    let local = is_local(uri.host().unwrap_or_default().trim_matches(['[', ']']));
     let plain = uri.authority().is_some_and(|a| !a.as_str().contains('@')) && uri.query().is_none();
     match uri.scheme_str() {
         Some("https") if plain => Ok(text.to_owned()),
@@ -256,6 +285,9 @@ impl Config {
             return Err("allowed_hosts 只能填主機名稱，不含通訊協定與埠號".into());
         }
 
+        let key_file = matches!(raw.security.key_source, KeySource::File);
+        let login = raw.auth.check(key_file, |host| host_allowed(host, bind, &allowed_hosts))?;
+
         Ok(Self {
             bind,
             allowed_hosts,
@@ -273,7 +305,8 @@ impl Config {
             tools_dir: Some(raw.tools.bin_dir.trim()).filter(|d| !d.is_empty()).map(PathBuf::from),
             terminal_enabled: raw.terminal.enabled,
             files_quota: parse_size("files.quota", &raw.files.quota)? as u64,
-            require_mfa: raw.auth.require_mfa,
+            key_file,
+            login,
             ai_enabled: raw.ai.enabled,
             ai_base_url: service_url("ai.base_url", &raw.ai.base_url)?,
             cloud_test_url: local_url("cloud.test_url", &raw.cloud.test_url)?,
@@ -286,14 +319,7 @@ impl Config {
 
     /// 主機名稱是否在允許清單
     pub fn host_allowed(&self, host: &str) -> bool {
-        let host = host.to_ascii_lowercase();
-        if host == "localhost" || self.allowed_hosts.contains(&host) {
-            return true;
-        }
-        match host.parse::<IpAddr>() {
-            Ok(ip) => ip.is_loopback() || (!self.bind.ip().is_unspecified() && ip == self.bind.ip()),
-            Err(_) => false,
-        }
+        host_allowed(host, self.bind, &self.allowed_hosts)
     }
 }
 

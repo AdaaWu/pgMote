@@ -42,6 +42,10 @@ pub fn hex(data: &[u8]) -> String {
     data.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
 }
 
+pub fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    text.split(':').map(|pair| u8::from_str_radix(pair, 16).ok()).collect()
+}
+
 /// Base32 編碼（RFC 4648，不補齊）
 pub fn base32(data: &[u8]) -> String {
     const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";

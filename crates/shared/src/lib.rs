@@ -329,6 +329,7 @@ pub struct CurrentUser {
     pub role_name: String,
     pub permissions: Vec<Permission>,
     pub must_change_password: bool,
+    pub source: AuthSource,
     /// 規定要啟用兩階段驗證，這個帳號還沒設定
     pub mfa_setup_required: bool,
 }
@@ -351,6 +352,9 @@ pub struct UserInfo {
     pub must_change_password: bool,
     /// 啟用了兩階段驗證
     pub mfa: bool,
+    pub source: AuthSource,
+    /// 角色由外部的群組決定，不能在這裡改
+    pub role_locked: bool,
     /// 擁有的連線數，刪除帳號前提醒用
     pub connections: i64,
     pub created_at: String,

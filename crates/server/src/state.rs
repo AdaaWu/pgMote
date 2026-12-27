@@ -12,6 +12,7 @@ use crate::{
     config::Config,
     jobs::Jobs,
     links::{Link, Links},
+    oidc,
     storage::Store,
     tabs::Tabs,
     transfer::QueryExports,
@@ -24,6 +25,7 @@ pub struct Inner {
     pub config: Config,
     pub store: Store,
     pub auth: Mutex<Auth>,
+    pub oidc: Option<oidc::Client>,
     /// 同時只跑一個 argon2 運算
     pub argon: Semaphore,
     /// 首頁行內腳本的雜湊，已組成內容安全政策的來源清單
@@ -49,11 +51,13 @@ impl Deref for AppState {
 }
 
 impl AppState {
-    pub fn new(config: Config, store: Store, auth: Auth, script_hashes: String) -> Self {
-        Self(Arc::new(Inner {
+    pub fn new(config: Config, store: Store, auth: Auth, script_hashes: String) -> Result<Self, String> {
+        let oidc = config.login.oidc.as_ref().map(oidc::Client::new).transpose()?;
+        Ok(Self(Arc::new(Inner {
             config,
             store,
             auth: Mutex::new(auth),
+            oidc,
             argon: Semaphore::new(1),
             script_hashes,
             links: Links::default(),
@@ -63,7 +67,7 @@ impl AppState {
             terminals: Terminals::default(),
             debuggers: Debuggers::default(),
             query_exports: QueryExports::default(),
-        }))
+        })))
     }
 
     pub fn auth(&self) -> MutexGuard<'_, Auth> {

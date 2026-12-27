@@ -291,6 +291,12 @@ CREATE TABLE cloud_accounts (
     UNIQUE (user_id, name)
 );
 ",
+    // 外部登入的帳號
+    "
+ALTER TABLE users ADD COLUMN source TEXT NOT NULL DEFAULT 'local' CHECK (source IN ('local', 'oidc', 'ldap', 'proxy'));
+ALTER TABLE users ADD COLUMN external_id TEXT;
+CREATE UNIQUE INDEX users_external ON users (source, external_id);
+",
 ];
 
 /// 單一連線加互斥鎖，在阻塞執行緒池執行

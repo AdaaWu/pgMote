@@ -21,6 +21,7 @@ mod ddl_ops;
 mod edb;
 mod erd;
 mod error;
+mod external;
 mod files;
 mod groups;
 mod guard;
@@ -29,13 +30,17 @@ mod hba_view;
 mod history;
 mod https;
 mod jobs;
+mod keyfile;
+mod ldap;
 mod links;
 mod mfa;
 mod monitor;
 mod net;
+mod oidc;
 mod overview;
 mod permissions;
 mod preferences;
+mod proxy_auth;
 mod roles;
 mod server_ops;
 mod settings;
@@ -82,6 +87,12 @@ fn app(state: AppState) -> Router {
         .route("/auth/logout", post(auth::logout))
         .route("/auth/password", post(auth::change_password))
         .route("/auth/mfa", post(auth::mfa_login))
+        .route("/auth/providers", get(auth::providers))
+        .route("/auth/oidc/start", get(oidc::start))
+        .route("/auth/oidc/callback", get(oidc::callback))
+        .route("/auth/ldap", post(ldap::login))
+        .route("/auth/proxy", get(proxy_auth::login))
+        .route("/auth/test", post(ldap::test))
         .route("/me/mfa", get(mfa::status))
         .route("/me/mfa/totp", post(mfa::totp_start).delete(mfa::totp_remove))
         .route("/me/mfa/totp/verify", post(mfa::totp_verify))
@@ -262,7 +273,9 @@ fn spawn_background(state: AppState) {
 pub async fn run(config: Config) -> Result<(), String> {
     config::refuse_root()?;
     let store = Store::open(&config.data_dir)?;
-    let auth = Auth::new(needs_setup(&store)?);
+    let file_dek = keyfile::load(&config, &store)?;
+    external::warn_unknown_roles(&config, &store)?;
+    let auth = Auth::new(needs_setup(&store)?, file_dek);
     let acceptor = net::tls_acceptor(&config)?;
 
     let listener =
@@ -279,7 +292,7 @@ pub async fn run(config: Config) -> Result<(), String> {
     }
 
     files::prepare(&config, &store)?;
-    let state = AppState::new(config, store, auth, assets::inline_script_hashes());
+    let state = AppState::new(config, store, auth, assets::inline_script_hashes())?;
     spawn_background(state.clone());
 
     let incoming = net::Incoming::spawn(listener, acceptor).map_err(|e| e.to_string())?;
@@ -291,15 +304,22 @@ pub async fn run(config: Config) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+pub use keyfile::export as export_key;
+
 /// 清掉 admin 的密碼；沒有別人解得開資料金鑰時，一併清除已存密文
 pub fn reset_admin(config: &Config) -> Result<(), String> {
     config::refuse_root()?;
     let store = Store::open(&config.data_dir)?;
+    let key_file = config.key_file && keyfile::exists(&config.data_dir);
 
     println!("這個動作會：");
     println!("  - 清掉 admin 的密碼與兩階段驗證並恢復成啟用中的管理員，下次啟動重新走首次設定");
-    println!("  - 沒有其他帳號時，清除所有已儲存的連線密碼、用戶端私鑰與 SSH 憑證，之後要重新輸入");
-    println!("  - 有其他帳號時，已儲存的密碼保留；等其他帳號登入後，admin 再登入一次就能使用");
+    if key_file {
+        println!("  - 已儲存的密碼由金鑰檔解開，全部保留");
+    } else {
+        println!("  - 沒有其他帳號時，清除所有已儲存的連線密碼、用戶端私鑰與 SSH 憑證，之後要重新輸入");
+        println!("  - 有其他帳號時，已儲存的密碼保留；等其他帳號登入後，admin 再登入一次就能使用");
+    }
     println!("其他帳號、連線設定與稽核紀錄都會保留。請先停止執行中的 pgMote。");
     print!("輸入 yes 確認：");
     std::io::stdout().flush().map_err(|e| e.to_string())?;
@@ -313,7 +333,7 @@ pub fn reset_admin(config: &Config) -> Result<(), String> {
     let cleared = store
         .call_blocking(|conn| {
             let tx = conn.transaction()?;
-            let cleared = accounts::reset_admin(&tx)?;
+            let cleared = accounts::reset_admin(&tx, key_file)?;
             audit::insert(&tx, "auth.reset", true, "local", None, None, None)?;
             tx.commit()?;
             Ok(cleared)
