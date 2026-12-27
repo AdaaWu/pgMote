@@ -10,6 +10,7 @@ use crate::{
     ctx::{can, navigate},
     guide::{PageGuide, WORKSPACE},
     icons::{Icon, KindIcon},
+    pages::monitor::LoadStrip,
     ui::{ErrorBox, bytes, local_time, measured, number},
 };
 
@@ -604,6 +605,7 @@ pub fn Overview() -> impl IntoView {
                                 let (truncated, estimated, blank) = (found.truncated, found.estimated, tables.is_empty());
                                 view! {
                                     <Facts found=found />
+                                    <LoadStrip link_id=map_link.id.clone() />
                                     {estimated
                                         .then(|| view! { <p class="notice warn">{t("有資料表正被鎖住，先顯示估計大小；稍後重新整理就會是實際大小。")}</p> })}
                                     {truncated.then(|| view! { <p class="notice info">{t("資料表很多，地圖只畫最大的 400 張；其餘用搜尋找。")}</p> })}

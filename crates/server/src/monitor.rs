@@ -15,13 +15,19 @@ use crate::{
     state::AppState,
 };
 
+#[derive(Deserialize)]
+pub struct StatsQuery {
+    sizes: Option<bool>,
+}
+
 pub async fn stats(
     State(state): State<AppState>,
     Extension(Owner(owner)): Extension<Owner>,
     Path(lid): Path<String>,
+    Query(query): Query<StatsQuery>,
 ) -> ApiResult<Json<MonitorStats>> {
     let client = state.links.get(&owner, &lid)?.default_client().await?;
-    Ok(Json(monitor::stats(&client).await.map_err(|e| ApiErr::pg(&e))?))
+    Ok(Json(monitor::stats(&client, query.sizes.unwrap_or(true)).await.map_err(|e| ApiErr::pg(&e))?))
 }
 
 pub async fn activity(

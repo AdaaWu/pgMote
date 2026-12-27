@@ -3953,6 +3953,30 @@ table.data td.wrap {
   vector-effect: non-scaling-stroke;
 }
 
+.load-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px 14px;
+  margin-bottom: 20px;
+}
+
+.load-strip h2 {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.load-strip .live {
+  padding: 10px 14px;
+}
+
+.load-strip .live figcaption strong {
+  font-size: 22px;
+}
+
+.load-strip .live-plot {
+  height: 56px;
+}
+
 .live-top {
   position: absolute;
   top: 4px;

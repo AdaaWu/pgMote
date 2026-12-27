@@ -13,6 +13,11 @@ use crate::{
 
 /// 圖上保留的點數（每 2 秒一點，約 2 分鐘）
 const POINTS: usize = 60;
+const EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+/// 大小要掃檔案，每幾次才算一次
+const SIZES_EVERY: usize = 15;
+/// 兩次取樣隔超過這麼久（毫秒）就不連成同一條線
+const GAP: f64 = 10_000.0;
 
 fn push(series: RwSignal<Vec<f64>>, value: f64) {
     series.update(|list| {
@@ -75,6 +80,7 @@ fn LiveChart(
             points.collect::<Vec<_>>().join(" L")
         })
     };
+    let stroke = move || Some(line()).filter(|line| !line.is_empty()).map(|line| format!("M{line}"));
     let area = move || {
         let line = line();
         let start = series.with(|list| if list.is_empty() { W } else { x(0, list.len()) });
@@ -107,7 +113,7 @@ fn LiveChart(
                 <svg viewBox=format!("0 0 {W} {H}") preserveAspectRatio="none" role="img" aria-label=title>
                     <path class="live-grid" d=format!("M0,4 H{W} M0,{} H{W} M0,{H} H{W}", H / 2.0 + 2.0) />
                     <path class="live-area" d=area />
-                    <path class="live-line" d=move || format!("M{}", line()) />
+                    <path class="live-line" d=stroke />
                     {move || hover.get().and_then(|_| shown()).map(|(i, n, _)| {
                         let at = x(i, n);
                         view! { <path class="live-cursor" d=format!("M{at:.1},0 V{H}") /> }
@@ -163,18 +169,124 @@ fn fact(value: String, label: &'static str) -> impl IntoView {
     }
 }
 
+/// 每次取樣算出每秒的量
+#[derive(Clone, Copy)]
+struct Load {
+    last: RwSignal<Option<(f64, MonitorStats)>>,
+    connections: RwSignal<Vec<f64>>,
+    active: RwSignal<Vec<f64>>,
+    tps: RwSignal<Vec<f64>>,
+    hit: RwSignal<Vec<f64>>,
+    rows_read: RwSignal<Vec<f64>>,
+    rows_written: RwSignal<Vec<f64>>,
+    from_cache: RwSignal<Vec<f64>>,
+    from_disk: RwSignal<Vec<f64>>,
+}
+
+impl Load {
+    fn new() -> Self {
+        let empty = || RwSignal::new(Vec::new());
+        Self {
+            last: RwSignal::new(None),
+            connections: empty(),
+            active: empty(),
+            tps: empty(),
+            hit: empty(),
+            rows_read: empty(),
+            rows_written: empty(),
+            from_cache: empty(),
+            from_disk: empty(),
+        }
+    }
+
+    fn clear(self) {
+        let all = [self.connections, self.active, self.tps, self.hit, self.rows_read, self.rows_written, self.from_cache, self.from_disk];
+        all.into_iter().for_each(|series| series.set(Vec::new()));
+    }
+
+    /// 畫面已經離開時不寫入
+    fn feed(self, mut now: MonitorStats) {
+        let at = js_sys::Date::now();
+        let Some(last) = self.last.try_get_untracked() else { return };
+        // 停很久才取到下一筆時重新開始畫
+        let last = last.filter(|(before, _)| at - before < GAP);
+        if last.is_none() {
+            self.clear();
+        }
+        if let Some((before, prev)) = last {
+            let secs = ((at - before) / 1000.0).max(0.5);
+            // 統計被重設時數字會倒退，當成 0
+            let rate = |now: i64, prev: i64| (now - prev).max(0) as f64 / secs;
+            let xacts = |s: &MonitorStats| s.xact_commit + s.xact_rollback;
+            let written = |s: &MonitorStats| s.tup_inserted + s.tup_updated + s.tup_deleted;
+            let reads = (now.blks_hit - prev.blks_hit) + (now.blks_read - prev.blks_read);
+            let ratio = if reads > 0 { (now.blks_hit - prev.blks_hit) as f64 * 100.0 / reads as f64 } else { 100.0 };
+            push(self.tps, rate(xacts(&now), xacts(&prev)));
+            push(self.hit, ratio);
+            push(self.rows_read, rate(now.tup_returned, prev.tup_returned));
+            push(self.rows_written, rate(written(&now), written(&prev)));
+            push(self.from_cache, rate(now.blks_hit, prev.blks_hit));
+            push(self.from_disk, rate(now.blks_read, prev.blks_read));
+            // 沒有重算大小的那幾次沿用上一次的
+            now.database_bytes = now.database_bytes.or(prev.database_bytes);
+            now.wal_bytes = now.wal_bytes.or(prev.wal_bytes);
+        }
+        push(self.connections, now.connections.total as f64);
+        push(self.active, now.connections.active as f64);
+        self.last.set(Some((at, now)));
+    }
+}
+
+/// 總覽上的即時負載；看不到總覽時不取樣
+#[component]
+pub fn LoadStrip(link_id: String) -> impl IntoView {
+    let url = StoredValue::new(format!("/api/links/{}/monitor/stats?sizes=false", api::enc(&link_id)));
+    let load = Load::new();
+    let strip = NodeRef::<leptos::html::Section>::new();
+    let busy = StoredValue::new(false);
+    let tick = move || {
+        // 排定的下一格動畫可能在畫面離開後才執行
+        let strip = strip.try_get_untracked().flatten();
+        let shown = strip.is_some_and(|strip| strip.offset_width() > 0) && !document().hidden();
+        if !shown || busy.get_value() {
+            return;
+        }
+        busy.set_value(true);
+        let url = url.get_value();
+        spawn_local(async move {
+            if let Ok(now) = api::poll::<MonitorStats>(&url).await {
+                load.feed(now);
+            }
+            busy.try_set_value(false);
+        });
+    };
+    Effect::new(move |_| {
+        if strip.get().is_some() {
+            request_animation_frame(tick);
+        }
+    });
+    let timer = set_interval_with_handle(tick, EVERY).ok();
+    on_cleanup(move || {
+        if let Some(timer) = timer {
+            timer.clear();
+        }
+    });
+    view! {
+        <section class="load-strip" node_ref=strip aria-label=t("整台伺服器的即時負載")>
+            <h2>{t("整台伺服器的即時負載")}</h2>
+            <LiveChart title=t("連線數") series=load.connections />
+            <LiveChart title=t("每秒交易") series=load.tps />
+            <LiveChart title=t("每秒讀取的列") series=load.rows_read />
+            <LiveChart title=t("每秒寫入的列") series=load.rows_written />
+        </section>
+    }
+}
+
 #[component]
 pub fn MonitorPanel(link_id: String) -> impl IntoView {
     let base = StoredValue::new(format!("/api/links/{}/monitor", api::enc(&link_id)));
-    let last = RwSignal::new(None::<MonitorStats>);
-    let connections = RwSignal::new(Vec::<f64>::new());
-    let active = RwSignal::new(Vec::<f64>::new());
-    let tps = RwSignal::new(Vec::<f64>::new());
-    let hit = RwSignal::new(Vec::<f64>::new());
-    let rows_read = RwSignal::new(Vec::<f64>::new());
-    let rows_written = RwSignal::new(Vec::<f64>::new());
-    let from_cache = RwSignal::new(Vec::<f64>::new());
-    let from_disk = RwSignal::new(Vec::<f64>::new());
+    let load = Load::new();
+    let ticks = StoredValue::new(0usize);
     let activity = RwSignal::new(None::<MonitorActivity>);
     let show_idle = RwSignal::new(false);
     let confirm = RwSignal::new(None::<i32>);
@@ -183,41 +295,29 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
     let log = RwSignal::new(None::<ServerLog>);
 
     let tick = move || {
+        let sizes = ticks.get_value().is_multiple_of(SIZES_EVERY);
+        ticks.update_value(|n| *n += 1);
+        let base = base.get_value();
         spawn_local(async move {
-            match api::poll::<MonitorStats>(&format!("{}/stats", base.get_value())).await {
+            match api::poll::<MonitorStats>(&format!("{base}/stats?sizes={sizes}")).await {
                 Ok(now) => {
-                    // 等回應期間可能已經離開這頁
-                    let Some(prev) = last.try_get_untracked() else { return };
-                    if let Some(prev) = prev {
-                        let secs = 2.0;
-                        let xacts = (now.xact_commit + now.xact_rollback - prev.xact_commit - prev.xact_rollback).max(0);
-                        push(tps, xacts as f64 / secs);
-                        let reads = (now.blks_hit - prev.blks_hit) + (now.blks_read - prev.blks_read);
-                        let ratio = if reads > 0 { (now.blks_hit - prev.blks_hit) as f64 * 100.0 / reads as f64 } else { 100.0 };
-                        push(hit, ratio);
-                        // 統計被重設時數字會倒退，當成 0
-                        let rate = |now: i64, prev: i64| (now - prev).max(0) as f64 / secs;
-                        let written = |s: &MonitorStats| s.tup_inserted + s.tup_updated + s.tup_deleted;
-                        push(rows_read, rate(now.tup_returned, prev.tup_returned));
-                        push(rows_written, rate(written(&now), written(&prev)));
-                        push(from_cache, rate(now.blks_hit, prev.blks_hit));
-                        push(from_disk, rate(now.blks_read, prev.blks_read));
-                    }
-                    push(connections, now.connections.total as f64);
-                    push(active, now.connections.active as f64);
-                    last.set(Some(now));
-                    error.set(None);
+                    load.feed(now);
+                    error.try_set(None);
                 }
-                Err(e) => error.set(Some(e)),
+                Err(e) => {
+                    error.try_set(Some(e));
+                }
             }
-            let Some(base) = base.try_get_value() else { return };
+            if activity.is_disposed() {
+                return;
+            }
             if let Ok(found) = api::poll::<MonitorActivity>(&format!("{base}/activity")).await {
-                activity.set(Some(found));
+                activity.try_set(Some(found));
             }
         });
     };
     tick();
-    let timer = set_interval_with_handle(tick, std::time::Duration::from_secs(2)).ok();
+    let timer = set_interval_with_handle(tick, EVERY).ok();
     on_cleanup(move || {
         if let Some(timer) = timer {
             timer.clear();
@@ -251,17 +351,17 @@ pub fn MonitorPanel(link_id: String) -> impl IntoView {
             <ErrorBox error=error />
             {move || notice.get().map(|text| view! { <p class="notice ok">{text}</p> })}
             <div class="stat-grid" data-tour="srv-mon-charts">
-                <LiveChart title=t("連線數") series=connections />
-                <LiveChart title=t("執行中") series=active />
-                <LiveChart title=t("每秒交易") series=tps />
-                <LiveChart title=t("快取命中率") series=hit unit="%" fixed=100.0 />
-                <LiveChart title=t("每秒讀取的列") series=rows_read />
-                <LiveChart title=t("每秒寫入的列") series=rows_written />
-                <LiveChart title=t("每秒讀快取的區塊") series=from_cache />
-                <LiveChart title=t("每秒讀磁碟的區塊") series=from_disk />
+                <LiveChart title=t("連線數") series=load.connections />
+                <LiveChart title=t("執行中") series=load.active />
+                <LiveChart title=t("每秒交易") series=load.tps />
+                <LiveChart title=t("快取命中率") series=load.hit unit="%" fixed=100.0 />
+                <LiveChart title=t("每秒讀取的列") series=load.rows_read />
+                <LiveChart title=t("每秒寫入的列") series=load.rows_written />
+                <LiveChart title=t("每秒讀快取的區塊") series=load.from_cache />
+                <LiveChart title=t("每秒讀磁碟的區塊") series=load.from_disk />
             </div>
             {move || {
-                last.get().map(|s| {
+                load.last.get().map(|(_, s)| {
                     view! {
                         <div class="facts">
                             {slots(&s)}

@@ -9,7 +9,27 @@ use tokio_postgres::{Client, Error};
 /// 時間欄位一律轉成 UTC 的 RFC 3339 文字
 const TS: &str = "YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"";
 
-pub async fn stats(client: &Client) -> Result<MonitorStats, Error> {
+/// 全部資料庫與 WAL 的大小；需要額外權限，失敗時留空
+async fn total_sizes(client: &Client) -> (Option<i64>, Option<i64>) {
+    let database_bytes = client
+        .query_one(
+            "SELECT sum(pg_catalog.pg_database_size(oid))::bigint FROM pg_catalog.pg_database
+             WHERE datallowconn AND pg_catalog.has_database_privilege(oid, 'CONNECT')",
+            &[],
+        )
+        .await
+        .ok()
+        .and_then(|r| r.get::<_, Option<i64>>(0));
+    let wal_bytes = client
+        .query_one("SELECT COALESCE(sum(size), 0)::bigint FROM pg_catalog.pg_ls_waldir()", &[])
+        .await
+        .ok()
+        .map(|r| r.get::<_, i64>(0));
+    (database_bytes, wal_bytes)
+}
+
+/// `sizes` 為 false 時不算大小，常態輪詢用
+pub async fn stats(client: &Client, sizes: bool) -> Result<MonitorStats, Error> {
     let row = client
         .query_one(
             &format!(
@@ -32,21 +52,7 @@ pub async fn stats(client: &Client) -> Result<MonitorStats, Error> {
             &[],
         )
         .await?;
-    // 這兩項需要額外權限，失敗時留空
-    let database_bytes = client
-        .query_one(
-            "SELECT sum(pg_catalog.pg_database_size(oid))::bigint FROM pg_catalog.pg_database
-             WHERE datallowconn AND pg_catalog.has_database_privilege(oid, 'CONNECT')",
-            &[],
-        )
-        .await
-        .ok()
-        .and_then(|r| r.get::<_, Option<i64>>(0));
-    let wal_bytes = client
-        .query_one("SELECT COALESCE(sum(size), 0)::bigint FROM pg_catalog.pg_ls_waldir()", &[])
-        .await
-        .ok()
-        .map(|r| r.get::<_, i64>(0));
+    let (database_bytes, wal_bytes) = if sizes { total_sizes(client).await } else { (None, None) };
     Ok(MonitorStats {
         at: row.get(0),
         connections: ConnectionCounts {
