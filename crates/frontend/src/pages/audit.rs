@@ -59,6 +59,11 @@ const EVENTS: &[(&str, &str)] = &[
     ("ssh.file_applied", "套用遠端設定檔"),
     ("ai.request", "送出內容給 AI 服務"),
     ("ai.settings", "變更 AI 設定"),
+    ("cloud.account", "新增雲端帳戶"),
+    ("cloud.account_deleted", "刪除雲端帳戶"),
+    ("cloud.imported", "匯入雲端執行個體"),
+    ("cloud.deployed", "部署雲端執行個體"),
+    ("cloud.allow_ip", "允許位址連入雲端執行個體"),
     ("ssh.file_restored", "遠端設定檔套用失敗後還原"),
 ];
 

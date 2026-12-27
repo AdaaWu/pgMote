@@ -81,13 +81,25 @@ pub const BATCH: TourDef = TourDef {
     ],
 };
 
+pub const CLOUD: TourDef = TourDef {
+    key: "cloud",
+    title: "雲端",
+    page: "/cloud",
+    trigger: Trigger::Route("/cloud"),
+    steps: &[
+        Step { target: "cloud-accounts", title: "雲端帳戶", body: "支援 Amazon RDS、Azure、Google Cloud SQL 與 pgEdge Starfleet。填一組憑證，驗證通過才會加密存起來，只有你能用。", act: Act::None },
+        Step { target: "cloud-work", title: "執行個體", body: "列出這個帳戶的 PostgreSQL。按「匯入成連線」會自動填好主機、埠與加密方式；連不到時按「允許連入」加上 pgMote 主機的 IP。", act: Act::None },
+        Step { target: "", title: "部署新的", body: "選地區、版本與規格就能建立新的執行個體，送出後雲端開始計費。管理員密碼只顯示一次，完成後會自動多一條連線。", act: Act::None },
+    ],
+};
+
 pub const JOBS: TourDef = TourDef {
     key: "jobs",
     title: "背景程序",
     page: "/jobs",
     trigger: Trigger::Route("/jobs"),
     steps: &[
-        Step { target: "jobs-intro", title: "背景程序是什麼", body: "維護、匯入匯出、備份還原都在背景跑，開始後會列在這裡。登出後清單會清空。", act: Act::None },
+        Step { target: "jobs-intro", title: "背景程序是什麼", body: "維護、匯入匯出、備份還原與雲端部署都在背景跑，開始後會列在這裡。登出後清單會清空。", act: Act::None },
         Step { target: "jobs-list", title: "程序清單", body: "每筆顯示內容、種類、連線、花了多久與狀態。點一筆會展開伺服器輸出。", act: Act::None },
         Step { target: "", title: "終止與清除", body: "執行中的程序有「終止」按鈕；結束的程序改成垃圾桶圖示，按了就從清單移除。清單每 2 秒自動更新。", act: Act::None },
     ],

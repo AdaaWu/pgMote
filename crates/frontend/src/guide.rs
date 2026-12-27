@@ -135,6 +135,29 @@ pub const BATCH: Guide = Guide {
     ],
 };
 
+pub const CLOUD: Guide = Guide {
+    abilities: &[
+        "列出 Amazon RDS、Azure Database for PostgreSQL、Google Cloud SQL、pgEdge Starfleet 上的 PostgreSQL，匯入成連線",
+        "自動填好主機、埠與加密方式，AWS 與 Google 會一起帶入根憑證",
+        "把 pgMote 主機的 IP 加進雲端的允許清單",
+        "選地區、版本、規格與磁碟，直接建立新的執行個體",
+    ],
+    steps: &[
+        "選一家雲端服務，填憑證後按「驗證並儲存」",
+        "選地區（只有 AWS 要選），在清單按「匯入成連線」",
+        "連不到時按「允許連入」，加入 pgMote 主機的 IP",
+        "要建立新的就切到「部署新的」，填完按「部署並開始計費」，進度顯示在頁面上方與「背景程序」",
+    ],
+    notes: &[
+        "實驗性功能：只用模擬的雲端服務測過，還沒用真的雲端帳戶驗證",
+        "部署後開始計費；pgMote 不會刪除或修改執行個體，要停用請到雲端主控台",
+        "部署的管理員密碼只顯示一次；登出會停止等待，雲端上的建立不受影響，完成後可以用匯入建立連線",
+        "不能對所有位址（0.0.0.0/0）開放，只收 IPv4",
+        "AWS 只支援一般分區，中國與 GovCloud 沒有測過",
+        "忘記管理密碼而重設 pgMote 時，雲端帳戶要重新新增",
+    ],
+};
+
 pub const FILES: Guide = Guide {
     abilities: &[
         "伺服器上屬於自己的檔案空間，別的帳號看不到",

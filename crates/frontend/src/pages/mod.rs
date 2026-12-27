@@ -4,6 +4,7 @@ pub mod audit;
 pub mod auth;
 pub mod backups;
 pub mod batch;
+pub mod cloud;
 pub mod compare;
 pub mod dbms_scheduler;
 pub mod debugger;

@@ -18,6 +18,7 @@ fn kind_view(kind: &str) -> (&'static str, &'static str) {
         "export" => ("download", t("匯出")),
         "backup" => ("backup", t("備份")),
         "restore" => ("refresh", t("還原")),
+        "cloud" => ("cloud", t("雲端")),
         _ => ("jobs", t("其他")),
     }
 }
@@ -103,7 +104,7 @@ pub fn JobsView() -> impl IntoView {
             <header class="page-head">
                 <div class="page-title"><h1>{t("背景程序")}</h1><PageGuide guide=&JOBS /></div>
             </header>
-            <p class="muted" data-tour="jobs-intro">{t("維護、匯入匯出、備份還原會在這裡列出；點一筆可看伺服器輸出。登出後清單清空。")}</p>
+            <p class="muted" data-tour="jobs-intro">{t("維護、匯入匯出、備份還原與雲端部署會在這裡列出；點一筆可看伺服器輸出。登出後清單清空。")}</p>
             <ErrorBox error=error />
             <div class="job-list" data-tour="jobs-list">
                 <For each=move || jobs.get() key=|job| (job.id.clone(), job.status.clone()) let:job>
@@ -111,6 +112,8 @@ pub fn JobsView() -> impl IntoView {
                         let (id, open_id, action_id) = (job.id.clone(), job.id.clone(), job.id.clone());
                         let running = job.status == "running";
                         let (icon, kind) = kind_view(&job.kind);
+                        // 雲端部署還沒有連線
+                        let place = if job.link_name.is_empty() { String::new() } else { format!("{} / {}　", job.link_name, job.database) };
                         let opened = move || selected.get().as_deref() == Some(open_id.as_str());
                         let (is_open, class_open) = (opened.clone(), opened.clone());
                         view! {
@@ -129,7 +132,7 @@ pub fn JobsView() -> impl IntoView {
                                     <span class="job-text">
                                         <strong>{server_text(&job.title)}</strong>
                                         <span class="muted">
-                                            {format!("{kind}　{} / {}　{}　{}", job.link_name, job.database, local_time(&job.started_at), duration(&job).unwrap_or_default())}
+                                            {format!("{kind}　{place}{}　{}", local_time(&job.started_at), duration(&job).unwrap_or_default())}
                                         </span>
                                     </span>
                                     {status_view(&job.status)}
@@ -154,9 +157,10 @@ pub fn JobsView() -> impl IntoView {
                                             .get()
                                             .map(|found| {
                                                 let mut output = found.output;
-                                                // 最後一行是 pgMote 寫的結果，其餘是資料庫輸出
-                                                if let Some(last) = output.last_mut() {
-                                                    *last = server_text(last);
+                                                // 最後一行是 pgMote 寫的結果，其餘是資料庫輸出；雲端部署整份都是
+                                                let from = if found.job.kind == "cloud" { 0 } else { output.len().saturating_sub(1) };
+                                                for line in &mut output[from..] {
+                                                    *line = server_text(line);
                                                 }
                                                 view! {
                                                     <div class="job-detail">

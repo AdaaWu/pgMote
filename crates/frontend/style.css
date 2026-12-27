@@ -4540,6 +4540,126 @@ tr.dimmed td {
     max-height: 260px;
   }
 }
+/* 雲端 */
+.provider-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.provider-card {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 18px;
+  font: inherit;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+
+.provider-card:hover {
+  border-color: var(--accent);
+}
+
+.provider-card .icon {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  color: var(--accent);
+}
+
+.cloud-accounts {
+  display: grid;
+  gap: 4px;
+}
+
+.cloud-account {
+  display: grid;
+  gap: 2px;
+  padding: 10px 12px;
+  font: inherit;
+  color: var(--text);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+}
+
+.cloud-account:hover {
+  background: var(--surface-2);
+}
+
+.cloud-account.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.cloud-work {
+  min-width: 0;
+}
+
+.batch .cloud-work h2 {
+  margin: 0;
+}
+
+.cloud-identity {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 901px) {
+  .batch.cloud-columns {
+    grid-template-columns: minmax(180px, 260px) minmax(0, 1fr);
+  }
+}
+
+table.cloud-list td {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.cloud-sub {
+  display: block;
+}
+
+.cloud-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  margin: 14px 0;
+}
+
+.cloud-actions .btn {
+  margin: 2px;
+  white-space: nowrap;
+}
+
+.cloud-form {
+  max-width: 720px;
+}
+
+.cloud-high {
+  margin: 14px 0 0;
+}
+
+.cloud-deployed {
+  margin-bottom: 16px;
+}
+
+.cloud-notice {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
 .audit-user {
   width: 180px;
 }
