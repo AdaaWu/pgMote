@@ -122,7 +122,8 @@ pub fn CreateView(link_id: String, link_name: String, database: String) -> impl 
 
     spawn_local(async move {
         if let Ok(found) = api::get::<Items<SchemaItem>>(&format!("{}/schemas", base.get_value())).await {
-            let first = found.items.iter().find(|s| !s.is_system).map(|s| s.name.clone()).unwrap_or_default();
+            let usable = || found.items.iter().filter(|s| !s.is_system);
+            let first = usable().find(|s| s.name == "public").or(usable().next()).map(|s| s.name.clone()).unwrap_or_default();
             schemas.set(found.items);
             schema.set(first);
         }
