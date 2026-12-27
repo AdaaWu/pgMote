@@ -531,9 +531,10 @@ pub async fn backup(
         ("database", "custom") => ("pg_dump", "dump"),
         ("database", "plain") => ("pg_dump", "sql"),
         ("database", "tar") => ("pg_dump", "tar"),
+        ("database", "directory") => ("pg_dump", "pgdir"),
         ("globals" | "roles" | "tablespaces" | "server", "plain") => ("pg_dumpall", "sql"),
         ("globals" | "roles" | "tablespaces" | "server", _) => return Err(ApiErr::field("format", "全域物件與整台伺服器只能備份成純文字 SQL")),
-        ("database", _) => return Err(ApiErr::field("format", "格式必須是 custom、plain、tar")),
+        ("database", _) => return Err(ApiErr::field("format", "格式必須是 custom、plain、tar、directory")),
         _ => return Err(ApiErr::field("scope", "範圍必須是 database、globals、roles、tablespaces、server")),
     };
     let section = request.section.as_deref().unwrap_or("all");
@@ -556,10 +557,17 @@ pub async fn backup(
         extra.push(format!("--encoding={encoding}"));
     }
     if let Some(level) = number_ok("compress", request.compress, 0, 9)? {
-        if request.format != "custom" {
-            return Err(ApiErr::field("compress", "只有自訂格式可以設定壓縮程度"));
+        if !matches!(request.format.as_str(), "custom" | "directory") {
+            return Err(ApiErr::field("compress", "只有自訂與目錄格式可以設定壓縮程度"));
         }
         extra.push(format!("--compress={level}"));
+    }
+    let bundle = request.format == "directory";
+    if let Some(jobs) = number_ok("jobs", request.jobs, 1, 64)? {
+        if !bundle {
+            return Err(ApiErr::field("jobs", "只有目錄格式可以同時備份多張資料表"));
+        }
+        extra.push(format!("--jobs={jobs}"));
     }
     if let Some(rows) = number_ok("rows_per_insert", request.rows_per_insert, 1, 100_000)? {
         extra.push(format!("--rows-per-insert={rows}"));
@@ -595,7 +603,8 @@ pub async fn backup(
 
     let params = link.params.with_database(&database);
     let (env, temps, forward) = tool_env(&params, &space.partial_dir())?;
-    let partial = space.partial()?;
+    // 目錄格式由工具自己建資料夾
+    let partial = if bundle { space.partial_name() } else { space.partial()? };
     let mut command = Command::new(&path);
     command.env_clear();
     for key in ["PATH", "HOME", "LANG", "SYSTEMROOT", "TEMP", "TMP"] {
@@ -672,7 +681,7 @@ pub async fn backup(
             Err(e) => Err(e),
         };
         // 成功時已經搬走，這裡找不到檔案
-        let _ = std::fs::remove_file(&partial);
+        let _ = if bundle { std::fs::remove_dir_all(&partial) } else { std::fs::remove_file(&partial) };
         let ok = result.is_ok();
         job.finish(result.map(|_| format!("已寫入 {place}")));
         audit::record(&state, "backup.created", ok, who, Some(link_name), Some(format!("{} {place}", request.scope))).await;
@@ -692,7 +701,9 @@ pub async fn restore(
     let name = request.file.clone();
     files::reach(&account, &name)?;
     let space = Space::open(&state.config, account.id)?;
-    let source = space.file("file", &name)?;
+    let bundle = space.bundle("file", &name)?;
+    let whole = bundle.is_some();
+    let source = bundle.map_or_else(|| space.file("file", &name), Ok)?;
     let database = request.database.clone();
     if database.is_empty() || database.len() > 63 || database.contains('\0') {
         return Err(ApiErr::field("database", "資料庫名稱必須是 1 到 63 位元組"));
@@ -723,11 +734,13 @@ pub async fn restore(
     }
     // 自訂與 tar 格式的檔頭分別是 PGDMP 與 ustar
     let mut head = [0u8; 512];
-    let read = {
+    let read = if whole {
+        0
+    } else {
         use std::io::Read;
         std::fs::File::open(&source).and_then(|mut f| f.read(&mut head)).map_err(ApiErr::internal)?
     };
-    let archive = head[..read.min(5)] == *b"PGDMP" || (read >= 262 && &head[257..262] == b"ustar");
+    let archive = whole || head[..read.min(5)] == *b"PGDMP" || (read >= 262 && &head[257..262] == b"ustar");
     if !archive && (section != "all" || request.clean || request.no_owner || !extra.is_empty() || !picked.is_empty()) {
         return Err(ApiErr::field("file", "純文字 SQL 備份只能整份執行，不能選內容、先刪除或設定其他選項"));
     }
@@ -817,10 +830,7 @@ pub async fn restore(
 
 pub async fn list(State(state): State<AppState>, Extension(account): Extension<Account>) -> ApiResult<Json<Items<BackupFile>>> {
     let space = Space::open(&state.config, account.id)?;
-    let mut items = Vec::new();
-    for (name, meta) in space.files_under(files::BACKUPS)? {
-        items.push(BackupFile { name, size: meta.len(), modified_at: files::modified(&meta) });
-    }
+    let mut items = space.files_under(files::BACKUPS)?;
     items.sort_by(|a, b| b.modified_at.cmp(&a.modified_at));
     Ok(Json(Items { items }))
 }
@@ -831,7 +841,11 @@ pub async fn download(
     Path(name): Path<String>,
 ) -> ApiResult<Response> {
     let space = Space::open(&state.config, account.id)?;
-    files::api::attachment(&space.file("name", &format!("{}/{name}", files::BACKUPS))?).await
+    let path = format!("{}/{name}", files::BACKUPS);
+    if let Some(dir) = space.bundle("name", &path)? {
+        return files::api::bundle_attachment(&dir).await;
+    }
+    files::api::attachment(&space.file("name", &path)?).await
 }
 
 pub async fn remove(
@@ -841,8 +855,11 @@ pub async fn remove(
     Path(name): Path<String>,
 ) -> ApiResult<Json<Empty>> {
     let space = Space::open(&state.config, account.id)?;
-    let path = space.file("name", &format!("{}/{name}", files::BACKUPS))?;
-    let result = std::fs::remove_file(&path);
+    let path = format!("{}/{name}", files::BACKUPS);
+    let result = match space.bundle("name", &path)? {
+        Some(dir) => tokio::task::spawn_blocking(move || std::fs::remove_dir_all(dir)).await.map_err(ApiErr::internal)?,
+        None => std::fs::remove_file(space.file("name", &path)?),
+    };
     audit::record(&state, "backup.deleted", result.is_ok(), who, None, Some(name)).await;
     result.map_err(files::io_error)?;
     Ok(Json(Empty {}))

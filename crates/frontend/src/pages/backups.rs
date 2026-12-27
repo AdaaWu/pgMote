@@ -174,7 +174,7 @@ pub fn BackupsView() -> impl IntoView {
     let flags = RwSignal::new(Vec::<String>::new());
     let field = || RwSignal::new(String::new());
     let (exclude_schemas, exclude_tables, exclude_table_data) = (field(), field(), field());
-    let (role, encoding, compress) = (field(), field(), field());
+    let (role, encoding, compress, dump_jobs) = (field(), field(), field(), field());
     let exclude_databases = field();
     let with_children = RwSignal::new(false);
     let (rows_per_insert, lock_wait, float_digits) = (field(), field(), field());
@@ -247,14 +247,17 @@ pub fn BackupsView() -> impl IntoView {
         error.set(None);
         notice.set(None);
         let numbers = (|| {
+            let format = format.get_untracked();
+            let packed = matches!(format.as_str(), "custom" | "directory");
             Ok::<_, ApiError>((
-                whole("compress", compress)?,
+                if packed { whole("compress", compress)? } else { None },
+                if format == "directory" { whole("jobs", dump_jobs)? } else { None },
                 whole("rows_per_insert", rows_per_insert)?,
                 whole("lock_wait", lock_wait)?,
                 whole("extra_float_digits", float_digits)?,
             ))
         })();
-        let (level, rows, wait, digits) = match numbers {
+        let (level, jobs, rows, wait, digits) = match numbers {
             Ok(numbers) => numbers,
             Err(e) => return error.set(Some(e)),
         };
@@ -281,6 +284,7 @@ pub fn BackupsView() -> impl IntoView {
             role: filled(role),
             encoding: filled(encoding),
             compress: level,
+            jobs,
             rows_per_insert: rows,
             lock_wait: wait,
             extra_float_digits: digits,
@@ -441,8 +445,12 @@ pub fn BackupsView() -> impl IntoView {
                         <option value="custom">{t("自訂（可選擇性還原）")}</option>
                         <option value="plain">{t("純文字 SQL")}</option>
                         <option value="tar">"tar"</option>
+                        <option value="directory">{t("目錄（可以同時備份多張資料表）")}</option>
                     </select>
                 </label>
+                <Show when=move || format.get() == "directory">
+                    {text_field(t("同時備份幾張資料表（1 到 64，留空一次一張）"), dump_jobs)}
+                </Show>
                 <label class="field">
                     <span>{t("內容")}</span>
                     <select prop:value=move || section.get() on:change=move |e| section.set(event_target_value(&e))>
@@ -462,6 +470,9 @@ pub fn BackupsView() -> impl IntoView {
                         }
                     })}
             </div>
+            <Show when=move || format.get() == "directory">
+                <p class="muted small">{t("會多開同樣數量的資料庫連線。備份在這裡是一個 .pgdir 項目，下載時打包成 tar；要搬到另一台 pgMote 還原請用自訂格式。")}</p>
+            </Show>
             <Show when=move || folder.with(|f| f != "backups" && !f.starts_with("backups/"))>
                 <p class="muted small">{t("存在這個資料夾的備份不會出現在備份檔清單，請到「我的檔案」頁看。")}</p>
             </Show>
@@ -500,7 +511,7 @@ pub fn BackupsView() -> impl IntoView {
                 <Flags list=STYLE_FLAGS chosen=flags />
                 <div class="stack-form">
                     {text_field(t("每個 INSERT 幾列（要搭配 INSERT）"), rows_per_insert)}
-                    <Show when=move || format.get() == "custom">{text_field(t("壓縮程度（0 不壓縮到 9 最小）"), compress)}</Show>
+                    <Show when=move || matches!(format.get().as_str(), "custom" | "directory")>{text_field(t("壓縮程度（0 不壓縮到 9 最小）"), compress)}</Show>
                     {text_field(t("編碼，例如 UTF8（留空沿用資料庫）"), encoding)}
                     {text_field(t("用這個角色的權限執行（留空為連線的使用者）"), role)}
                     {text_field(t("等鎖最多幾秒（留空一直等）"), lock_wait)}

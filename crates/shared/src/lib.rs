@@ -2837,8 +2837,11 @@ pub struct BackupRequest {
     /// database、globals、roles、tablespaces、server
     pub scope: String,
     pub database: Option<String>,
-    /// custom、plain、tar
+    /// custom、plain、tar、directory
     pub format: String,
+    /// 同時備份幾張資料表，只有 directory 可用
+    #[serde(default)]
+    pub jobs: Option<i64>,
     /// 檔案空間裡的資料夾，沒給就是備份資料夾
     pub folder: Option<String>,
     /// all、schema、data、statistics，或用逗號組合的 pre-data、data、post-data
