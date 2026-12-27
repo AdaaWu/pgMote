@@ -597,6 +597,15 @@ pub struct ShareList {
     /// 可以選的帳號與角色，送出時可以省略
     #[serde(default)]
     pub choices: Vec<ShareTarget>,
+    /// 可以接手擁有權的帳號：已經共用給對方，而且能管理連線
+    #[serde(default)]
+    pub heirs: Vec<ShareTarget>,
+}
+
+/// 把共用的連線交給另一個帳號
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnerChange {
+    pub user_id: i64,
 }
 
 /// 被共用的人在這條連線上用的資料庫帳密；沒給密碼就只記住帳號

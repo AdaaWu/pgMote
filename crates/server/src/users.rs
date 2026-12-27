@@ -255,7 +255,7 @@ pub async fn reset_password(
 }
 
 /// 轉給別人時避開同名：加上原擁有者，還是重複就加編號
-fn free_name(conn: &Connection, owner: i64, name: &str, from: &str) -> rusqlite::Result<String> {
+pub fn free_name(conn: &Connection, owner: i64, name: &str, from: &str) -> rusqlite::Result<String> {
     let mut statement =
         conn.prepare("SELECT EXISTS (SELECT 1 FROM connections WHERE owner_user_id = ?1 AND name = ?2)")?;
     let mut candidate = name.to_owned();

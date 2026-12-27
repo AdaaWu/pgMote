@@ -279,10 +279,14 @@ pub async fn put(
     };
     let keep_fingerprint = existing.as_ref().filter(|p| p.host == host && i64::from(p.port) == port).is_some();
     let (auth, tunnel) = (input.auth.clone(), input.tunnel);
+    let owner = account.id;
     let moved = !keep_fingerprint || existing.as_ref().is_some_and(|p| p.tunnel != tunnel);
     state
         .store
         .call(move |conn| {
+            if let Err(error) = connections::check_owner(conn, owner, id) {
+                return Ok(Err(error));
+            }
             // 通道換了出口，別人記住的密碼不可以再送過去
             if moved {
                 shares::forget_passwords(conn, id)?;
@@ -294,9 +298,10 @@ pub async fn put(
                     host = ?2, port = ?3, username = ?4, auth = ?5, secret_enc = ?6, updated_at = ?7, tunnel = ?9,
                     fingerprint = CASE WHEN ?8 THEN fingerprint ELSE NULL END",
                 params![id, host, port, username, auth, sealed, clock::now(), keep_fingerprint, tunnel],
-            )
+            )?;
+            Ok(Ok(()))
         })
-        .await?;
+        .await??;
 
     let profile = load(&state, id).await?.ok_or_else(ApiErr::not_found)?;
     audit::record(&state, "ssh.profile_changed", true, who, Some(conn_name), Some("儲存".into())).await;
@@ -313,10 +318,13 @@ pub async fn delete(
     let removed = state
         .store
         .call(move |conn| {
+            if let Err(error) = connections::check_owner(conn, account.id, id) {
+                return Ok(Err(error));
+            }
             shares::forget_passwords(conn, id)?;
-            conn.execute("DELETE FROM ssh_profiles WHERE connection_id = ?1", [id])
+            Ok(Ok(conn.execute("DELETE FROM ssh_profiles WHERE connection_id = ?1", [id])?))
         })
-        .await?;
+        .await??;
     if removed == 0 {
         return Err(ApiErr::not_found());
     }

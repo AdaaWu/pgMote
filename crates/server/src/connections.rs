@@ -30,6 +30,7 @@ use crate::{
     ssh::{self, Profile},
     state::AppState,
     tunnel::Tunnel,
+    users,
 };
 
 const PEM_LIMIT: usize = 64 * 1024;
@@ -117,6 +118,41 @@ pub async fn owned(state: &AppState, account: &Account, id: i64) -> ApiResult<Ro
     let user = account.id;
     let row = state.store.call(move |conn| find(conn, user, id)).await?.ok_or_else(ApiErr::not_found)?;
     if row.owner_id == user { Ok(row) } else { Err(ApiErr::owner_only()) }
+}
+
+/// 寫入前在同一個交易裡再確認一次，避免擁有權剛轉走
+pub fn check_owner(conn: &Connection, user: i64, id: i64) -> ApiResult<()> {
+    match find(conn, user, id)? {
+        Some(row) if row.owner_id == user => Ok(()),
+        Some(_) => Err(ApiErr::owner_only()),
+        None => Err(ApiErr::not_found()),
+    }
+}
+
+/// 換擁有者：各自留著自己的資料庫帳密，其他屬於個人的設定都清掉；回傳新的名稱
+pub fn hand_over(conn: &Connection, key: &Key, id: i64, from: &Account, to: i64) -> ApiResult<String> {
+    check_owner(conn, from.id, id)?;
+    let row = find(conn, from.id, id)?.ok_or_else(ApiErr::not_found)?;
+    let theirs = shares::saved(conn, id, to)?;
+    let given = theirs.as_ref().map(|saved| saved.password(key, id, to)).transpose()?.flatten();
+    let kept = row.password_enc.as_deref().map(|sealed| decrypt(key, id, "password", sealed)).transpose()?;
+
+    let name = users::free_name(conn, to, &row.info.name, &from.username)?;
+    let username = theirs.map_or_else(|| row.info.username.clone(), |saved| saved.username);
+    let mode = if given.is_some() { "stored" } else { "prompt" };
+    let sealed = given.map(|text| crypto::seal(key, &aad(id, "password"), text.as_bytes()));
+    conn.execute(
+        "UPDATE connections
+         SET owner_user_id = ?1, name = ?2, username = ?3, password_mode = ?4, password_enc = ?5, passfile_path = NULL,
+             ssl_client_cert = NULL, ssl_client_key_enc = NULL, role = NULL, params = NULL, on_connect_sql = NULL,
+             group_id = NULL, updated_at = ?6
+         WHERE id = ?7",
+        params![to, name, username, mode, sealed, clock::now(), id],
+    )?;
+    conn.execute("UPDATE ssh_profiles SET secret_enc = x'' WHERE connection_id = ?1", [id])?;
+    shares::moved(conn, id, to)?;
+    shares::keep(conn, key, id, from.id, &row.info.username, kept.as_ref())?;
+    Ok(name)
 }
 
 /// 是不是別人共用給我的；看不到的連線回 404
@@ -525,6 +561,9 @@ pub async fn update(
         .store
         .call(move |conn| {
             let tx = conn.transaction()?;
+            if let Err(error) = check_owner(&tx, owner, id) {
+                return Ok(Err(error));
+            }
             if !group_ok(&tx, owner, &input.meta)? {
                 return Ok(Err(unknown_group()));
             }
@@ -594,6 +633,9 @@ pub async fn set_meta(
     let info = state
         .store
         .call(move |conn| {
+            if let Err(error) = check_owner(conn, account.id, id) {
+                return Ok(Err(error));
+            }
             if !group_ok(conn, account.id, &meta)? {
                 return Ok(Err(unknown_group()));
             }
@@ -945,7 +987,10 @@ pub async fn store_new_password(
     state
         .store
         .call(move |conn| {
-            conn.execute("UPDATE connections SET password_enc = ?1, updated_at = ?2 WHERE id = ?3", params![sealed, now, id])
+            conn.execute(
+                "UPDATE connections SET password_enc = ?1, updated_at = ?2 WHERE id = ?3 AND owner_user_id = ?4",
+                params![sealed, now, id, user],
+            )
         })
         .await?;
     Ok(true)

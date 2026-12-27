@@ -161,12 +161,17 @@ pub async fn open(
     let link = Link { info: info.clone(), owner, user: account.id, pools: Mutex::new(HashMap::new()), params };
     link.pool(&link.params.database).seed(connected.client, connected.server_version_num);
     state.links.lock().insert(info.id.clone(), Arc::new(link));
-    // 連線途中可能剛好被刪除或取消共用，放進清單後再確認一次
-    if let Some(id) = info.connection_id
-        && let Err(error) = borrowed(&state, &account, id).await
-    {
-        state.close_links(|link| link.info.id == info.id);
-        return Err(error);
+    // 連線途中可能剛好被刪除或取消共用，或換了擁有者，放進清單後再確認一次
+    if let Some(id) = info.connection_id {
+        let error = match borrowed(&state, &account, id).await {
+            Ok(shared) if shared == info.shared => None,
+            Ok(_) => Some(ApiErr::conflict("這條連線剛換了擁有者，請再開一次")),
+            Err(error) => Some(error),
+        };
+        if let Some(error) = error {
+            state.close_links(|link| link.info.id == info.id);
+            return Err(error);
+        }
     }
 
     audit::record(&state, "link.opened", true, who, Some(info.name.clone()), None).await;

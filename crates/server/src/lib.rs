@@ -120,6 +120,7 @@ fn app(state: AppState) -> Router {
         .route("/connections/{id}", put(connections::update).delete(connections::delete))
         .route("/connections/{id}/meta", put(connections::set_meta))
         .route("/connections/{id}/shares", get(shares::list).put(shares::put))
+        .route("/connections/{id}/owner", put(shares::transfer))
         .route("/connections/{id}/my-credentials", put(shares::my_credentials))
         .route("/groups", get(groups::list).post(groups::create))
         .route("/groups/{id}", put(groups::update).delete(groups::delete))

@@ -6,12 +6,12 @@ use axum::{
     Extension, Json,
     extract::{Path, State},
 };
-use pgmote_shared::{IdResponse, MyCredentials, ShareKind, ShareList, ShareTarget};
+use pgmote_shared::{IdResponse, MyCredentials, OwnerChange, Permission, ShareKind, ShareList, ShareTarget};
 use rusqlite::{Connection, OptionalExtension, params};
 use zeroize::Zeroizing;
 
 use crate::{
-    audit,
+    accounts, audit,
     auth::{Account, Actor},
     clock, connections,
     crypto::{self, Key},
@@ -87,6 +87,37 @@ pub fn moved(conn: &Connection, connection: i64, owner: i64) -> rusqlite::Result
     Ok(())
 }
 
+/// 原擁有者改成被共用的人，留著自己的資料庫帳密
+pub fn keep(
+    conn: &Connection,
+    key: &Key,
+    connection: i64,
+    user: i64,
+    username: &str,
+    password: Option<&Zeroizing<String>>,
+) -> rusqlite::Result<()> {
+    conn.execute("INSERT OR IGNORE INTO connection_shares (connection_id, user_id) VALUES (?1, ?2)", [connection, user])?;
+    save(conn, key, connection, user, username, password)
+}
+
+fn save(
+    conn: &Connection,
+    key: &Key,
+    connection: i64,
+    user: i64,
+    username: &str,
+    password: Option<&Zeroizing<String>>,
+) -> rusqlite::Result<()> {
+    let sealed = password.map(|text| crypto::seal(key, &aad(connection, user), text.as_bytes()));
+    conn.execute(
+        "INSERT INTO shared_credentials (connection_id, user_id, username, password_enc, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (connection_id, user_id) DO UPDATE SET username = ?3, password_enc = ?4, updated_at = ?5",
+        params![connection, user, username, sealed, clock::now()],
+    )?;
+    Ok(())
+}
+
 /// 可以用這條連線的帳號，包含擁有者
 fn users_allowed(conn: &Connection, connection: i64) -> rusqlite::Result<HashSet<i64>> {
     let mut statement = conn.prepare(
@@ -102,6 +133,24 @@ fn targets(conn: &Connection, sql: &str, kind: ShareKind, id: i64) -> rusqlite::
     statement.query_map([id], |row| Ok(ShareTarget { kind, id: row.get(0)?, name: row.get(1)? }))?.collect()
 }
 
+/// 可以接手的帳號：用得到這條連線、沒停用、能管理連線
+fn heirs(conn: &Connection, connection: i64, owner: i64) -> rusqlite::Result<Vec<ShareTarget>> {
+    let allowed = users_allowed(conn, connection)?;
+    let mut statement = conn.prepare(&format!(
+        "SELECT u.id, {USER_LABEL}, r.builtin, r.permissions FROM users u JOIN roles r ON r.id = u.role_id
+         WHERE u.id <> ?1 AND u.disabled = 0 ORDER BY 2"
+    ))?;
+    let found = statement
+        .query_map([owner], |row| {
+            let builtin: Option<String> = row.get(2)?;
+            let permissions = accounts::permissions_of(builtin.as_deref(), &row.get::<_, String>(3)?);
+            let target = ShareTarget { kind: ShareKind::User, id: row.get(0)?, name: row.get(1)? };
+            Ok((allowed.contains(&target.id) && permissions.contains(&Permission::ConnectionsManage)).then_some(target))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(found.into_iter().flatten().collect())
+}
+
 fn read_list(conn: &Connection, connection: i64, owner: i64) -> rusqlite::Result<ShareList> {
     let shared_users = format!(
         "SELECT u.id, {USER_LABEL} FROM connection_shares s JOIN users u ON u.id = s.user_id
@@ -115,7 +164,7 @@ fn read_list(conn: &Connection, connection: i64, owner: i64) -> rusqlite::Result
     items.extend(targets(conn, &shared_users, ShareKind::User, connection)?);
     let mut choices = targets(conn, roles, ShareKind::Role, owner)?;
     choices.extend(targets(conn, &users, ShareKind::User, owner)?);
-    Ok(ShareList { items, choices })
+    Ok(ShareList { items, choices, heirs: heirs(conn, connection, owner)? })
 }
 
 pub async fn list(
@@ -147,6 +196,9 @@ pub async fn put(
         .store
         .call(move |conn| {
             let tx = conn.transaction()?;
+            if let Err(error) = connections::check_owner(&tx, owner, id) {
+                return Ok(Err(error));
+            }
             tx.execute("DELETE FROM connection_shares WHERE connection_id = ?1", [id])?;
             for target in &request.items {
                 let (table, column) = match target.kind {
@@ -187,6 +239,39 @@ pub async fn put(
     Ok(Json(list))
 }
 
+/// 把共用的連線交給另一個帳號，自己改成被共用的人
+pub async fn transfer(
+    State(state): State<AppState>,
+    Extension(who): Extension<Actor>,
+    Extension(account): Extension<Account>,
+    Path(id): Path<i64>,
+    ApiJson(request): ApiJson<OwnerChange>,
+) -> ApiResult<Json<IdResponse<i64>>> {
+    let old_name = connections::owned(&state, &account, id).await?.info.name;
+    let key = state.auth().dek().ok_or_else(ApiErr::vault_locked)?;
+    let (owner, from) = (account.id, account.username.clone());
+    let (name, heir) = state
+        .store
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            let Some(heir) = heirs(&tx, id, owner)?.into_iter().find(|heir| heir.id == request.user_id) else {
+                return Ok(Err(ApiErr::field("user_id", "要先共用給對方，而且對方要有管理連線的權限")));
+            };
+            let name = match connections::hand_over(&tx, &key, id, &account, heir.id) {
+                Ok(name) => name,
+                Err(error) => return Ok(Err(error)),
+            };
+            tx.commit()?;
+            Ok(Ok((name, heir.name)))
+        })
+        .await??;
+
+    // 原擁有者開著的連線帶著擁有者才有的能力，要重新開
+    state.revoke_connection(id, &old_name, |user| user != owner);
+    audit::record(&state, "connection.transferred", true, who, Some(name), Some(format!("{from} → {heir}"))).await;
+    Ok(Json(IdResponse { id }))
+}
+
 pub async fn my_credentials(
     State(state): State<AppState>,
     Extension(account): Extension<Account>,
@@ -224,17 +309,6 @@ pub async fn remember(
     password: Option<Zeroizing<String>>,
 ) -> ApiResult<()> {
     let key = state.auth().dek().ok_or_else(ApiErr::vault_locked)?;
-    let sealed = password.map(|text| crypto::seal(&key, &aad(connection, user), text.as_bytes()));
-    state
-        .store
-        .call(move |conn| {
-            conn.execute(
-                "INSERT INTO shared_credentials (connection_id, user_id, username, password_enc, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)
-                 ON CONFLICT (connection_id, user_id) DO UPDATE SET username = ?3, password_enc = ?4, updated_at = ?5",
-                params![connection, user, username, sealed, clock::now()],
-            )
-        })
-        .await?;
+    state.store.call(move |conn| save(conn, &key, connection, user, &username, password.as_ref())).await?;
     Ok(())
 }
