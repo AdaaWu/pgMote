@@ -154,7 +154,7 @@ fn aad(id: i64, what: &str) -> Vec<u8> {
     format!("pgmote:conn:{id}:{what}").into_bytes()
 }
 
-fn dek(state: &AppState) -> ApiResult<Key> {
+pub fn dek(state: &AppState) -> ApiResult<Key> {
     state.auth().dek().ok_or_else(ApiErr::vault_locked)
 }
 
@@ -339,7 +339,7 @@ fn validate(input: &ConnectionInput, check: &Check) -> ApiResult<()> {
     fields.finish()
 }
 
-fn is_unique_violation(error: &rusqlite::Error) -> bool {
+pub fn is_unique_violation(error: &rusqlite::Error) -> bool {
     matches!(error, rusqlite::Error::SqliteFailure(e, _) if e.code == rusqlite::ErrorCode::ConstraintViolation)
 }
 
@@ -441,12 +441,15 @@ pub async fn create(
     Extension(account): Extension<Account>,
     ApiJson(input): ApiJson<ConnectionInput>,
 ) -> ApiResult<(StatusCode, Json<ConnectionInfo>)> {
-    let input = prepare_new(&account, input)?;
-    let key = dek(&state)?;
+    let info = store_new(&state, account.id, prepare_new(&account, input)?).await?;
+    audit::record(&state, "connection.created", true, who, Some(info.name.clone()), None).await;
+    Ok((StatusCode::CREATED, Json(info)))
+}
 
-    let owner = account.id;
-    let name = input.name.clone();
-    let info = state
+/// 寫入一筆檢查過的連線，回傳存好的內容
+pub async fn store_new(state: &AppState, owner: i64, input: ConnectionInput) -> ApiResult<ConnectionInfo> {
+    let key = dek(state)?;
+    state
         .store
         .call(move |conn| {
             let tx = conn.transaction()?;
@@ -459,10 +462,7 @@ pub async fn create(
             Ok(Ok(row.info))
         })
         .await
-        .map_err(name_conflict)??;
-
-    audit::record(&state, "connection.created", true, who, Some(name), None).await;
-    Ok((StatusCode::CREATED, Json(info)))
+        .map_err(name_conflict)?
 }
 
 pub async fn update(

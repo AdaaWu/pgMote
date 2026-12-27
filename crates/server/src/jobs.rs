@@ -154,7 +154,7 @@ impl Jobs {
         owner: SessionId,
         kind: &'static str,
         title: String,
-        link: &Link,
+        link_name: &str,
         database: &str,
         stop: Stop,
     ) -> ApiResult<Arc<Job>> {
@@ -175,7 +175,7 @@ impl Jobs {
             owner,
             kind,
             title,
-            link_name: link.info.name.clone(),
+            link_name: link_name.to_owned(),
             database: database.to_owned(),
             started_at: clock::now(),
             stop,
@@ -289,7 +289,7 @@ pub async fn start_ddl(
     let link = state.links.get(&owner, &lid)?;
     let connected = dedicated(&link, &db).await?;
     let (built, _) = prepare(&connected.client, &request).await?;
-    let job = state.jobs.start(owner, "maintenance", built.summary.clone(), &link, &db, Stop::Pg(Box::new(connected.canceller())))?;
+    let job = state.jobs.start(owner, "maintenance", built.summary.clone(), &link.info.name, &db, Stop::Pg(Box::new(connected.canceller())))?;
     job.pump(connected.notices);
     job.push(built.sql.clone());
     let info = job.info();

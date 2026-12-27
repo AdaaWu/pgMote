@@ -278,6 +278,19 @@ CREATE TABLE ai_settings (
     key_enc BLOB
 );
 ",
+    // 雲端帳戶
+    "
+CREATE TABLE cloud_accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    provider TEXT NOT NULL,
+    name TEXT NOT NULL COLLATE NOCASE,
+    identity TEXT NOT NULL,
+    credentials_enc BLOB NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE (user_id, name)
+);
+",
 ];
 
 /// 單一連線加互斥鎖，在阻塞執行緒池執行

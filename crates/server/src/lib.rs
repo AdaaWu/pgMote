@@ -9,6 +9,7 @@ mod backup;
 mod batch;
 mod browser;
 mod clock;
+mod cloud;
 mod compare;
 pub mod config;
 mod conn_transfer;
@@ -173,6 +174,14 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/db/{db}/ai/run", post(ai::api::run))
         .route("/links/{lid}/db/{db}/ai/explain", post(ai::api::explain))
         .route("/links/{lid}/db/{db}/ai/report", post(ai::api::report))
+        .route("/cloud/accounts", get(cloud::api::accounts).post(cloud::api::add_account))
+        .route("/cloud/accounts/{id}", delete(cloud::api::remove_account))
+        .route("/cloud/accounts/{id}/instances", get(cloud::api::instances))
+        .route("/cloud/accounts/{id}/import", post(cloud::api::import))
+        .route("/cloud/accounts/{id}/options", get(cloud::api::options))
+        .route("/cloud/accounts/{id}/deploy", post(cloud::api::deploy))
+        .route("/cloud/accounts/{id}/allow-ip", post(cloud::api::allow_ip))
+        .route("/cloud/my-ip", get(cloud::api::my_ip))
         .route("/links/{lid}/edb/statement", post(edb::statement))
         .route("/links/{lid}/db/{db}/packages/{oid}/members", get(edb::members))
         .route("/links/{lid}/db/{db}/dbms-scheduler/status", get(edb::scheduler_status))

@@ -44,6 +44,8 @@ pub struct Config {
     pub ai_enabled: bool,
     /// AI 服務的位址，結尾沒有斜線
     pub ai_base_url: String,
+    /// 驗收用：雲端請求改送到本機的假服務
+    pub cloud_test_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -64,6 +66,13 @@ struct RawConfig {
     files: RawFiles,
     auth: RawAuth,
     ai: RawAi,
+    cloud: RawCloud,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct RawCloud {
+    test_url: String,
 }
 
 #[derive(Deserialize)]
@@ -135,6 +144,7 @@ impl Default for RawConfig {
             files: RawFiles::default(),
             auth: RawAuth::default(),
             ai: RawAi::default(),
+            cloud: RawCloud::default(),
         }
     }
 }
@@ -194,6 +204,15 @@ fn service_url(key: &str, text: &str) -> Result<String, String> {
         Some("http") if plain && local => Ok(text.to_owned()),
         _ => Err(format!("{key} 必須是 https 開頭的網址，不含帳號與參數；只有本機位址可以用 http")),
     }
+}
+
+/// 憑證會送過去，只收本機的 http 位址
+fn local_url(key: &str, text: &str) -> Result<Option<String>, String> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let url = service_url(key, text)?;
+    if url.starts_with("http://") { Ok(Some(url)) } else { Err(format!("{key} 只能是 http 開頭的本機位址")) }
 }
 
 impl Config {
@@ -257,6 +276,7 @@ impl Config {
             require_mfa: raw.auth.require_mfa,
             ai_enabled: raw.ai.enabled,
             ai_base_url: service_url("ai.base_url", &raw.ai.base_url)?,
+            cloud_test_url: local_url("cloud.test_url", &raw.cloud.test_url)?,
         })
     }
 

@@ -176,7 +176,7 @@ pub async fn export_to_file(
     client.prepare(&prepared.sql).await.map_err(|e| ApiErr::pg(&e))?;
     let mut incoming = space.incoming().await?;
     let title = format!("匯出 {} · {}", prepared.name, format_name(&options));
-    let job = state.jobs.start(owner, "export", title, &link, &db, jobs::Stop::Pg(Box::new(canceller)))?;
+    let job = state.jobs.start(owner, "export", title, &link.info.name, &db, jobs::Stop::Pg(Box::new(canceller)))?;
     job.pump(notices);
     let info = job.info();
     let link_name = link.info.name.clone();
@@ -320,7 +320,7 @@ async fn download(
     format: &str,
 ) -> ApiResult<Response> {
     let Source { client, notices, canceller } = source;
-    let job = state.jobs.start(owner, "export", format!("匯出 {} · {format}", prepared.name), link, db, jobs::Stop::Pg(Box::new(canceller)))?;
+    let job = state.jobs.start(owner, "export", format!("匯出 {} · {format}", prepared.name), &link.info.name, db, jobs::Stop::Pg(Box::new(canceller)))?;
     job.pump(notices);
     let started = client.copy_out(prepared.sql.as_str()).await;
     let target = format!("{} · {format} @ {db}", prepared.name);
@@ -396,7 +396,7 @@ pub async fn import(
     let notices = connected.notices;
     let client = connected.client;
     let prepared = transfer::import(&client, oid, &query.options()).await.map_err(op_error)?.ok_or_else(ApiErr::not_found)?;
-    let job = state.jobs.start(owner, "import", format!("匯入 {}", prepared.name), &link, &db, jobs::Stop::Pg(Box::new(canceller)))?;
+    let job = state.jobs.start(owner, "import", format!("匯入 {}", prepared.name), &link.info.name, &db, jobs::Stop::Pg(Box::new(canceller)))?;
     job.pump(notices);
     let result: Result<u64, ApiErr> = async {
         let sink = client.copy_in::<_, Bytes>(prepared.sql.as_str()).await.map_err(|e| copy_error(&e))?;

@@ -472,7 +472,7 @@ fn role_ok(role: Option<&str>) -> ApiResult<Option<String>> {
 /// 開始一個外部工具的背景程序
 fn start_job(state: &AppState, owner: [u8; 32], kind: &'static str, title: String, link: &Link, db: &str) -> ApiResult<(Arc<Job>, Arc<Notify>)> {
     let notify = Arc::new(Notify::new());
-    let job = state.jobs.start(owner, kind, title, link, db, Stop::Process(notify.clone()))?;
+    let job = state.jobs.start(owner, kind, title, &link.info.name, db, Stop::Process(notify.clone()))?;
     Ok((job, notify))
 }
 

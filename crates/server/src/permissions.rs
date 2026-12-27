@@ -114,6 +114,12 @@ fn rule(method: &Method, route: &str) -> Option<Rule> {
         ("POST", "/links/{lid}/db/{db}/ai/sql" | "/links/{lid}/db/{db}/ai/run") => Needs(Ai),
         ("POST", "/links/{lid}/db/{db}/ai/explain" | "/links/{lid}/db/{db}/ai/report") => Needs(Ai),
 
+        // 匯入與部署會新增連線，在端點裡另外檢查
+        ("GET" | "POST", "/cloud/accounts") | ("DELETE", "/cloud/accounts/{id}") => Needs(Cloud),
+        ("GET", "/cloud/accounts/{id}/instances" | "/cloud/accounts/{id}/options" | "/cloud/my-ip") => Needs(Cloud),
+        ("POST", "/cloud/accounts/{id}/import" | "/cloud/accounts/{id}/deploy") => Needs(Cloud),
+        ("POST", "/cloud/accounts/{id}/allow-ip") => Needs(Cloud),
+
         // EDB 專屬功能只讀取與產生語句
         ("POST", "/links/{lid}/edb/statement") => Login,
         ("GET", "/links/{lid}/db/{db}/packages/{oid}/members") => Login,

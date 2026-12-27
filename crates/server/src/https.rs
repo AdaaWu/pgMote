@@ -4,7 +4,7 @@ use std::{sync::LazyLock, time::Duration};
 
 use axum::{
     body::Bytes,
-    http::{Request, StatusCode},
+    http::{HeaderMap, Request, StatusCode},
 };
 use http_body_util::{BodyExt, Full, Limited};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
@@ -34,6 +34,7 @@ static HTTP: LazyLock<Http> = LazyLock::new(|| {
 
 pub struct Reply {
     pub status: StatusCode,
+    pub headers: HeaderMap,
     pub body: Bytes,
 }
 
@@ -50,5 +51,5 @@ pub async fn send(request: Request<Full<Bytes>>, limit: usize) -> Result<Reply, 
     })?;
     let (head, body) = response.into_parts();
     let body = Limited::new(body, limit).collect().await.map_err(|_| Failure::Broken)?.to_bytes();
-    Ok(Reply { status: head.status, body })
+    Ok(Reply { status: head.status, headers: head.headers, body })
 }
