@@ -101,7 +101,7 @@ flowchart TD
 | 內容類型 | 寫入請求必須是 `application/json`；資料匯入端點另接受 `text/csv`、`text/plain`、`application/octet-stream`（來源檢查照常） |
 | 主機名稱 | 只比對主機名稱、不比對埠號。允許清單 = `localhost`、`127.0.0.1`、`::1`、監聽位址（非萬用位址時）、設定值 `allowed_hosts` |
 | 來源檢查 | `Origin` 存在時：主機名稱在允許清單，且主機與埠號等於 `Host`。`Origin` 不存在時：`Sec-Fetch-Site` 必須是 `same-origin`。兩者都不存在就拒絕 |
-| 公開清單 | 靜態檔、`GET /api/health`、`GET /api/auth/state`、`POST /api/auth/setup`、`POST /api/auth/login`、`POST /api/auth/mfa` |
+| 公開清單 | 靜態檔、`GET /api/health`、`GET /api/auth/state`、`POST /api/auth/setup`、`POST /api/auth/login`、`POST /api/auth/mfa`、端點 122 到 126 |
 | 用戶端位址 | 只取 TCP 對端位址，不採信任何轉送標頭 |
 
 所有回應都加的標頭：
@@ -163,6 +163,7 @@ flowchart TD
 | 同時登入狀態數 | 每個帳號上限 5，超過時作廢這個帳號最舊的一個 |
 | 待驗證 | cookie 名稱 `pgmote_mfa`，屬性同上，10 分鐘有效、最多試 5 次；只記在記憶體，不算登入狀態，其他端點一律視為未登入。每個帳號最多同時 5 個，超過時作廢最舊的 |
 | 帳號不存在或停用 | 照樣跑一次密碼雜湊，回應內容與時間都和密碼錯誤相同，不透露帳號存不存在 |
+| 外部登入 | OIDC、LDAP、反向代理；身分由外部驗證，見[外部登入](#122127-外部登入p5) |
 
 登入、設定碼、變更密碼的失敗節流（以「位址＋帳號」計數）：
 
@@ -195,6 +196,15 @@ stateDiagram-v2
 | 建立帳號、重設別人的密碼 | 用記憶體裡的 DEK 替對方包一份，標記「下次登入要改密碼」 |
 | 帳號被停用、換角色、重設密碼、刪除，或角色的權限被改 | 立刻作廢相關帳號的全部登入狀態 |
 | 以指令重設過的 admin 登入 | 還沒有包裝好的 DEK；記憶體裡已有 DEK（其他帳號登入中）時當場補包一份，否則需要 DEK 的操作回 423 |
+
+`[security] key_source = "file"` 時 DEK 另外存在資料目錄的金鑰檔（權限 `0600`），啟動就讀進記憶體，最後一個登入狀態結束也不清除。外部帳號沒有 pgMote 密碼，解不開各自的 DEK，所以開啟外部登入一定要用這個方式。
+
+| 情況 | 行為 |
+| --- | --- |
+| 全新安裝，或已經沒有任何帳號解得開 DEK | 啟動時產生金鑰檔 |
+| 已有資料、沒有金鑰檔 | 拒絕啟動，提示先執行 `pgmote export-key` |
+| 本地帳號登入時解開的 DEK 和金鑰檔不同 | 登入失敗並在日誌寫明原因 |
+| 改回 `password` 但金鑰檔還在 | 照常啟動並警告：檔案刪掉才恢復保護 |
 
 ### 權限檢查
 
@@ -466,7 +476,10 @@ flowchart TD
 | created_at | TEXT | 建立時間 |
 | password_changed_at | TEXT | 最近一次變更密碼的時間 |
 | last_login_at | TEXT | 可空；最近一次登入成功的時間 |
+| source | TEXT | `local`、`oidc`、`ldap`、`proxy` |
+| external_id | TEXT | 可空；外部來源的固定識別。和 `source` 合起來唯一 |
 
+- 外部帳號沒有密碼、鹽與包裝過的 DEK；登入名稱和別人重複或叫 `admin` 時，後面加上來源名稱。
 - `admin` 在建立資料檔時就有一筆，首次設定只是替它設密碼。舊版的管理員升級成 `admin`，密碼與 DEK 原樣沿用。
 
 ### user_mfa
@@ -816,6 +829,12 @@ flowchart TD
 | 116 | POST | `/api/me/mfa/totp/verify` | 用驗證碼確認並啟用（P5） | 38.1 |
 | 119 | DELETE | `/api/me/mfa/totp` | 移除驗證器（P5） | 38.10 |
 | 121 | POST | `/api/auth/mfa` | 登入的第二步：送出驗證碼（P5） | 38.1–38.6 |
+| 122 | GET | `/api/auth/providers` | 登入頁要顯示的登入方式（P5） | 39.1 |
+| 123 | GET | `/api/auth/oidc/start` | 轉到身分提供者（P5） | 39.3 |
+| 124 | GET | `/api/auth/oidc/callback?code=&state=` | 身分提供者轉回來，驗證後登入（P5） | 39.3、39.4 |
+| 125 | POST | `/api/auth/ldap` | 用 LDAP 帳號密碼登入（P5） | 39.5、39.6、39.9 |
+| 126 | GET | `/api/auth/proxy` | 用反向代理帶來的帳號登入（P5） | 39.7 |
+| 127 | POST | `/api/auth/test` | 查一個 LDAP 帳號會對應到什麼（P5） | 39.12 |
 | 111 | GET | `/api/roles` | 角色與權限清單（P5） | 37.5 |
 | 112 | POST、PUT | `/api/roles`、`/api/roles/{id}` | 新增、修改自訂角色（P5） | 37.5、37.6 |
 | 113 | DELETE | `/api/roles/{id}` | 刪除自訂角色（P5） | 37.5 |
@@ -3038,6 +3057,7 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 - 密碼正確時不清失敗次數，驗證碼也通過才清，避免拿到密碼的人藉由重新登入無限猜碼。
 - 待驗證期間帳號被停用、改密碼、換角色、重設兩階段驗證，這次登入作廢。
 - 設定檔 `[auth] require_mfa = true` 時，沒設定的帳號登入後只能先設定。這時仍可移除後重新設定，換手機才不用找管理員；移除後立刻回到「只能設定」。
+- 端點 106 的每一筆加 `source`（帳號來源）與 `role_locked`（角色由群組決定，不能在這裡改）。
 - 端點 108 加 `reset_mfa`：管理員清掉別人的兩階段驗證並登出對方；不能用在自己身上。端點 106 的每一筆加 `mfa`，表示有沒有啟用。
 - `reset-admin` 一併清掉 admin 的兩階段驗證；DEK 找不回來時，所有帳號的驗證器設定也清掉，因為密鑰已經解不開。
 - 開發模式的自動登入遇到有啟用的帳號時不生效。
@@ -3051,6 +3071,80 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 | 409 | 已經啟用；還沒開始設定或超過 10 分鐘；管理員重設自己的 |
 | 423 | 記憶體中沒有 DEK，解不開驗證器密鑰；改用備用碼 |
 | 429 | 失敗節流 |
+
+#### 122–127 外部登入（P5）
+
+**用途**：用公司既有的帳號登入。支援 OIDC、LDAP、反向代理；Kerberos 由 Apache 或 nginx 處理後走反向代理。
+
+**122 Response (200)**：依設定檔的順序；`label` 空白時由畫面決定文字。
+
+```json
+{ "items": [ { "id": "local", "label": "" }, { "id": "oidc", "label": "公司帳號" } ] }
+```
+
+**123、124、126**：給瀏覽器直接開啟，一律回 302。成功轉到 `/`；失敗轉到 `/#login=<原因>`，畫面依原因顯示固定的文字。
+
+| 原因 | 情況 |
+| --- | --- |
+| `cancelled` | 在身分提供者那邊取消或被拒絕 |
+| `expired` | 開始登入後超過 10 分鐘，或這個瀏覽器沒有開始過 |
+| `invalid` | 回傳的內容驗證不過 |
+| `unreachable` | 連不上身分提供者 |
+| `not_allowed` | 群組沒有對應的角色，或信箱網域不在允許清單 |
+| `pending` | 第一次登入，等管理員啟用 |
+| `disabled` | 帳號已停用 |
+| `no_user` | 代理沒有帶帳號過來 |
+
+**125 Request**：`{ "username": "alice", "password": "…" }`；**Response (200)**：同端點 4，啟用了兩階段驗證時回 `mfa_required`。
+
+**127 Request**：`{ "username": "alice" }`；**Response (200)**：用服務帳號查詢，不需要對方的密碼。`role` 是登入後會拿到的角色，`null` 表示不能登入。
+
+```json
+{ "dn": "uid=alice,ou=people,dc=example,dc=com", "username": "alice", "display_name": "Alice", "groups": ["cn=dba,…"], "role": "管理員" }
+```
+
+**OIDC 流程**
+
+```mermaid
+sequenceDiagram
+    participant B as 瀏覽器
+    participant M as pgMote
+    participant I as 身分提供者
+    B->>M: GET /api/auth/oidc/start
+    M->>I: 讀登入設定與公鑰（快取 1 小時）
+    M-->>B: 302，設短效 cookie（state、nonce、PKCE 驗證值）
+    B->>I: 登入
+    I-->>B: 302 帶 code 與 state
+    B->>M: GET /api/auth/oidc/callback
+    M->>M: 比對 cookie 裡的 state
+    M->>I: 用 code 與 PKCE 驗證值換 ID token
+    M->>M: 驗簽章、發行者、對象、期限、nonce
+    M->>M: 對應角色、找到或建立帳號
+    M-->>B: 302 到 /，設登入 cookie
+```
+
+**業務邏輯**
+
+- 角色：依設定檔 `role_map` 的順序，第一個符合的群組決定角色；都不符合就用 `default_role`，它也空白就不能登入。設了 `role_map` 時每次登入都重新套用，帳號頁不能改這些帳號的角色。
+- 第一次登入自動建立帳號；`require_approval = true` 時建立成停用，管理員在帳號頁啟用後才能用。
+- 帳號用來源的固定識別認人：OIDC 是發行者加 `sub`，LDAP 是 `entryUUID` 或 `objectGUID`（都沒有就用 DN），代理是標頭的內容。名稱相同不會合併。
+- 短效 cookie 是 `pgmote_oidc`，內容用只在記憶體的金鑰加密，`SameSite=Lax`、只送到 `/api/auth/oidc`。登入 cookie 維持 `SameSite=Strict`。
+- ID token 只接受 RSA、ECDSA P-256／P-384、Ed25519 簽章；找不到對應的公鑰時重讀一次，每分鐘最多一次。
+- LDAP：先用服務帳號找到使用者，再用對方的密碼綁定。輸入的名稱依 RFC 4515 跳脫；空白密碼直接拒絕，因為很多 LDAP 伺服器會把它當成匿名登入成功。只能走 `ldaps://` 或 StartTLS，本機位址例外。
+- 代理：請求要同時來自 `trusted_proxies` 的位址並帶正確的共用密碼標頭，才會讀帳號標頭。帶了帳號標頭但不符合的請求，不論哪個端點一律 403。登入狀態綁著標頭裡的帳號，之後標頭換人或消失就失效。
+- 兩階段驗證：LDAP 帳號和本地帳號一樣可以啟用；OIDC 與代理帳號由外部負責，`require_mfa` 不套用。
+- 外部帳號不能在 pgMote 變更或重設密碼。
+
+**錯誤**
+
+| 狀態 | 情況 |
+| --- | --- |
+| 401 | `invalid_credentials` LDAP 帳號或密碼不對；計入失敗節流 |
+| 403 | `source_disabled` 設定檔沒有開這個登入方式；`proxy_not_trusted` 帶了代理的標頭但來源不被信任；`login_refused` LDAP 帳號停用、等待啟用、沒有對應的角色 |
+| 404 | 127 查不到這個帳號 |
+| 409 | 外部帳號變更密碼、設定不支援的兩階段驗證；管理員重設外部帳號的密碼、改由群組決定的角色 |
+| 429 | 失敗節流 |
+| 502 | `ldap_failed` 連不上 LDAP 或服務帳號登入失敗，附原因 |
 
 #### 128–134 分組、共用、匯入匯出、批次（P5）
 
@@ -3502,7 +3596,8 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 | --- | --- | --- |
 | `pgmote` | 啟動伺服器 | 日常執行 |
 | `pgmote --version` | 印出版本 | 手動 |
-| `pgmote reset-admin` | 清掉 `admin` 的密碼並恢復成啟用中的管理員（帳號已刪除時重建），下次啟動重新走首次設定。沒有其他能解開 DEK 的帳號時，另外清除所有已存密文，連線的密碼模式改為 `prompt`；有的話密文保留，等那些帳號登入後 `admin` 再登入一次就恢復 | 忘記管理員密碼時，於主機上手動執行 |
+| `pgmote reset-admin` | 清掉 `admin` 的密碼並恢復成啟用中的管理員（帳號已刪除時重建），下次啟動重新走首次設定。沒有其他能解開 DEK 的帳號時，另外清除所有已存密文，連線的密碼模式改為 `prompt`；有的話密文保留，等那些帳號登入後 `admin` 再登入一次就恢復；有金鑰檔時密文一律保留 | 忘記管理員密碼時，於主機上手動執行 |
+| `pgmote export-key` | 輸入一個本地帳號的名稱與密碼，把 DEK 寫成資料目錄的金鑰檔；已存在就覆寫 | 改用 `key_source = "file"` 之前 |
 
 `reset-admin` 執行前在終端機列出影響並要求輸入 `yes` 確認，完成後寫一筆稽核。
 
@@ -3560,9 +3655,65 @@ enabled = false
 # 每個帳號檔案空間的容量上限，備份檔也算在內
 quota = "50GiB"
 
+[security]
+# 資料金鑰的來源：password 用登入密碼解開；file 存在資料目錄，外部登入必須用這個
+key_source = "password"
+
 [auth]
 # 規定每個帳號都要啟用兩階段驗證
 require_mfa = false
+# 登入方式：local、oidc、ldap、proxy
+sources = ["local"]
+# 群組對應的角色，由上往下第一個符合的生效；role 填 admin、developer、member 或自訂角色的名稱
+role_map = [{ group = "db-admins", role = "admin" }]
+# 沒有對應到群組的人用的角色；空白就不能登入
+default_role = ""
+# 第一次用外部帳號登入，要等管理員啟用
+require_approval = false
+
+[auth.oidc]
+label = ""
+issuer = "https://id.example.com"
+client_id = ""
+# 空白表示公開用戶端，只靠 PKCE
+client_secret_file = ""
+# 瀏覽器開 pgMote 用的網址；身分提供者要登記的轉址網址是它加上 /api/auth/oidc/callback
+public_url = "https://pgmote.example.com"
+scopes = ["openid", "profile", "email"]
+username_claim = "preferred_username"
+groups_claim = "groups"
+# 只收這些網域、而且已驗證的信箱；空白不限制
+allowed_domains = []
+# 身分提供者用私有憑證時填根憑證，填了就只信任它
+ca_file = ""
+
+[auth.ldap]
+label = ""
+url = "ldaps://ldap.example.com"
+start_tls = false
+ca_file = ""
+# 服務帳號；空白用匿名查詢
+bind_dn = ""
+bind_password_file = ""
+base_dn = "ou=people,dc=example,dc=com"
+# Active Directory 用 (sAMAccountName={username})
+user_filter = "(uid={username})"
+username_attribute = "uid"
+name_attribute = "cn"
+group_attribute = "memberOf"
+# 伺服器沒有 memberOf 時改用搜尋
+group_base_dn = ""
+group_filter = "(member={dn})"
+
+[auth.proxy]
+label = ""
+trusted_proxies = ["127.0.0.1"]
+# 代理要在 X-Pgmote-Proxy-Secret 標頭帶這個檔案的內容
+secret_file = ""
+user_header = "X-Remote-User"
+name_header = ""
+# 群組用逗號分隔
+groups_header = ""
 
 [ai]
 # AI 功能，預設關閉；開啟後會把結構資訊送到下面的位址
@@ -3590,6 +3741,8 @@ PGMOTE_CONFIG=/etc/pgmote.toml    # 覆寫設定檔位置
 | 憑證檔 | `tls.mode = "files"` 時兩個檔案都必須存在且可解析 |
 | 未知的鍵 | 設定檔出現未定義的鍵 |
 | 數值範圍 | `audit_retention_days` ≥ 30；各上限為正數 |
+| 外部登入 | `sources` 有 `local` 以外的來源時，`key_source` 必須是 `file`，而且要設 `role_map` 或 `default_role`；各來源的必填欄位要齊全，祕密檔讀得到 |
+| 公開的身分提供者 | 發行者是 Google 而且設了 `default_role` 時，要設 `allowed_domains`，否則任何 Google 帳號都能登入 |
 | 執行身分 | 以 root 執行時拒絕啟動 |
 
 `tls.mode = "self_signed"`：首次啟動時產生金鑰與憑證存進資料目錄（權限 `0600`），主體別名含 `localhost`、監聽位址、`allowed_hosts`；啟動時在終端機印出憑證的 sha256 指紋。
@@ -3618,7 +3771,7 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | `postgres-protocol` | 精靈把密碼算成 SCRAM 驗證碼；已是資料庫驅動的相依，不增加套件 | `pg-ops` |
 | `hyper-rustls`、`hyper-util`、`http-body-util` | 呼叫 AI 服務（D59）與雲端服務（D65） | `server` |
 | `quick-xml` | 讀 AWS 的 XML 回應（D65） | `server` |
-| `ring` | 簽 Google 服務帳號的登入憑證（D65）；本來就是 TLS 的相依 | `server` |
+| `ring` | 簽 Google 服務帳號的登入憑證（D65）、驗 OIDC 的簽章（D62）；本來就是 TLS 的相依 | `server` |
 | `web-sys`、`wasm-bindgen`、`wasm-bindgen-futures`、`js-sys` | 串流讀取、檔案開啟與下載、編輯器橋接 | `frontend` |
 | CodeMirror 6（`@codemirror/*`、`@lezer/highlight`） | SQL 編輯器；打包成同源腳本放進 repo，版本與雜湊記在清單檔 | `frontend` 的編輯器打包檔 |
 | `esbuild` | 只在打包編輯器時使用，不進發行檔 | `frontend` 的編輯器打包檔 |
@@ -4179,6 +4332,26 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 38.10 | 移除時密碼錯誤；密碼正確 | 401 且仍啟用；移除成功，下次登入只要密碼 |
 | 38.11 | 待驗證期間密碼被管理員重設 | 送出正確驗證碼也登不進去 |
 
+### 39 外部登入（P5）
+
+| # | 操作 | 預期 |
+|---|---|---|
+| 39.1 | 只開 local 時讀登入方式、呼叫外部登入的端點 | 只有 local；其他都 403 |
+| 39.2 | 開 OIDC 但資料金鑰不是用檔案；沒有設角色 | 啟動失敗並說明怎麼修 |
+| 39.3 | OIDC 登入兩次 | 第一次自動建立帳號並套用角色；第二次是同一個帳號 |
+| 39.4 | 竄改 state、重放舊的 code、簽章不對、別的用戶端的 token、過期、nonce 不符、演算法改成 none 或 HMAC | 都登不進去，沒有建立帳號 |
+| 39.5 | LDAP 正確密碼；群組對應到管理員 | 登入成功並拿到管理員 |
+| 39.6 | LDAP 錯誤密碼 5 次；空白密碼；名稱填 `*)(uid=*` | 進入節流；後兩者 401 |
+| 39.7 | 經過代理登入；直接連 pgMote 帶同樣的標頭；代理換成另一個人 | 登入成功；403；原本的登入狀態失效 |
+| 39.8 | 外部帳號存一條有密碼的連線，伺服器重啟後再用 | 解得開密碼 |
+| 39.9 | LDAP 帳號啟用驗證器；規定啟用時用 OIDC 登入 | 下次登入要驗證碼；OIDC 不用設定 |
+| 39.10 | 停用外部帳號；刪除後再登入 | 登不進去；刪除後會重新建立一個新帳號 |
+| 39.11 | 既有資料執行 `export-key` 後改用金鑰檔啟動 | 舊連線的密碼可用；密碼錯誤時不會寫出檔案 |
+| 39.12 | 用測試功能查 LDAP 帳號 | 顯示群組與會拿到的角色；查不到回 404 |
+| 39.13 | 移出管理員群組後重新登入 | 角色改掉，其他瀏覽器的登入狀態失效 |
+| 39.14 | 外部帳號的名稱和本地帳號相同，或叫 `admin` | 建立另一個帳號，名稱後面加來源；不影響首次設定與重設管理員 |
+| 39.15 | 設定要核准，第一次登入 | 顯示等待啟用；管理員啟用後可以登入 |
+
 ### 40 伺服器分組、共用、匯入匯出、批次（P5）
 
 | # | 輸入 | 預期輸出 |
@@ -4345,6 +4518,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-27 · Claude（45）（1 則）
+
+- 外部登入（P5）：OIDC、LDAP、反向代理，端點 122 到 127、`[security]` 與 `[auth]` 的設定、金鑰檔與 `export-key`、驗收 39。
+  📍 [外部登入](#122127-外部登入p5)
 
 ### 2026-12-27 · Claude（44）（1 則）
 

@@ -101,6 +101,118 @@ impl AuthState {
     }
 }
 
+/// 帳號由誰驗證身分
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthSource {
+    Local,
+    Oidc,
+    Ldap,
+    /// 反向代理
+    Proxy,
+}
+
+impl AuthSource {
+    pub const ALL: [Self; 4] = [Self::Local, Self::Oidc, Self::Ldap, Self::Proxy];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Oidc => "oidc",
+            Self::Ldap => "ldap",
+            Self::Proxy => "proxy",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|source| source.key() == key)
+    }
+
+    /// 由使用者在 pgMote 輸入密碼；其餘的兩階段驗證由外部負責
+    pub fn asks_password(self) -> bool {
+        matches!(self, Self::Local | Self::Ldap)
+    }
+}
+
+/// 登入頁上的一種登入方式；`label` 空白時由畫面決定文字
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthProvider {
+    pub id: AuthSource,
+    pub label: String,
+}
+
+/// 外部登入沒有成功的原因，放在轉回登入頁的網址
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginProblem {
+    Cancelled,
+    Expired,
+    Invalid,
+    Unreachable,
+    NotAllowed,
+    Pending,
+    Disabled,
+    NoUser,
+}
+
+impl LoginProblem {
+    const ALL: [Self; 8] = [
+        Self::Cancelled,
+        Self::Expired,
+        Self::Invalid,
+        Self::Unreachable,
+        Self::NotAllowed,
+        Self::Pending,
+        Self::Disabled,
+        Self::NoUser,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Cancelled => "cancelled",
+            Self::Expired => "expired",
+            Self::Invalid => "invalid",
+            Self::Unreachable => "unreachable",
+            Self::NotAllowed => "not_allowed",
+            Self::Pending => "pending",
+            Self::Disabled => "disabled",
+            Self::NoUser => "no_user",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|problem| problem.key() == key)
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Cancelled => "登入已取消",
+            Self::Expired => "登入逾時，請再試一次",
+            Self::Invalid => "無法確認你的身分，請再試一次；一直失敗請找管理員",
+            Self::Unreachable => "連不上公司的登入服務，請稍後再試",
+            Self::NotAllowed => "你的帳號沒有使用 pgMote 的權限，請找管理員",
+            Self::Pending => "帳號已經登記，等管理員啟用後就能登入",
+            Self::Disabled => "帳號已停用，請找管理員",
+            Self::NoUser => "代理伺服器沒有帶帳號過來，請找管理員檢查設定",
+        }
+    }
+}
+
+/// 查一個 LDAP 帳號會對應到什麼
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthTest {
+    pub username: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthTestResult {
+    pub dn: String,
+    pub username: String,
+    pub display_name: String,
+    pub groups: Vec<String>,
+    /// 登入後會拿到的角色；空值表示不能登入
+    pub role: Option<String>,
+}
+
 /// 登入的第二步
 #[derive(Clone, Serialize, Deserialize)]
 pub struct MfaLogin {
