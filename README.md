@@ -53,6 +53,20 @@ docker logs pgmote   # 看設定碼
 - `[files] quota`：每個帳號的檔案空間上限，預設 `50GiB`。
 - `[auth] require_mfa`：設為 `true` 時每個帳號都要啟用兩階段驗證，預設 `false`。
 
+### 用信箱收驗證碼
+
+填了郵件伺服器後，兩階段驗證會多出「信箱驗證碼」。沒填時仍可用驗證器 App。
+
+```toml
+[smtp]
+host = "smtp.example.com"
+security = "starttls"                # starttls、tls 或 none；none 只能連本機，且不能填帳密
+# port = 587                         # 省略時 starttls 用 587、tls 用 465、none 用 25
+username = "pgmote@example.com"      # 不用登入時省略帳號與密碼檔
+password_file = "/etc/pgmote/smtp-secret"
+from = "pgmote@example.com"
+```
+
 ### 用公司帳號登入
 
 支援 OIDC（Google、Microsoft Entra ID、Keycloak 等）、LDAP（含 Active Directory）與反向代理。第一次登入自動建立帳號，角色由群組決定。
