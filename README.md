@@ -7,9 +7,17 @@
 ## 重點
 
 - 一個執行檔就能跑，前端已內嵌；預設只監聽本機 `127.0.0.1:8432`。
-- 每項功能都在 PostgreSQL 14 與 18 實測過。
+- 主要功能在 PostgreSQL 14 與 18 實測過；部分功能只用模擬環境測過，見[實測範圍](#實測範圍)。
 - 第一次啟動會在終端機印出一次性設定碼，用它設定管理員（帳號 `admin`）的密碼。
 - 連線密碼加密存在資料目錄，資料金鑰由每個帳號的密碼各自包裝一份。
+
+## 實測範圍
+
+- **PostgreSQL 14 與 18**：連線、物件、查詢、資料編輯、匯入匯出、權限、存取規則、備份還原、監控、排程、除錯器。15 到 17 沒有逐項測。
+- **接真的程式測過**：pgAgent 4.2、pg_timetable 7.1、nginx 反向代理、OpenSSH。
+- **只用模擬環境測過，畫面標「實驗性」**：EDB Postgres Advanced Server 與 PGD、PostGIS 幾何檢視、雲端託管資料庫。
+- **只用模擬服務測過**：AI 助手、OIDC 與 LDAP 登入、信箱驗證碼。
+- **Windows 版**：自動建置並確認能啟動，沒有在實機上操作過。
 
 ## 下載
 
@@ -24,6 +32,12 @@
 sha256sum -c SHA256SUMS --ignore-missing
 chmod +x pgmote-linux-x86_64
 ./pgmote-linux-x86_64
+```
+
+macOS 版沒有經過 Apple 公證，從瀏覽器下載的檔案核對雜湊值後，先解除隔離標記才能執行：
+
+```sh
+xattr -d com.apple.quarantine pgmote-macos-arm64
 ```
 
 ## 第一次啟動
@@ -42,16 +56,65 @@ docker logs pgmote   # 看設定碼
 
 容器內對外監聽，因此預設啟用自簽憑證的 HTTPS，網址改用 `https://`。
 
+映像檔已附 PostgreSQL 19 的 `pg_dump`、`pg_dumpall`、`pg_restore`、`psql`，備份、還原與終端機不用另外裝工具。
+
 ## 設定
 
 設定檔是資料目錄下的 `pgmote.toml`，也可用環境變數 `PGMOTE_CONFIG` 指定路徑。
 
 - 資料目錄：macOS 為 `~/Library/Application Support/pgmote`，Linux 為 `~/.local/share/pgmote`，Windows 為 `%APPDATA%\pgmote`；可用 `PGMOTE_DATA_DIR` 改。
 - `bind`：監聽位址，預設 `127.0.0.1:8432`。監聽非本機位址時必須啟用 TLS。
+- `trusted_proxies`：前面的反向代理的位址，見[放在反向代理後面](#放在反向代理後面)。
 - `[tls] mode`：`off`、`self_signed`（首次啟動自動產生自簽憑證）或 `files`（搭配 `cert_file`、`key_file`）。
 - `[tools] bin_dir`：備份還原用的 `pg_dump`、`pg_restore`、`psql` 所在目錄；空白時自動偵測。還原要 14.25、15.20、16.16、17.12、18.7 以上或 19，更舊的有安全漏洞，pgMote 不使用。
 - `[files] quota`：每個帳號的檔案空間上限，預設 `50GiB`。
 - `[auth] require_mfa`：設為 `true` 時每個帳號都要啟用兩階段驗證，預設 `false`。
+
+### 放在反向代理後面
+
+用網域名稱與正式憑證開放給多人時，讓代理處理 HTTPS，pgMote 只監聽本機。
+
+1. `pgmote.toml` 填網域與代理的位址，重新啟動：
+
+```toml
+allowed_hosts = ["pgmote.example.com"]
+trusted_proxies = ["127.0.0.1"]      # 代理連過來的位址或網段
+```
+
+2. nginx 的設定：
+
+```nginx
+server {
+    listen 80;
+    server_name pgmote.example.com;
+    return 301 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name pgmote.example.com;
+    ssl_certificate     /etc/nginx/pgmote.crt;
+    ssl_certificate_key /etc/nginx/pgmote.key;
+
+    client_max_body_size 1g;                # 和 import_body_limit 一致，預設的 1 MB 會擋掉匯入
+    proxy_request_buffering off;            # 上傳與下載直接轉送，不先存在代理
+    proxy_buffering off;
+    proxy_read_timeout 1h;                  # 查詢執行超過這個時間會被代理切斷
+
+    location / {
+        proxy_pass http://127.0.0.1:8432;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;   # 要含埠號，pgMote 會和網頁的來源比對
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+```
+
+- `trusted_proxies` 只填代理本身。沒填時，稽核紀錄的來源都是代理的位址，有人猜錯密碼會讓所有人一起被鎖定。
+- 代理在另一台主機或容器時，pgMote 要對外監聽，因此要開 TLS：`[tls] mode` 設 `self_signed`，`proxy_pass` 改成 `https://`。
+- 其他代理要做到同樣的事：保留原本的 `Host`、帶上述兩個轉送標頭、放寬上傳大小與等待時間。
+- 要用獨立的網域或埠號，不支援放在子路徑下。
 
 ### 把設定存到 PostgreSQL
 
@@ -149,12 +212,9 @@ user_header = "X-Remote-User"
 location / {
     auth_gss on;
     auth_gss_keytab /etc/nginx/http.keytab;
-    proxy_set_header Host $host;
     proxy_set_header X-Remote-User $remote_user;
     proxy_set_header X-Pgmote-Proxy-Secret "密碼檔的內容";
-    proxy_set_header Upgrade $http_upgrade;
-    proxy_set_header Connection "upgrade";
-    proxy_pass http://127.0.0.1:8432;
+    # 其餘照「放在反向代理後面」的 location
 }
 ```
 
@@ -168,8 +228,13 @@ location / {
 - 資料表瀏覽與編輯、匯入匯出、權限管理、維護
 - 存取規則（pg_hba）檢視與安全套用，同機或經 SSH
 - 背景程序、備份還原、伺服器參數、即時監控、伺服器層操作
-- ERD 關聯圖、結構比對（產生同步腳本）
-- 多人帳號與角色、公司帳號登入（OIDC、LDAP、反向代理）、連線分組與共用、每個帳號自己的檔案空間
+- ERD 關聯圖、結構比對（產生同步腳本）、網頁版 psql 終端機、預存程序除錯器、幾何資料檢視（實驗性）
+- 用文字描述產生 SQL、執行計畫建議、安全與效能報告（AI，要自己的 Anthropic 金鑰）
+- 排程工作：pgAgent 與 pg_timetable
+- 雲端資料庫：Amazon RDS、Azure、Google Cloud SQL、pgEdge Starfleet
+- 多人帳號與角色、兩階段驗證、公司帳號登入（OIDC、LDAP、反向代理）、連線分組與共用、每個帳號自己的檔案空間
+- EDB 專屬物件、排程器、PGD 節點（實驗性，變更只產生語句）
+- 介面語言：繁體中文、English、简体中文
 
 完整進度見 `docs/STATUS.md`，資安設計見 `docs/SECURITY.md`。
 
@@ -184,4 +249,4 @@ cargo build --release -p pgmote-server
 
 ## 授權
 
-MIT
+MIT，全文見 `LICENSE`。用到的第三方套件與授權列在發行頁的 `pgmote-third-party-notices.txt`，映像檔裡放在 `/usr/share/doc`。
