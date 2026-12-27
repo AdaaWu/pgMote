@@ -3,7 +3,7 @@
 use std::cell::Cell;
 
 use leptos::prelude::*;
-use pgmote_shared::{AuthStage, AuthState, CurrentUser, MfaMethod, Permission};
+use pgmote_shared::{AuthSource, AuthStage, AuthState, CurrentUser, MfaMethod, Permission};
 use wasm_bindgen::JsValue;
 
 #[derive(Clone, Copy)]
@@ -43,11 +43,20 @@ pub fn ctx() -> Ctx {
 }
 
 const NAME_KEY: &str = "pgmote.username";
+const SOURCE_KEY: &str = "pgmote.login";
+
+fn stored(key: &str) -> Option<String> {
+    window().local_storage().ok().flatten().and_then(|storage| storage.get_item(key).ok().flatten())
+}
 
 /// 這個瀏覽器上次登入的帳號名稱，登入頁先填好
 pub fn last_username() -> String {
-    let stored = window().local_storage().ok().flatten().and_then(|s| s.get_item(NAME_KEY).ok().flatten());
-    stored.unwrap_or_default()
+    stored(NAME_KEY).unwrap_or_default()
+}
+
+/// 上次用哪一種帳號登入
+pub fn last_source() -> Option<AuthSource> {
+    AuthSource::from_key(&stored(SOURCE_KEY)?)
 }
 
 impl Ctx {
@@ -61,8 +70,11 @@ impl Ctx {
             let _ = window().location().reload();
             return;
         }
-        if let (Some(user), Ok(Some(storage))) = (&state.user, window().local_storage()) {
+        if let (Some(user), Ok(Some(storage))) = (&state.user, window().local_storage())
+            && user.source.asks_password()
+        {
             let _ = storage.set_item(NAME_KEY, &user.username);
+            let _ = storage.set_item(SOURCE_KEY, user.source.key());
         }
         if self.user.with_untracked(|user| *user != state.user) {
             self.user.set(state.user);

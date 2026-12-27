@@ -531,6 +531,60 @@ input[type="radio"] {
   margin-top: 8px;
 }
 
+.auth-card .segmented {
+  display: flex;
+  margin: 12px 0 14px;
+}
+
+.auth-card .segmented button {
+  flex: 1;
+  justify-content: center;
+}
+
+.auth-card .btn.wide {
+  width: 100%;
+  margin-top: 8px;
+  text-decoration: none;
+}
+
+.or-line {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin: 16px 0 8px;
+  color: var(--muted);
+}
+
+.or-line::before,
+.or-line::after {
+  flex: 1;
+  height: 1px;
+  content: "";
+  background: var(--line);
+}
+
+.head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pairs {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 8px 16px;
+  margin: 14px 0;
+}
+
+.pairs dt {
+  color: var(--muted);
+}
+
+.pairs dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 /* 兩階段驗證 */
 .mfa-code {
   font-family: var(--mono);

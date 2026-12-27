@@ -3,8 +3,8 @@
 use crate::i18n::{server_text, t, tf};
 use leptos::{ev, prelude::*, task::spawn_local};
 use pgmote_shared::{
-    ApiError, IdResponse, Items, Permission, RoleInfo, RoleList, RoleWrite, UserCreate, UserDelete, UserInfo,
-    UserPassword, UserUpdate,
+    ApiError, AuthProvider, AuthSource, AuthTest, AuthTestResult, IdResponse, Items, Permission, RoleInfo, RoleList,
+    RoleWrite, UserCreate, UserDelete, UserInfo, UserPassword, UserUpdate,
 };
 
 use crate::{
@@ -22,6 +22,16 @@ pub fn role_label(name: &str) -> String {
     BUILTIN_ROLES.iter().find(|known| **known == name).map_or_else(|| name.to_owned(), |known| t(known).to_owned())
 }
 
+/// 外部帳號的來源標籤；pgMote 自己的帳號不標
+fn source_label(source: AuthSource) -> Option<&'static str> {
+    match source {
+        AuthSource::Local => None,
+        AuthSource::Oidc => Some("OIDC"),
+        AuthSource::Ldap => Some("LDAP"),
+        AuthSource::Proxy => Some(t("反向代理")),
+    }
+}
+
 #[derive(Clone)]
 enum Dialog {
     None,
@@ -30,6 +40,7 @@ enum Dialog {
     DeleteUser(UserInfo),
     Role(Option<RoleInfo>),
     DeleteRole(RoleInfo),
+    LdapTest,
 }
 
 #[derive(Clone, Copy)]
@@ -82,7 +93,13 @@ pub fn UsersView() -> impl IntoView {
         error: RwSignal::new(None),
     };
     let roles_tab = RwSignal::new(false);
+    let ldap = RwSignal::new(false);
     accounts.load();
+    spawn_local(async move {
+        if let Ok(list) = api::get::<Items<AuthProvider>>("/api/auth/providers").await {
+            let _ = ldap.try_set(list.items.iter().any(|provider| provider.id == AuthSource::Ldap));
+        }
+    });
 
     view! {
         <section class="page">
@@ -99,10 +116,18 @@ pub fn UsersView() -> impl IntoView {
                             .into_any()
                     } else {
                         view! {
-                            <button class="btn primary" data-tour="users-add" on:click=move |_| accounts.dialog.set(Dialog::User(None))>
-                                <Icon name="user_add" />
-                                {t("新增帳號")}
-                            </button>
+                            <div class="head-actions">
+                                <Show when=move || ldap.get()>
+                                    <button class="btn" on:click=move |_| accounts.dialog.set(Dialog::LdapTest)>
+                                        <Icon name="search" />
+                                        {t("測試 LDAP 對應")}
+                                    </button>
+                                </Show>
+                                <button class="btn primary" data-tour="users-add" on:click=move |_| accounts.dialog.set(Dialog::User(None))>
+                                    <Icon name="user_add" />
+                                    {t("新增帳號")}
+                                </button>
+                            </div>
                         }
                             .into_any()
                     }
@@ -129,13 +154,16 @@ pub fn UsersView() -> impl IntoView {
                 Dialog::DeleteUser(user) => view! { <DeleteUser accounts=accounts user=user /> }.into_any(),
                 Dialog::Role(role) => view! { <RoleForm accounts=accounts role=role /> }.into_any(),
                 Dialog::DeleteRole(role) => view! { <DeleteRole accounts=accounts role=role /> }.into_any(),
+                Dialog::LdapTest => view! { <LdapTest accounts=accounts /> }.into_any(),
             }}
         </section>
     }
 }
 
 fn status_tag(user: &UserInfo) -> impl IntoView + use<> {
+    let waiting = user.source != AuthSource::Local && user.last_login_at.is_none();
     let (class, text) = match (user.disabled, user.must_change_password) {
+        (true, _) if waiting => ("tag warn", t("等你啟用")),
         (true, _) => ("tag plain", t("已停用")),
         (_, true) => ("tag warn", t("等對方改密碼")),
         _ => ("tag ok", t("啟用中")),
@@ -159,6 +187,7 @@ fn UserTable(accounts: Accounts) -> impl IntoView {
                     {mine.then(|| view! { " " <span class="tag info">{t("你")}</span> })}
                     <br />
                     <span class="muted mono">{user.username.clone()}</span>
+                    {source_label(user.source).map(|label| view! { " " <span class="tag plain">{label}</span> })}
                 </td>
                 <td>{role_label(&user.role_name)}</td>
                 <td>
@@ -181,12 +210,17 @@ fn UserTable(accounts: Accounts) -> impl IntoView {
                     <button class="icon-btn" title=t("編輯") aria-label=t("編輯") on:click=open(|user| Dialog::User(Some(user)), &user)>
                         <Icon name="edit" />
                     </button>
-                    {(!mine)
+                    {(!mine && user.source == AuthSource::Local)
                         .then(|| {
                             view! {
                                 <button class="icon-btn" title=t("重設密碼") aria-label=t("重設密碼") on:click=open(Dialog::Password, &user)>
                                     <Icon name="key" />
                                 </button>
+                            }
+                        })}
+                    {(!mine)
+                        .then(|| {
+                            view! {
                                 <button class="icon-btn" title=t("刪除") aria-label=t("刪除") on:click=open(Dialog::DeleteUser, &user)>
                                     <Icon name="trash" />
                                 </button>
@@ -279,6 +313,7 @@ fn UserForm(accounts: Accounts, user: Option<UserInfo>) -> impl IntoView {
     let role = RwSignal::new(user.as_ref().map(|user| user.role_id).or(least).unwrap_or_default());
     let disabled = RwSignal::new(user.as_ref().is_some_and(|user| user.disabled));
     let has_mfa = user.as_ref().is_some_and(|user| user.mfa);
+    let locked = user.as_ref().is_some_and(|user| user.role_locked);
     let reset_mfa = RwSignal::new(false);
     let password = RwSignal::new(String::new());
     let error = RwSignal::new(None::<ApiError>);
@@ -334,7 +369,7 @@ fn UserForm(accounts: Accounts, user: Option<UserInfo>) -> impl IntoView {
                 <label>
                     {t("角色")}
                     <select
-                        disabled=mine
+                        disabled=mine || locked
                         prop:value=move || role.get().to_string()
                         on:change=move |e| role.set(event_target_value(&e).parse().unwrap_or_default())
                     >
@@ -348,6 +383,7 @@ fn UserForm(accounts: Accounts, user: Option<UserInfo>) -> impl IntoView {
                             })
                             .collect_view()}
                     </select>
+                    {locked.then(|| view! { <small>{t("角色由公司帳號的群組決定，對方每次登入都會重新套用。")}</small> })}
                 </label>
                 {move || picked().map(|role| permission_list(&role.permissions))}
                 {id.is_none()
@@ -451,7 +487,13 @@ fn DeleteUser(accounts: Accounts, user: UserInfo) -> impl IntoView {
     view! {
         <Modal title=tf("刪除帳號「{0}」", &[&user.username]) on_close=move |_| accounts.close()>
             <ul class="plain">
-                <li>{t("對方會立刻被登出，之後不能再登入。")}</li>
+                <li>
+                    {if user.source == AuthSource::Local {
+                        t("對方會立刻被登出，之後不能再登入。")
+                    } else {
+                        t("對方會立刻被登出；之後用公司帳號登入會重新建立帳號。不想讓對方進來，請改用「停用」。")
+                    }}
+                </li>
                 <li>{t("對方的偏好、查詢歷史與常用語句一起刪除，無法復原。")}</li>
                 <li>{t("稽核紀錄會保留。")}</li>
             </ul>
@@ -491,6 +533,78 @@ fn DeleteUser(accounts: Accounts, user: UserInfo) -> impl IntoView {
                     {t("刪除帳號")}
                 </button>
             </div>
+        </Modal>
+    }
+}
+
+/// 查一個 LDAP 帳號登入後會是誰、有哪些群組、拿到什麼角色
+#[component]
+fn LdapTest(accounts: Accounts) -> impl IntoView {
+    let username = RwSignal::new(String::new());
+    let found = RwSignal::new(None::<AuthTestResult>);
+    let error = RwSignal::new(None::<ApiError>);
+    let busy = RwSignal::new(false);
+    let submit = move |ev: ev::SubmitEvent| {
+        ev.prevent_default();
+        busy.set(true);
+        found.set(None);
+        error.set(None);
+        let body = AuthTest { username: username.get_untracked() };
+        spawn_local(async move {
+            match api::post::<_, AuthTestResult>("/api/auth/test", &body).await {
+                Ok(result) => _ = found.try_set(Some(result)),
+                Err(e) => _ = error.try_set(Some(e)),
+            }
+            let _ = busy.try_set(false);
+        });
+    };
+    let result = |found: AuthTestResult| {
+        let groups = found.groups.iter().map(|group| view! { <li class="mono">{group.clone()}</li> }).collect_view();
+        view! {
+            <dl class="pairs">
+                <dt>{t("角色")}</dt>
+                <dd>
+                    {match &found.role {
+                        Some(role) => view! { <span class="tag ok">{role_label(role)}</span> }.into_any(),
+                        None => view! { <span class="tag warn">{t("沒有對應的角色，不能登入")}</span> }.into_any(),
+                    }}
+                </dd>
+                <dt>{t("帳號名稱")}</dt>
+                <dd class="mono">{found.username}</dd>
+                <dt>{t("顯示名稱")}</dt>
+                <dd>{found.display_name}</dd>
+                <dt>"DN"</dt>
+                <dd class="mono">{found.dn}</dd>
+                <dt>{t("群組")}</dt>
+                <dd>
+                    {if found.groups.is_empty() {
+                        view! { <span class="muted">{t("沒有查到群組")}</span> }.into_any()
+                    } else {
+                        view! { <ul class="plain">{groups}</ul> }.into_any()
+                    }}
+                </dd>
+            </dl>
+        }
+    };
+    view! {
+        <Modal title=t("測試 LDAP 對應") on_close=move |_| accounts.close()>
+            <form on:submit=submit>
+                <label>
+                    {t("LDAP 帳號")}
+                    <input type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="256" autofocus required bind:value=username />
+                    <small>{t("只查詢，不會登入也不會建立帳號，不需要對方的密碼。")}</small>
+                </label>
+                <ErrorBox error=error />
+                {move || found.get().map(result)}
+                <div class="actions">
+                    <button class="btn" type="button" on:click=move |_| accounts.close()>
+                        {t("關閉")}
+                    </button>
+                    <button class="btn primary" type="submit" disabled=move || busy.get()>
+                        {move || if busy.get() { t("查詢中…") } else { t("查詢") }}
+                    </button>
+                </div>
+            </form>
         </Modal>
     }
 }

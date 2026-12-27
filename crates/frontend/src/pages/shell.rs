@@ -2,7 +2,7 @@
 
 use crate::i18n::t;
 use leptos::{ev, prelude::*, task::spawn_local};
-use pgmote_shared::{AuthState, Permission};
+use pgmote_shared::{AuthSource, AuthState, Permission};
 
 use crate::{
     ai::{Ai, AiSettingsDialog},
@@ -170,6 +170,8 @@ fn AccountMenu(changing_password: RwSignal<bool>, mfa: RwSignal<bool>) -> impl I
         dialog.set(true);
     };
     let user = ctx().user;
+    // 外部帳號的密碼與驗證由公司的登入服務管
+    let source = user.with_untracked(|user| user.as_ref().map_or(AuthSource::Local, |user| user.source));
     let name = move || user.with(|user| user.as_ref().map(|user| user.display_name.clone()).unwrap_or_default());
     let who = move || {
         user.with(|user| user.as_ref().map(|user| format!("{} · {}", user.username, role_label(&user.role_name))))
@@ -198,14 +200,25 @@ fn AccountMenu(changing_password: RwSignal<bool>, mfa: RwSignal<bool>) -> impl I
                         <Icon name="settings" />
                         {t("偏好設定")}
                     </button>
-                    <button class="menu-item" role="menuitem" on:click=move |_| show(changing_password)>
-                        <Icon name="key" />
-                        {t("變更密碼")}
-                    </button>
-                    <button class="menu-item" role="menuitem" on:click=move |_| show(mfa)>
-                        <Icon name="shield" />
-                        {t("兩階段驗證")}
-                    </button>
+                    {(source == AuthSource::Local)
+                        .then(|| {
+                            view! {
+                                <button class="menu-item" role="menuitem" on:click=move |_| show(changing_password)>
+                                    <Icon name="key" />
+                                    {t("變更密碼")}
+                                </button>
+                            }
+                        })}
+                    {source
+                        .asks_password()
+                        .then(|| {
+                            view! {
+                                <button class="menu-item" role="menuitem" on:click=move |_| show(mfa)>
+                                    <Icon name="shield" />
+                                    {t("兩階段驗證")}
+                                </button>
+                            }
+                        })}
                     {can(Permission::Ai)
                         .then(|| {
                             view! {
