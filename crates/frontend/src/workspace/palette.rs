@@ -95,6 +95,8 @@ pub fn Palette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
     let scope = StoredValue::new(search_scope(ws));
     // 每次輸入遞增，回應回來時序號不符就丟棄
     let ticket = StoredValue::new(0u32);
+    let searching = StoredValue::new(false);
+    let enter_waiting = StoredValue::new(false);
     let input = NodeRef::<leptos::html::Input>::new();
 
     Effect::new(move |_| {
@@ -103,58 +105,13 @@ pub fn Palette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
         }
     });
 
-    Effect::new(move |_| {
-        let query = text.get().trim().to_owned();
-        selected.set(0);
-        let serial = ticket.get_value() + 1;
-        ticket.set_value(serial);
-        let Some((link, db)) = scope.get_value() else { return };
-        if query.is_empty() || query.chars().count() > 100 {
-            objects.set(Vec::new());
-            return;
-        }
-        let url =
-            format!("/api/links/{}/db/{}/search?q={}&limit=20", api::enc(&link.id), api::enc(&db), api::enc(&query));
-        spawn_local(async move {
-            let found = api::get::<SearchResult>(&url).await.map(|r| r.items).unwrap_or_default();
-            if ticket.try_get_value() != Some(serial) {
-                return;
-            }
-            let items = found
-                .into_iter()
-                .map(|item| {
-                    let name = if item.kind == "schema" {
-                        item.name.clone()
-                    } else {
-                        format!("{}.{}", item.schema, item.name)
-                    };
-                    let target = ObjectRef {
-                        link_id: link.id.clone(),
-                        link_name: link.name.clone(),
-                        db: db.clone(),
-                        kind: item.kind.clone(),
-                        oid: item.oid,
-                        name: name.clone(),
-                    };
-                    command(
-                        item.kind.clone(),
-                        name,
-                        format!("{} · {} @ {}", kind_label(&item.kind), db, link.name),
-                        Action::Object(target),
-                    )
-                })
-                .collect();
-            objects.set(items);
-        });
-    });
-
     // 符合文字的指令在前，資料庫物件在後
-    let items = move || {
+    let matching = move || {
         let query = text.get().trim().to_lowercase();
-        let mut list: Vec<Item> = commands(ws)
-            .into_iter()
-            .filter(|item| query.is_empty() || item.label.to_lowercase().contains(&query))
-            .collect();
+        commands(ws).into_iter().filter(|item| query.is_empty() || item.label.to_lowercase().contains(&query)).collect::<Vec<_>>()
+    };
+    let items = move || {
+        let mut list = matching();
         list.extend(objects.get());
         list
     };
@@ -185,6 +142,58 @@ pub fn Palette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
         }
     };
 
+    Effect::new(move |_| {
+        let query = text.get().trim().to_owned();
+        selected.set(0);
+        let serial = ticket.get_value() + 1;
+        ticket.set_value(serial);
+        enter_waiting.set_value(false);
+        searching.set_value(false);
+        let Some((link, db)) = scope.get_value() else { return };
+        if query.is_empty() || query.chars().count() > 100 {
+            objects.set(Vec::new());
+            return;
+        }
+        let url =
+            format!("/api/links/{}/db/{}/search?q={}&limit=20", api::enc(&link.id), api::enc(&db), api::enc(&query));
+        searching.set_value(true);
+        spawn_local(async move {
+            let found = api::get::<SearchResult>(&url).await.map(|r| r.items).unwrap_or_default();
+            if ticket.try_get_value() != Some(serial) {
+                return;
+            }
+            let items = found
+                .into_iter()
+                .map(|item| {
+                    let name = if item.kind == "schema" {
+                        item.name.clone()
+                    } else {
+                        format!("{}.{}", item.schema, item.name)
+                    };
+                    let target = ObjectRef {
+                        link_id: link.id.clone(),
+                        link_name: link.name.clone(),
+                        db: db.clone(),
+                        kind: item.kind.clone(),
+                        oid: item.oid,
+                        name: name.clone(),
+                    };
+                    command(
+                        item.kind.clone(),
+                        name,
+                        format!("{} · {} @ {}", kind_label(&item.kind), db, link.name),
+                        Action::Object(target),
+                    )
+                })
+                .collect();
+            objects.set(items);
+            searching.set_value(false);
+            if enter_waiting.get_value() {
+                run(0);
+            }
+        });
+    });
+
     let on_key = move |ev: leptos::ev::KeyboardEvent| {
         let count = untrack(items).len();
         match ev.key().as_str() {
@@ -198,7 +207,13 @@ pub fn Palette(#[prop(into)] on_close: Callback<()>) -> impl IntoView {
             }
             "Enter" => {
                 ev.prevent_default();
-                run(selected.get_untracked());
+                let index = selected.get_untracked();
+                // 畫面上還是上一次搜尋的物件，等這次的結果回來再開
+                if index == 0 && searching.get_value() && untrack(matching).is_empty() {
+                    enter_waiting.set_value(true);
+                } else {
+                    run(index);
+                }
             }
             "Escape" => {
                 ev.prevent_default();
