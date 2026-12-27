@@ -15,6 +15,7 @@ pub mod monitor;
 pub mod ops;
 pub mod overview;
 pub mod passfile;
+pub mod pgagent;
 pub mod pgd;
 pub mod pool;
 pub mod query;
@@ -24,6 +25,7 @@ pub mod sqlscan;
 pub mod stats;
 pub mod settings;
 pub mod structure;
+pub mod timetable;
 pub mod transfer;
 pub mod tls;
 

@@ -121,6 +121,16 @@ fn rule(method: &Method, route: &str) -> Option<Rule> {
         ("POST", "/cloud/accounts/{id}/import" | "/cloud/accounts/{id}/deploy") => Needs(Cloud),
         ("POST", "/cloud/accounts/{id}/allow-ip") => Needs(Cloud),
 
+        ("GET", "/links/{lid}/db/{db}/scheduler") => Login,
+        ("GET", "/links/{lid}/db/{db}/agent/jobs" | "/links/{lid}/db/{db}/agent/jobs/{id}") => Login,
+        ("GET", "/links/{lid}/db/{db}/agent/jobs/{id}/runs") => Login,
+        ("POST", "/links/{lid}/db/{db}/agent/jobs" | "/links/{lid}/db/{db}/agent/jobs/{id}/run") => Needs(JobsSchedule),
+        ("PUT" | "DELETE", "/links/{lid}/db/{db}/agent/jobs/{id}") => Needs(JobsSchedule),
+        ("GET", "/links/{lid}/db/{db}/timetable/chains" | "/links/{lid}/db/{db}/timetable/chains/{id}/runs") => Login,
+        ("POST", "/links/{lid}/db/{db}/timetable/chains") => Needs(JobsSchedule),
+        ("DELETE", "/links/{lid}/db/{db}/timetable/chains/{id}") => Needs(JobsSchedule),
+        ("POST", "/links/{lid}/db/{db}/timetable/chains/{id}/{action}") => Needs(JobsSchedule),
+
         // EDB 專屬功能只讀取與產生語句
         ("POST", "/links/{lid}/edb/statement") => Login,
         ("GET", "/links/{lid}/db/{db}/packages/{oid}/members") => Login,

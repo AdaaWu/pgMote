@@ -43,6 +43,7 @@ mod permissions;
 mod preferences;
 mod proxy_auth;
 mod roles;
+mod scheduler;
 mod server_ops;
 mod settings;
 mod shares;
@@ -199,6 +200,18 @@ fn app(state: AppState) -> Router {
         .route("/cloud/my-ip", get(cloud::api::my_ip))
         .route("/links/{lid}/edb/statement", post(edb::statement))
         .route("/links/{lid}/db/{db}/packages/{oid}/members", get(edb::members))
+        .route("/links/{lid}/db/{db}/scheduler", get(scheduler::status))
+        .route("/links/{lid}/db/{db}/agent/jobs", get(scheduler::jobs).post(scheduler::create_job))
+        .route(
+            "/links/{lid}/db/{db}/agent/jobs/{id}",
+            get(scheduler::job).put(scheduler::update_job).delete(scheduler::delete_job),
+        )
+        .route("/links/{lid}/db/{db}/agent/jobs/{id}/run", post(scheduler::run_job))
+        .route("/links/{lid}/db/{db}/agent/jobs/{id}/runs", get(scheduler::job_runs))
+        .route("/links/{lid}/db/{db}/timetable/chains", get(scheduler::chains).post(scheduler::create_chain))
+        .route("/links/{lid}/db/{db}/timetable/chains/{id}", delete(scheduler::delete_chain))
+        .route("/links/{lid}/db/{db}/timetable/chains/{id}/runs", get(scheduler::chain_runs))
+        .route("/links/{lid}/db/{db}/timetable/chains/{id}/{action}", post(scheduler::control_chain))
         .route("/links/{lid}/db/{db}/dbms-scheduler/status", get(edb::scheduler_status))
         .route("/links/{lid}/db/{db}/dbms-scheduler", get(edb::scheduler))
         .route("/links/{lid}/db/{db}/dbms-scheduler/runs", get(edb::scheduler_runs))

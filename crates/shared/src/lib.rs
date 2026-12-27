@@ -306,10 +306,12 @@ pub enum Permission {
     Ai,
     #[serde(rename = "cloud")]
     Cloud,
+    #[serde(rename = "jobs.schedule")]
+    JobsSchedule,
 }
 
 impl Permission {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::UsersManage,
         Self::AuditView,
         Self::ConnectionsManage,
@@ -323,6 +325,7 @@ impl Permission {
         Self::Debugger,
         Self::Ai,
         Self::Cloud,
+        Self::JobsSchedule,
     ];
 
     /// 畫面上的說明
@@ -341,6 +344,7 @@ impl Permission {
             Self::Debugger => "使用預存程序除錯器",
             Self::Ai => "使用 AI 功能",
             Self::Cloud => "管理自己的雲端資料庫，部署會產生費用",
+            Self::JobsSchedule => "建立與修改排程工作",
         }
     }
 }
@@ -3579,4 +3583,213 @@ pub struct CloudAllow {
     pub region: String,
     pub instance: String,
     pub cidr: String,
+}
+
+/// 這個資料庫裝了哪些排程器；沒裝的是空的
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SchedulerStatus {
+    pub pgagent: Option<PgAgentInfo>,
+    pub timetable: Option<TimetableInfo>,
+    /// 伺服器的時區，排程照這個時區執行
+    pub time_zone: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PgAgentInfo {
+    pub version: Option<String>,
+    /// 工作分類
+    pub classes: Vec<String>,
+    /// 執行中的 pgAgent 程式所在的主機
+    pub agents: Vec<String>,
+}
+
+/// 選到的時間；空的表示不限
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTimes {
+    pub minutes: Vec<u8>,
+    pub hours: Vec<u8>,
+    /// 0 是星期日
+    pub weekdays: Vec<u8>,
+    /// 1 到 31，32 是當月最後一天
+    pub monthdays: Vec<u8>,
+    pub months: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentJobItem {
+    pub id: i32,
+    pub name: String,
+    pub class: String,
+    pub enabled: bool,
+    pub running: bool,
+    pub last_run: Option<String>,
+    pub next_run: Option<String>,
+    /// r 執行中、s 成功、f 失敗、i 沒有步驟、d 中斷
+    pub last_status: Option<String>,
+    /// 啟用中的排程
+    pub times: Vec<AgentTimes>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentStepKind {
+    Sql,
+    /// 在 pgAgent 所在的主機執行指令
+    Batch,
+}
+
+/// 步驟失敗時整個工作怎麼算
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentOnError {
+    Fail,
+    Success,
+    Ignore,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentStep {
+    /// 沒有編號的是新增的
+    pub id: Option<i32>,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub kind: AgentStepKind,
+    pub code: String,
+    /// SQL 步驟填資料庫名稱或連線字串其中一個
+    pub database: String,
+    pub connection: String,
+    pub on_error: AgentOnError,
+}
+
+/// 不執行的日期與時間；空的一邊表示不限
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentException {
+    pub date: Option<String>,
+    pub time: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSchedule {
+    /// 沒有編號的是新增的
+    pub id: Option<i32>,
+    pub name: String,
+    pub description: String,
+    pub enabled: bool,
+    pub start: String,
+    pub end: Option<String>,
+    pub times: AgentTimes,
+    pub exceptions: Vec<AgentException>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentJob {
+    pub name: String,
+    pub class: String,
+    pub description: String,
+    /// 指定由哪台主機的 pgAgent 執行；空白不限
+    pub host: String,
+    pub enabled: bool,
+    pub steps: Vec<AgentStep>,
+    pub schedules: Vec<AgentSchedule>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentJobCreated {
+    pub id: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentRun {
+    pub status: String,
+    pub start: String,
+    pub duration_ms: Option<i64>,
+    pub steps: Vec<AgentStepRun>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentStepRun {
+    pub name: String,
+    pub status: String,
+    /// 批次步驟的結束碼，或 SQL 影響的列數
+    pub result: Option<i32>,
+    pub start: String,
+    pub duration_ms: Option<i64>,
+    pub output: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TimetableInfo {
+    /// 連線中的 pg_timetable 程式名稱
+    pub workers: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TimetableChain {
+    pub id: i64,
+    pub name: String,
+    /// cron 字串；空的是每分鐘
+    pub schedule: Option<String>,
+    pub live: bool,
+    pub client_name: Option<String>,
+    pub max_instances: Option<i32>,
+    pub self_destruct: bool,
+    pub exclusive: bool,
+    pub running: bool,
+    pub last_run: Option<String>,
+    pub last_code: Option<i32>,
+    pub tasks: Vec<TimetableTask>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TimetableTask {
+    pub name: Option<String>,
+    pub kind: String,
+    pub command: String,
+    pub parameters: Option<String>,
+    pub ignore_error: bool,
+    pub live: bool,
+    pub run_as: Option<String>,
+    /// 在別台資料庫執行；連線字串可能有密碼，不回傳
+    pub remote: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimetableKind {
+    Sql,
+    /// 在 pg_timetable 所在的主機執行程式
+    Program,
+}
+
+/// 建立只有一個步驟的工作
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TimetableCreate {
+    pub name: String,
+    pub schedule: String,
+    pub kind: TimetableKind,
+    pub command: String,
+    /// 程式的參數，一個一項
+    pub arguments: Vec<String>,
+    pub live: bool,
+    pub client_name: Option<String>,
+    pub max_instances: Option<i32>,
+    pub self_destruct: bool,
+    pub ignore_errors: bool,
+    pub exclusive: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TimetableCreated {
+    pub id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TimetableRun {
+    pub task: Option<String>,
+    pub command: Option<String>,
+    pub start: Option<String>,
+    pub duration_ms: Option<i64>,
+    pub code: Option<i32>,
+    pub output: Option<String>,
 }
