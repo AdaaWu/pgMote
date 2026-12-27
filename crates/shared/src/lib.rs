@@ -165,10 +165,12 @@ pub enum Permission {
     Terminal,
     #[serde(rename = "debugger")]
     Debugger,
+    #[serde(rename = "ai")]
+    Ai,
 }
 
 impl Permission {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::UsersManage,
         Self::AuditView,
         Self::ConnectionsManage,
@@ -180,6 +182,7 @@ impl Permission {
         Self::Files,
         Self::Terminal,
         Self::Debugger,
+        Self::Ai,
     ];
 
     /// 畫面上的說明
@@ -196,6 +199,7 @@ impl Permission {
             Self::Files => "使用伺服器上的檔案空間",
             Self::Terminal => "使用網頁版 psql",
             Self::Debugger => "使用預存程序除錯器",
+            Self::Ai => "使用 AI 功能",
         }
     }
 }
@@ -3185,4 +3189,95 @@ pub struct PgdReplication {
     pub raft: Vec<PgdRaft>,
     /// 其他節點沒有回應，Raft 只有這個節點看到的狀態
     pub raft_partial: bool,
+}
+
+/// AI 設定；金鑰不會讀回
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiSettings {
+    /// 設定檔的開關
+    pub enabled: bool,
+    /// 已經有金鑰
+    pub configured: bool,
+    pub model: String,
+    pub base_url: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct AiSettingsUpdate {
+    /// 空值代表不變，空字串代表刪除
+    pub api_key: Option<String>,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiSqlRequest {
+    pub question: String,
+    pub schemas: Vec<String>,
+    /// 回答用的語系
+    pub language: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiSqlAnswer {
+    /// 答不出來時為空，原因在說明裡
+    pub sql: Option<String>,
+    pub explanation: String,
+    pub tables_sent: u32,
+    pub tables_total: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiRunRequest {
+    pub sql: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiRunResult {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<Option<String>>>,
+    pub truncated: bool,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiExplainRequest {
+    pub sql: String,
+    /// 執行計畫的 JSON 原文
+    pub plan: String,
+    pub language: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiReportKind {
+    Security,
+    Performance,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiReportRequest {
+    pub kind: AiReportKind,
+    pub language: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiReport {
+    pub summary: String,
+    pub findings: Vec<AiFinding>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiSeverity {
+    High,
+    Medium,
+    Low,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiFinding {
+    pub severity: AiSeverity,
+    pub title: String,
+    pub detail: String,
+    pub sql: Option<String>,
 }

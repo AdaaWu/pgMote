@@ -109,6 +109,11 @@ fn rule(method: &Method, route: &str) -> Option<Rule> {
         ("POST", "/links/{lid}/server/replay" | "/links/{lid}/server/password") => Needs(ServerOps),
         ("POST", "/links/{lid}/settings/preview" | "/links/{lid}/settings/apply") => Needs(ServerOps),
 
+        ("GET", "/ai/settings") => Needs(Ai),
+        ("PUT", "/ai/settings") => Needs(UsersManage),
+        ("POST", "/links/{lid}/db/{db}/ai/sql" | "/links/{lid}/db/{db}/ai/run") => Needs(Ai),
+        ("POST", "/links/{lid}/db/{db}/ai/explain" | "/links/{lid}/db/{db}/ai/report") => Needs(Ai),
+
         // EDB 專屬功能只讀取與產生語句
         ("POST", "/links/{lid}/edb/statement") => Login,
         ("GET", "/links/{lid}/db/{db}/packages/{oid}/members") => Login,

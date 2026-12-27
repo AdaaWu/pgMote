@@ -270,6 +270,14 @@ CREATE TABLE recovery_codes (
     PRIMARY KEY (user_id, code_hash)
 );
 ",
+    // AI 設定，整台一份
+    "
+CREATE TABLE ai_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    model TEXT NOT NULL,
+    key_enc BLOB
+);
+",
 ];
 
 /// 單一連線加互斥鎖，在阻塞執行緒池執行

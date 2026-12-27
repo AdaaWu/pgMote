@@ -1,6 +1,7 @@
 //! HTTP 伺服器、登入、本地儲存與靜態資源
 
 mod accounts;
+mod ai;
 mod assets;
 mod audit;
 mod auth;
@@ -166,6 +167,11 @@ fn app(state: AppState) -> Router {
         .route("/links/{lid}/restore", post(backup::restore))
         .route("/jobs/{id}", get(jobs::detail).delete(jobs::remove))
         .route("/jobs/{id}/cancel", post(jobs::cancel))
+        .route("/ai/settings", get(ai::api::settings).put(ai::api::save_settings))
+        .route("/links/{lid}/db/{db}/ai/sql", post(ai::api::sql))
+        .route("/links/{lid}/db/{db}/ai/run", post(ai::api::run))
+        .route("/links/{lid}/db/{db}/ai/explain", post(ai::api::explain))
+        .route("/links/{lid}/db/{db}/ai/report", post(ai::api::report))
         .route("/links/{lid}/edb/statement", post(edb::statement))
         .route("/links/{lid}/db/{db}/packages/{oid}/members", get(edb::members))
         .route("/links/{lid}/db/{db}/dbms-scheduler/status", get(edb::scheduler_status))

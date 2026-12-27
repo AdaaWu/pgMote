@@ -37,8 +37,10 @@ pgmote-ops = { version = "0.1.0", path = "../pg-ops" }
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 russh = { version = "0.66.1", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption"] }
 russh-sftp = "4.0.0"
+hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "ring", "tls12", "webpki-tokio"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["client-legacy", "http1", "tokio"] }
+http-body-util = "0.1.5"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
-http-body-util = "0.1"
 serde_json.workspace = true

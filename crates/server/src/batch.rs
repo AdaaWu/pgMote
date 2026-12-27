@@ -30,7 +30,7 @@ const AT_ONCE: usize = 5;
 const LIMITS: Limits = Limits { rows: 100, cell_bytes: 4096 };
 
 /// 結束或中途離開時取消還在跑的查詢
-struct CancelOnDrop(Canceller);
+pub struct CancelOnDrop(pub Canceller);
 
 impl Drop for CancelOnDrop {
     fn drop(&mut self) {

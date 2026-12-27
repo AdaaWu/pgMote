@@ -8,13 +8,14 @@ use crate::clock;
 /// 首次設定與 reset-admin 使用的帳號名稱
 pub const ADMIN: &str = "admin";
 
-const DEVELOPER: [Permission; 6] = [
+const DEVELOPER: [Permission; 7] = [
     Permission::ConnectionsManage,
     Permission::ConnectionsShare,
     Permission::Backup,
     Permission::Files,
     Permission::Terminal,
     Permission::Debugger,
+    Permission::Ai,
 ];
 
 /// 驗證登入需要的帳號資料
@@ -97,6 +98,7 @@ pub fn clear_secrets(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute("UPDATE shared_credentials SET password_enc = NULL", [])?;
     // 留下 SSH 設定只清憑證；整筆刪掉的話，走通道的連線會改成直接連
     conn.execute("UPDATE ssh_profiles SET secret_enc = x''", [])?;
+    conn.execute("UPDATE ai_settings SET key_enc = NULL", [])?;
     conn.execute("DELETE FROM user_mfa WHERE method = 'totp'", [])?;
     conn.execute("DELETE FROM recovery_codes WHERE user_id NOT IN (SELECT user_id FROM user_mfa)", [])?;
     Ok(())

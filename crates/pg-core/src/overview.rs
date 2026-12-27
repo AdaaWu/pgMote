@@ -79,7 +79,7 @@ async fn tables(client: &Client, exact: bool) -> Result<Vec<TableStat>, Error> {
     Ok(client.query(&sql, &[]).await?.iter().map(stat_of).collect())
 }
 
-async fn findings(client: &Client) -> Result<Vec<Finding>, Error> {
+pub async fn findings(client: &Client) -> Result<Vec<Finding>, Error> {
     let sql = format!(
         "(SELECT 'invalid_index', 'index', i.indexrelid,
                  pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname), ''

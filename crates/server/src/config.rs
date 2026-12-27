@@ -40,6 +40,10 @@ pub struct Config {
     pub files_quota: u64,
     /// 每個帳號都要啟用兩階段驗證
     pub require_mfa: bool,
+    /// AI 功能開關，預設關閉
+    pub ai_enabled: bool,
+    /// AI 服務的位址，結尾沒有斜線
+    pub ai_base_url: String,
 }
 
 #[derive(Deserialize)]
@@ -59,6 +63,20 @@ struct RawConfig {
     terminal: RawTerminal,
     files: RawFiles,
     auth: RawAuth,
+    ai: RawAi,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct RawAi {
+    enabled: bool,
+    base_url: String,
+}
+
+impl Default for RawAi {
+    fn default() -> Self {
+        Self { enabled: false, base_url: "https://api.anthropic.com".into() }
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -116,6 +134,7 @@ impl Default for RawConfig {
             terminal: RawTerminal::default(),
             files: RawFiles::default(),
             auth: RawAuth::default(),
+            ai: RawAi::default(),
         }
     }
 }
@@ -161,6 +180,20 @@ fn parse_size(key: &str, text: &str) -> Result<usize, String> {
         return Err(format!("{key} 必須是正數"));
     }
     Ok(value)
+}
+
+/// 外部服務的位址：只收 https，本機位址可以用 http
+fn service_url(key: &str, text: &str) -> Result<String, String> {
+    let text = text.trim().trim_end_matches('/');
+    let uri = text.parse::<axum::http::Uri>().map_err(|_| format!("{key} 不是合法的網址：{text:?}"))?;
+    let host = uri.host().unwrap_or_default().trim_matches(['[', ']']);
+    let local = host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    let plain = uri.authority().is_some_and(|a| !a.as_str().contains('@')) && uri.query().is_none();
+    match uri.scheme_str() {
+        Some("https") if plain => Ok(text.to_owned()),
+        Some("http") if plain && local => Ok(text.to_owned()),
+        _ => Err(format!("{key} 必須是 https 開頭的網址，不含帳號與參數；只有本機位址可以用 http")),
+    }
 }
 
 impl Config {
@@ -222,6 +255,8 @@ impl Config {
             terminal_enabled: raw.terminal.enabled,
             files_quota: parse_size("files.quota", &raw.files.quota)? as u64,
             require_mfa: raw.auth.require_mfa,
+            ai_enabled: raw.ai.enabled,
+            ai_base_url: service_url("ai.base_url", &raw.ai.base_url)?,
         })
     }
 
