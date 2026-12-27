@@ -4675,3 +4675,12 @@ tr.dimmed td {
   overflow-wrap: anywhere;
   white-space: normal;
 }
+
+/* 開不了 SQL 分頁的原因 */
+.tab-refused {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 0 16px;
+}

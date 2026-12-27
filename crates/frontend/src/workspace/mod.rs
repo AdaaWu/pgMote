@@ -30,7 +30,7 @@ use leptos::{ev, prelude::*, task::spawn_local};
 use pgmote_shared::{ApiError, ConnectionInfo, GroupInfo, Items, LinkInfo, OpenTabRequest, Permission, TabInfo};
 use serde::{Deserialize, Serialize};
 
-use crate::{api, ctx::can, icons::{Icon, KindIcon}};
+use crate::{api, ctx::can, icons::{Icon, KindIcon}, ui::ErrorBox};
 
 pub use conn_dialog::place;
 pub use conn_list::mark;
@@ -136,6 +136,8 @@ pub struct Ws {
     pub groups: RwSignal<Vec<GroupInfo>>,
     pub links: RwSignal<Vec<LinkInfo>>,
     pub error: RwSignal<Option<ApiError>>,
+    /// 開不了 SQL 分頁的原因，顯示在分頁列下方
+    refused: RwSignal<Option<ApiError>>,
     pub tabs: RwSignal<Vec<Tab>>,
     /// None 表示總覽
     pub active: RwSignal<Option<u32>>,
@@ -163,6 +165,7 @@ impl Ws {
             groups: RwSignal::new(Vec::new()),
             links: RwSignal::new(Vec::new()),
             error: RwSignal::new(None),
+            refused: RwSignal::new(None),
             tabs: RwSignal::new(Vec::new()),
             active: RwSignal::new(None),
             command: RwSignal::new(None),
@@ -346,9 +349,10 @@ impl Ws {
             let url = format!("/api/links/{}/tabs", api::enc(&link.id));
             match api::post::<_, TabInfo>(&url, &OpenTabRequest { database }).await {
                 Ok(info) => {
+                    self.refused.set(None);
                     self.sql_tab(info, link.name, text);
                 }
-                Err(e) => self.error.set(Some(e)),
+                Err(e) => self.refused.set(Some(e)),
             }
         });
     }
@@ -459,6 +463,7 @@ impl Ws {
                 layout::drop_draft(&sql.tab_id);
             });
         }
+        self.refused.set(None);
         self.tabs.update(|tabs| {
             tabs.remove(index);
         });
@@ -591,6 +596,14 @@ pub fn Workspace() -> impl IntoView {
             <sidebar::Sidebar />
             <main class="main-area">
                 <TabBar />
+                <Show when=move || ws.refused.with(Option::is_some)>
+                    <div class="tab-refused">
+                        <ErrorBox error=ws.refused />
+                        <button class="icon-btn" aria-label=t("關閉") on:click=move |_| ws.refused.set(None)>
+                            <Icon name="close" />
+                        </button>
+                    </div>
+                </Show>
                 <div class="tab-panes">
                     <div class="tab-pane" class:hidden=move || ws.active.get().is_some()>
                         <overview::Overview />
