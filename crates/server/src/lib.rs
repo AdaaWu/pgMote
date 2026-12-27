@@ -17,6 +17,7 @@ mod connections;
 mod create;
 mod crypto;
 mod data;
+mod db;
 mod ddl_ops;
 mod edb;
 mod erd;

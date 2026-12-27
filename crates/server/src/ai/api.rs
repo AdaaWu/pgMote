@@ -13,7 +13,6 @@ use pgmote_shared::{
     AiExplainRequest, AiReport, AiReportKind, AiReportRequest, AiRunRequest, AiRunResult, AiSettings, AiSettingsUpdate,
     AiSqlAnswer, AiSqlRequest,
 };
-use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
@@ -21,6 +20,7 @@ use zeroize::Zeroizing;
 
 use super::client::{Ask, ask};
 use crate::{
+    db::{self, Connection, Optional, params},
     assets, audit,
     auth::{Actor, Owner},
     batch::CancelOnDrop,
@@ -66,7 +66,7 @@ struct Saved {
     key_enc: Option<Vec<u8>>,
 }
 
-fn read(conn: &Connection) -> rusqlite::Result<Saved> {
+fn read(conn: &Connection) -> db::Result<Saved> {
     let saved = conn
         .query_row("SELECT model, key_enc FROM ai_settings WHERE id = 1", [], |row| {
             Ok(Saved { model: row.get(0)?, key_enc: row.get(1)? })
@@ -129,7 +129,7 @@ pub async fn save_settings(
             conn.execute(
                 "INSERT INTO ai_settings (id, model, key_enc) VALUES (1, ?1, ?2)
                  ON CONFLICT (id) DO UPDATE SET model = excluded.model,
-                     key_enc = CASE WHEN ?3 THEN key_enc ELSE excluded.key_enc END",
+                     key_enc = CASE WHEN ?3 = 1 THEN ai_settings.key_enc ELSE excluded.key_enc END",
                 params![model, sealed, keep],
             )
         })

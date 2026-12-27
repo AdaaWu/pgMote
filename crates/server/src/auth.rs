@@ -18,11 +18,11 @@ use pgmote_shared::{
     AuthProvider, AuthSource, AuthStage, AuthState, CurrentUser, Empty, Items, LoginRequest, MailSent, MfaLogin,
     MfaMethod, PasswordChangeRequest, Permission, SetupRequest,
 };
-use rusqlite::params;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use crate::{
+    db::params,
     accounts, audit, clock,
     config::Config,
     crypto::{self, Key},
@@ -744,15 +744,12 @@ pub async fn setup(
     let account = state
         .store
         .call(move |conn| {
-            conn.execute(
+            let set = conn.execute(
                 "UPDATE users SET password_hash = ?1, kdf_salt = ?2, wrapped_dek = ?3, password_changed_at = ?4
                  WHERE username = ?5 AND password_hash IS NULL",
                 params![new.hash, new.salt, new.wrapped_dek, clock::now(), accounts::ADMIN],
             )?;
-            match conn.changes() {
-                0 => Ok(None),
-                _ => accounts::by_name(conn, accounts::ADMIN),
-            }
+            if set == 0 { Ok(None) } else { accounts::by_name(conn, accounts::ADMIN) }
         })
         .await?
         .ok_or_else(|| ApiErr::conflict("管理員已經設定過"))?;

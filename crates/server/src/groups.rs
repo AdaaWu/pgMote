@@ -6,9 +6,9 @@ use axum::{
     http::StatusCode,
 };
 use pgmote_shared::{GroupInfo, GroupWrite, IdResponse, Items};
-use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
+    db::{self, Connection, Optional, params},
     auth::Account,
     error::{ApiErr, ApiJson, ApiResult, Fields},
     state::AppState,
@@ -28,27 +28,27 @@ fn name_taken() -> ApiErr {
 }
 
 /// 這個分組是不是自己的
-pub fn is_mine(conn: &Connection, user: i64, id: i64) -> rusqlite::Result<bool> {
+pub fn is_mine(conn: &Connection, user: i64, id: i64) -> db::Result<bool> {
     conn.query_row("SELECT EXISTS (SELECT 1 FROM connection_groups WHERE id = ?1 AND user_id = ?2)", [id, user], |row| {
         row.get(0)
     })
 }
 
 /// 依名稱找分組，沒有就建立
-pub fn find_or_create(conn: &Connection, user: i64, name: &str) -> rusqlite::Result<i64> {
+pub fn find_or_create(conn: &Connection, user: i64, name: &str) -> db::Result<i64> {
     conn.execute(
-        "INSERT INTO connection_groups (user_id, name) VALUES (?1, ?2) ON CONFLICT (user_id, name) DO NOTHING",
+        "INSERT INTO connection_groups (user_id, name) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
         params![user, name],
     )?;
-    conn.query_row("SELECT id FROM connection_groups WHERE user_id = ?1 AND name = ?2", params![user, name], |row| {
-        row.get(0)
-    })
+    let sql = "SELECT id FROM connection_groups WHERE user_id = ?1 AND lower(name) = ?2";
+    conn.query_row(sql, params![user, name.to_ascii_lowercase()], |row| row.get(0))
 }
 
 /// 自己的全部分組
-pub fn all(conn: &Connection, user: i64) -> rusqlite::Result<Vec<GroupInfo>> {
-    let mut statement = conn.prepare("SELECT id, name FROM connection_groups WHERE user_id = ?1 ORDER BY name")?;
-    statement.query_map([user], |row| Ok(GroupInfo { id: row.get(0)?, name: row.get(1)? }))?.collect()
+pub fn all(conn: &Connection, user: i64) -> db::Result<Vec<GroupInfo>> {
+    conn.query_map("SELECT id, name FROM connection_groups WHERE user_id = ?1 ORDER BY lower(name)", [user], |row| {
+        Ok(GroupInfo { id: row.get(0)?, name: row.get(1)? })
+    })
 }
 
 pub async fn list(
@@ -69,11 +69,12 @@ pub async fn create(
     let id = state
         .store
         .call(move |conn| {
-            let added = conn.execute(
-                "INSERT INTO connection_groups (user_id, name) VALUES (?1, ?2) ON CONFLICT (user_id, name) DO NOTHING",
+            conn.query_row(
+                "INSERT INTO connection_groups (user_id, name) VALUES (?1, ?2) ON CONFLICT DO NOTHING RETURNING id",
                 params![account.id, stored],
-            )?;
-            Ok((added > 0).then(|| conn.last_insert_rowid()))
+                |row| row.get(0),
+            )
+            .optional()
         })
         .await?
         .ok_or_else(name_taken)?;
@@ -96,9 +97,9 @@ pub async fn update(
             }
             let taken = conn
                 .query_row(
-                    "SELECT id FROM connection_groups WHERE user_id = ?1 AND name = ?2 AND id <> ?3",
-                    params![account.id, stored, id],
-                    |row| row.get::<_, i64>(0),
+                    "SELECT id FROM connection_groups WHERE user_id = ?1 AND lower(name) = ?2 AND id <> ?3",
+                    params![account.id, stored.to_ascii_lowercase(), id],
+                    |row| row.get::<i64>(0),
                 )
                 .optional()?;
             if taken.is_some() {

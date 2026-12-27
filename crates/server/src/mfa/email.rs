@@ -2,11 +2,11 @@
 
 use axum::{Extension, Json, extract::State, http::StatusCode};
 use pgmote_shared::{MailSent, MfaCode, MfaEmail, MfaMethod, RecoveryCodes};
-use rusqlite::OptionalExtension;
 use subtle::ConstantTimeEq;
 
 use super::{already_enabled, enable, enabled, invalid_code, secret_aad, setup_expired};
 use crate::{
+    db::Optional,
     auth::{self, Account, Actor},
     config::smtp::Smtp,
     crypto::{self, Key},
@@ -58,7 +58,7 @@ pub async fn address(state: &AppState, user: i64, dek: &Key) -> ApiResult<Option
         .store
         .call(move |conn| {
             let sql = "SELECT secret_enc FROM user_mfa WHERE user_id = ?1 AND method = 'email'";
-            conn.query_row(sql, [user], |row| row.get::<_, Vec<u8>>(0)).optional()
+            conn.query_row(sql, [user], |row| row.get::<Vec<u8>>(0)).optional()
         })
         .await?;
     let Some(sealed) = sealed else { return Ok(None) };

@@ -16,7 +16,6 @@ use pgmote_shared::{
     CloudInstance, CloudIp, CloudOptions, CloudProvider, ConnectionExtra, ConnectionInfo, ConnectionInput,
     ConnectionMeta, Empty, Items, Permission,
 };
-use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 use tokio::sync::Notify;
 use zeroize::Zeroizing;
@@ -26,6 +25,7 @@ use super::{
     net::{Cidr, Fault, Net, is_region},
 };
 use crate::{
+    db::{self, Optional, params},
     audit,
     auth::{Account, Actor, Owner},
     clock, connections, crypto,
@@ -68,7 +68,7 @@ async fn open(state: &AppState, account: &Account, id: i64) -> ApiResult<Opened>
         .store
         .call(move |conn| {
             conn.query_row("SELECT name, credentials_enc FROM cloud_accounts WHERE id = ?1 AND user_id = ?2", [id, user], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+                Ok((row.get::<String>(0)?, row.get::<Vec<u8>>(1)?))
             })
             .optional()
         })
@@ -87,14 +87,13 @@ pub async fn accounts(
     let items = state
         .store
         .call(move |conn| {
-            let sql = "SELECT id, provider, name, identity, created_at FROM cloud_accounts WHERE user_id = ?1 ORDER BY name";
-            let mut statement = conn.prepare(sql)?;
-            let rows = statement.query_map([user], |row| {
-                let code = row.get::<_, String>(1)?;
+            let sql = "SELECT id, provider, name, identity, created_at FROM cloud_accounts WHERE user_id = ?1 ORDER BY lower(name)";
+            let rows: Vec<_> = conn.query_map(sql, [user], |row| {
+                let code = row.get::<String>(1)?;
                 let (id, name, identity, created_at) = (row.get(0)?, row.get(2)?, row.get(3)?, row.get(4)?);
                 Ok(provider_of(&code).map(|provider| CloudAccount { id, provider, name, identity, created_at }))
             })?;
-            rows.filter_map(Result::transpose).collect::<rusqlite::Result<Vec<_>>>()
+            Ok(rows.into_iter().flatten().collect::<Vec<_>>())
         })
         .await?;
     Ok(Json(Items { items }))
@@ -130,15 +129,18 @@ pub async fn add_account(
     let id = state
         .store
         .call(move |conn| {
-            conn.execute(
+            conn.query_row(
                 "INSERT INTO cloud_accounts (user_id, provider, name, identity, credentials_enc, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6) RETURNING id",
                 params![user, provider.code(), row.0, row.1, sealed, row.2],
-            )?;
-            Ok(conn.last_insert_rowid())
+                |row| row.get(0),
+            )
         })
         .await
-        .map_err(|error| if connections::is_unique_violation(&error) { ApiErr::conflict("已經有同名的雲端帳戶") } else { error.into() })?;
+        .map_err(|error| match error {
+            db::Error::Constraint(_) => ApiErr::conflict("已經有同名的雲端帳戶"),
+            other => other.into(),
+        })?;
     audit::record(&state, "cloud.account", true, who, None, Some(target)).await;
     Ok((StatusCode::CREATED, Json(CloudAccount { id, provider, name, identity, created_at })))
 }
@@ -156,7 +158,7 @@ pub async fn remove_account(
             conn.query_row(
                 "DELETE FROM cloud_accounts WHERE id = ?1 AND user_id = ?2 RETURNING provider || ' ' || name",
                 [id, user],
-                |row| row.get::<_, String>(0),
+                |row| row.get::<String>(0),
             )
             .optional()
         })

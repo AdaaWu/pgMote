@@ -9,11 +9,11 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use pgmote_shared::{CONNECTION_COLORS, ConnectionInfo, ConnectionInput, ImportNote, ImportReport, Permission};
-use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::{
+    db::params,
     audit,
     auth::{Account, Actor},
     connections::{self, Row},
@@ -362,7 +362,7 @@ pub async fn import(
                 let taken = tx.query_row(
                     "SELECT EXISTS (SELECT 1 FROM connections WHERE owner_user_id = ?1 AND name = ?2)",
                     params![owner, input.name],
-                    |row| row.get::<_, bool>(0),
+                    |row| row.get::<bool>(0),
                 )?;
                 if taken {
                     report.skipped.push(ImportNote { name: input.name, reason: "已經有同名的連線設定".into() });

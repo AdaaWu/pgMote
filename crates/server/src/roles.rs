@@ -6,9 +6,9 @@ use axum::{
     http::StatusCode,
 };
 use pgmote_shared::{IdResponse, Permission, PermissionLabel, RoleInfo, RoleList, RoleWrite};
-use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
+    db::{self, Connection, Optional, params},
     accounts, audit,
     auth::Actor,
     error::{ApiErr, ApiJson, ApiResult, Fields},
@@ -18,18 +18,18 @@ use crate::{
 const COLUMNS: &str =
     "r.id, r.name, r.builtin, r.permissions, (SELECT count(*) FROM users u WHERE u.role_id = r.id) FROM roles r";
 
-fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<RoleInfo> {
+fn read(row: &db::Row) -> db::Result<RoleInfo> {
     let builtin: Option<String> = row.get(2)?;
     Ok(RoleInfo {
         id: row.get(0)?,
         name: row.get(1)?,
-        permissions: accounts::permissions_of(builtin.as_deref(), &row.get::<_, String>(3)?),
+        permissions: accounts::permissions_of(builtin.as_deref(), &row.get::<String>(3)?),
         builtin: builtin.is_some(),
         user_count: row.get(4)?,
     })
 }
 
-fn find(conn: &Connection, id: i64) -> rusqlite::Result<Option<RoleInfo>> {
+fn find(conn: &Connection, id: i64) -> db::Result<Option<RoleInfo>> {
     conn.query_row(&format!("SELECT {COLUMNS} WHERE r.id = ?1"), [id], read).optional()
 }
 
@@ -56,8 +56,7 @@ pub async fn list(State(state): State<AppState>) -> ApiResult<Json<RoleList>> {
     let items = state
         .store
         .call(|conn| {
-            let mut statement = conn.prepare(&format!("SELECT {COLUMNS} ORDER BY r.builtin IS NULL, r.id"))?;
-            statement.query_map([], read)?.collect::<rusqlite::Result<Vec<_>>>()
+            conn.query_map::<_, Vec<_>>(&format!("SELECT {COLUMNS} ORDER BY r.builtin IS NULL, r.id"), [], read)
         })
         .await?;
     let permissions =
@@ -75,11 +74,12 @@ pub async fn create(
     let info = state
         .store
         .call(move |conn| {
-            let added = conn.execute(
-                "INSERT INTO roles (name, permissions) VALUES (?1, ?2) ON CONFLICT (name) DO NOTHING",
+            let id = conn.query_row(
+                "INSERT INTO roles (name, permissions) VALUES (?1, ?2) ON CONFLICT DO NOTHING RETURNING id",
                 params![name, permissions],
-            )?;
-            if added == 0 { Ok(None) } else { find(conn, conn.last_insert_rowid()) }
+                |row| row.get(0),
+            );
+            id.optional()?.map_or(Ok(None), |id| find(conn, id))
         })
         .await?
         .ok_or_else(name_taken)?;
@@ -103,19 +103,16 @@ pub async fn update(
                 return Ok(Err(builtin_role()));
             }
             let taken = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM roles WHERE name = ?1 AND id <> ?2)",
-                params![name, id],
-                |row| row.get::<_, bool>(0),
+                "SELECT EXISTS (SELECT 1 FROM roles WHERE lower(name) = ?1 AND id <> ?2)",
+                params![name.to_ascii_lowercase(), id],
+                |row| row.get::<bool>(0),
             )?;
             if taken {
                 return Ok(Err(name_taken()));
             }
             tx.execute("UPDATE roles SET name = ?1, permissions = ?2 WHERE id = ?3", params![name, permissions, id])?;
             let info = find(&tx, id)?.expect("剛更新的列一定存在");
-            let members = tx
-                .prepare("SELECT id FROM users WHERE role_id = ?1")?
-                .query_map([id], |row| row.get::<_, i64>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let members = tx.query_map::<i64, Vec<_>>("SELECT id FROM users WHERE role_id = ?1", [id], |row| row.get(0))?;
             tx.commit()?;
             Ok(Ok((info, members)))
         })

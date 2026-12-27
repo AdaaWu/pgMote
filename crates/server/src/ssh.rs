@@ -15,11 +15,11 @@ use russh::{
     keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key},
 };
 use russh_sftp::client::SftpSession;
-use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::{
+    db::{self, Connection, Optional, params},
     audit,
     auth::{Account, Actor},
     clock, connections,
@@ -123,7 +123,12 @@ struct Raw {
     tunnel: bool,
 }
 
-fn find(conn: &Connection, id: i64) -> rusqlite::Result<Option<Raw>> {
+/// 只清憑證，保留通道設定；整筆刪掉的話，走通道的連線會改成直接連
+pub fn clear_secret(conn: &Connection, id: i64) -> db::Result<usize> {
+    conn.execute("UPDATE ssh_profiles SET secret_enc = ?1 WHERE connection_id = ?2", params![Vec::<u8>::new(), id])
+}
+
+fn find(conn: &Connection, id: i64) -> db::Result<Option<Raw>> {
     conn.query_row(
         "SELECT host, port, username, auth, secret_enc, fingerprint, tunnel FROM ssh_profiles WHERE connection_id = ?1",
         [id],
@@ -296,7 +301,7 @@ pub async fn put(
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?9)
                  ON CONFLICT (connection_id) DO UPDATE SET
                     host = ?2, port = ?3, username = ?4, auth = ?5, secret_enc = ?6, updated_at = ?7, tunnel = ?9,
-                    fingerprint = CASE WHEN ?8 THEN fingerprint ELSE NULL END",
+                    fingerprint = CASE WHEN ?8 = 1 THEN ssh_profiles.fingerprint END",
                 params![id, host, port, username, auth, sealed, clock::now(), keep_fingerprint, tunnel],
             )?;
             Ok(Ok(()))

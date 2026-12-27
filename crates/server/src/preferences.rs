@@ -2,9 +2,9 @@
 
 use axum::{Extension, Json, extract::State};
 use pgmote_shared::Preferences;
-use rusqlite::{OptionalExtension, params};
 
 use crate::{
+    db::{self, Optional, params},
     assets,
     auth::Account,
     error::{ApiJson, ApiResult, Fields},
@@ -13,9 +13,9 @@ use crate::{
 
 pub const DEFAULT_ROW_LIMIT: i64 = 1000;
 
-pub fn read(conn: &rusqlite::Connection, user: i64) -> rusqlite::Result<Preferences> {
+pub fn read(conn: &db::Connection, user: i64) -> db::Result<Preferences> {
     let value = |key: &str| {
-        conn.query_row("SELECT value FROM preferences WHERE user_id = ?1 AND key = ?2", params![user, key], |row| row.get::<_, String>(0))
+        conn.query_row("SELECT value FROM preferences WHERE user_id = ?1 AND key = ?2", params![user, key], |row| row.get::<String>(0))
             .optional()
     };
     Ok(Preferences {

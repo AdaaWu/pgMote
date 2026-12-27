@@ -121,8 +121,8 @@ impl IntoResponse for ApiErr {
     }
 }
 
-impl From<rusqlite::Error> for ApiErr {
-    fn from(error: rusqlite::Error) -> Self {
+impl From<crate::db::Error> for ApiErr {
+    fn from(error: crate::db::Error) -> Self {
         Self::internal(error)
     }
 }

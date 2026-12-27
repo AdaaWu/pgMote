@@ -1,0 +1,305 @@
+//! 存取本地儲存的介面
+
+use std::{fmt, ops::Deref};
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug)]
+pub enum Error {
+    NoRows,
+    /// 違反唯一、外鍵或檢查限制
+    Constraint(String),
+    Other(String),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoRows => f.write_str("查不到資料"),
+            Self::Constraint(message) | Self::Other(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        match error.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::ConstraintViolation) => Self::Constraint(error.to_string()),
+            _ => Self::Other(error.to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Value {
+    Null,
+    Int(i64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+impl rusqlite::ToSql for Value {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        use rusqlite::types::{ToSqlOutput, ValueRef};
+
+        Ok(ToSqlOutput::Borrowed(match self {
+            Self::Null => ValueRef::Null,
+            Self::Int(number) => ValueRef::Integer(*number),
+            Self::Text(text) => ValueRef::Text(text.as_bytes()),
+            Self::Blob(bytes) => ValueRef::Blob(bytes),
+        }))
+    }
+}
+
+/// 可以當參數的型別
+pub trait Param {
+    fn value(&self) -> Value;
+}
+
+macro_rules! int_param {
+    ($($kind:ty),*) => {$(
+        impl Param for $kind {
+            fn value(&self) -> Value {
+                Value::Int(i64::from(*self))
+            }
+        }
+    )*};
+}
+int_param!(i64, i32, u32, u16, bool);
+
+impl Param for str {
+    fn value(&self) -> Value {
+        Value::Text(self.to_owned())
+    }
+}
+
+impl Param for String {
+    fn value(&self) -> Value {
+        Value::Text(self.clone())
+    }
+}
+
+impl Param for Vec<u8> {
+    fn value(&self) -> Value {
+        Value::Blob(self.clone())
+    }
+}
+
+impl<const N: usize> Param for [u8; N] {
+    fn value(&self) -> Value {
+        Value::Blob(self.to_vec())
+    }
+}
+
+impl<T: Param> Param for Option<T> {
+    fn value(&self) -> Value {
+        self.as_ref().map_or(Value::Null, Param::value)
+    }
+}
+
+impl<T: Param + ?Sized> Param for &T {
+    fn value(&self) -> Value {
+        (**self).value()
+    }
+}
+
+/// 一個語句的全部參數
+pub trait Params {
+    fn values(self) -> Vec<Value>;
+}
+
+impl Params for &[&dyn Param] {
+    fn values(self) -> Vec<Value> {
+        self.iter().map(|param| param.value()).collect()
+    }
+}
+
+impl Params for [&dyn Param; 0] {
+    fn values(self) -> Vec<Value> {
+        Vec::new()
+    }
+}
+
+macro_rules! array_params {
+    ($($count:literal),*) => {$(
+        impl<T: Param> Params for [T; $count] {
+            fn values(self) -> Vec<Value> {
+                self.iter().map(Param::value).collect()
+            }
+        }
+    )*};
+}
+array_params!(1, 2, 3);
+
+macro_rules! params {
+    ($($param:expr),* $(,)?) => {
+        &[$(&$param as &dyn $crate::db::Param),*] as &[&dyn $crate::db::Param]
+    };
+}
+pub(crate) use params;
+
+/// 可以從欄位讀出的型別
+pub trait Column: Sized {
+    fn read(value: &Value) -> Option<Self>;
+}
+
+macro_rules! int_column {
+    ($($kind:ty),*) => {$(
+        impl Column for $kind {
+            fn read(value: &Value) -> Option<Self> {
+                match value {
+                    Value::Int(number) => (*number).try_into().ok(),
+                    _ => None,
+                }
+            }
+        }
+    )*};
+}
+int_column!(i64, i32, u32, u16);
+
+impl Column for bool {
+    fn read(value: &Value) -> Option<Self> {
+        i64::read(value).map(|number| number != 0)
+    }
+}
+
+impl Column for String {
+    fn read(value: &Value) -> Option<Self> {
+        match value {
+            Value::Text(text) => Some(text.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl Column for Vec<u8> {
+    fn read(value: &Value) -> Option<Self> {
+        match value {
+            Value::Blob(bytes) => Some(bytes.clone()),
+            _ => None,
+        }
+    }
+}
+
+impl<T: Column> Column for Option<T> {
+    fn read(value: &Value) -> Option<Self> {
+        match value {
+            Value::Null => Some(None),
+            _ => T::read(value).map(Some),
+        }
+    }
+}
+
+pub struct Row(Vec<Value>);
+
+impl Row {
+    pub fn get<T: Column>(&self, column: usize) -> Result<T> {
+        let value = self.0.get(column).ok_or_else(|| Error::Other(format!("沒有第 {column} 欄")))?;
+        T::read(value).ok_or_else(|| Error::Other(format!("第 {column} 欄的型別不符")))
+    }
+}
+
+/// 查不到資料時當作沒有值
+pub trait Optional<T> {
+    fn optional(self) -> Result<Option<T>>;
+}
+
+impl<T> Optional<T> for Result<T> {
+    fn optional(self) -> Result<Option<T>> {
+        match self {
+            Ok(value) => Ok(Some(value)),
+            Err(Error::NoRows) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+pub struct Connection(rusqlite::Connection);
+
+impl Connection {
+    pub fn sqlite(conn: rusqlite::Connection) -> Self {
+        Self(conn)
+    }
+
+    /// 回傳異動的列數
+    pub fn execute(&self, sql: &str, params: impl Params) -> Result<usize> {
+        Ok(self.0.execute(sql, rusqlite::params_from_iter(params.values()))?)
+    }
+
+    pub fn query(&self, sql: &str, params: impl Params) -> Result<Vec<Row>> {
+        let mut statement = self.0.prepare(sql)?;
+        let width = statement.column_count();
+        let mut rows = statement.query(rusqlite::params_from_iter(params.values()))?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            found.push(Row((0..width).map(|at| read_sqlite(row, at)).collect::<Result<_>>()?));
+        }
+        Ok(found)
+    }
+
+    /// 每一列交給 `read` 轉換
+    pub fn query_map<T, C: FromIterator<T>>(
+        &self,
+        sql: &str,
+        params: impl Params,
+        read: impl FnMut(&Row) -> Result<T>,
+    ) -> Result<C> {
+        self.query(sql, params)?.iter().map(read).collect()
+    }
+
+    /// 只取第一列；沒有時回傳 `NoRows`
+    pub fn query_row<T>(&self, sql: &str, params: impl Params, read: impl FnOnce(&Row) -> Result<T>) -> Result<T> {
+        self.query(sql, params)?.first().ok_or(Error::NoRows).and_then(read)
+    }
+
+    fn batch(&self, sql: &str) -> Result<()> {
+        Ok(self.0.execute_batch(sql)?)
+    }
+
+    pub fn transaction(&mut self) -> Result<Transaction<'_>> {
+        self.batch("BEGIN")?;
+        Ok(Transaction { conn: self, open: true })
+    }
+}
+
+fn read_sqlite(row: &rusqlite::Row<'_>, at: usize) -> Result<Value> {
+    use rusqlite::types::ValueRef;
+
+    Ok(match row.get_ref(at)? {
+        ValueRef::Null => Value::Null,
+        ValueRef::Integer(number) => Value::Int(number),
+        ValueRef::Text(text) => Value::Text(String::from_utf8_lossy(text).into_owned()),
+        ValueRef::Blob(bytes) => Value::Blob(bytes.to_vec()),
+        ValueRef::Real(_) => return Err(Error::Other(format!("第 {at} 欄是小數，本地儲存不使用這種型別"))),
+    })
+}
+
+/// 沒有提交就結束時自動復原
+pub struct Transaction<'c> {
+    conn: &'c Connection,
+    open: bool,
+}
+
+impl Transaction<'_> {
+    pub fn commit(mut self) -> Result<()> {
+        self.conn.batch("COMMIT")?;
+        self.open = false;
+        Ok(())
+    }
+}
+
+impl Deref for Transaction<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        self.conn
+    }
+}
+
+impl Drop for Transaction<'_> {
+    fn drop(&mut self) {
+        if self.open {
+            let _ = self.conn.batch("ROLLBACK");
+        }
+    }
+}

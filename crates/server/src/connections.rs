@@ -16,11 +16,11 @@ use pgmote_shared::{
     CONNECTION_COLORS, ConnectionExtra, ConnectionInfo, ConnectionInput, ConnectionMeta, IdResponse, Items, Permission,
     TestRequest, TestResult,
 };
-use rusqlite::{Connection, OptionalExtension, params};
 use tokio::io::AsyncReadExt;
 use zeroize::Zeroizing;
 
 use crate::{
+    db::{self, Connection, Optional, params},
     audit,
     auth::{Account, Actor},
     clock,
@@ -66,7 +66,7 @@ fn json_list(text: Option<String>) -> Vec<String> {
     text.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
 }
 
-fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
+fn read_row(row: &db::Row) -> db::Result<Row> {
     let root_cert: Option<String> = row.get(9)?;
     let client_cert: Option<String> = row.get(10)?;
     Ok(Row {
@@ -108,7 +108,7 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
 }
 
 /// 找自己的連線與共用給自己的連線，其他的當作不存在
-fn find(conn: &Connection, user: i64, id: i64) -> rusqlite::Result<Option<Row>> {
+fn find(conn: &Connection, user: i64, id: i64) -> db::Result<Option<Row>> {
     let sql = format!("SELECT {COLUMNS} FROM connections WHERE id = ?2 AND {VISIBLE}");
     conn.query_row(&sql, [user, id], read_row).optional()
 }
@@ -149,7 +149,7 @@ pub fn hand_over(conn: &Connection, key: &Key, id: i64, from: &Account, to: i64)
          WHERE id = ?7",
         params![to, name, username, mode, sealed, clock::now(), id],
     )?;
-    conn.execute("UPDATE ssh_profiles SET secret_enc = x'' WHERE connection_id = ?1", [id])?;
+    ssh::clear_secret(conn, id)?;
     shares::moved(conn, id, to)?;
     shares::keep(conn, key, id, from.id, &row.info.username, kept.as_ref())?;
     Ok(name)
@@ -243,7 +243,7 @@ fn unknown_group() -> ApiErr {
     ApiErr::field("group_id", "沒有這個分組")
 }
 
-fn group_ok(conn: &Connection, user: i64, meta: &ConnectionMeta) -> rusqlite::Result<bool> {
+fn group_ok(conn: &Connection, user: i64, meta: &ConnectionMeta) -> db::Result<bool> {
     meta.group_id.map_or(Ok(true), |id| groups::is_mine(conn, user, id))
 }
 
@@ -375,12 +375,11 @@ fn validate(input: &ConnectionInput, check: &Check) -> ApiResult<()> {
     fields.finish()
 }
 
-pub fn is_unique_violation(error: &rusqlite::Error) -> bool {
-    matches!(error, rusqlite::Error::SqliteFailure(e, _) if e.code == rusqlite::ErrorCode::ConstraintViolation)
-}
-
-fn name_conflict(error: rusqlite::Error) -> ApiErr {
-    if is_unique_violation(&error) { ApiErr::conflict("已經有同名的連線設定") } else { error.into() }
+fn name_conflict(error: db::Error) -> ApiErr {
+    match error {
+        db::Error::Constraint(_) => ApiErr::conflict("已經有同名的連線設定"),
+        other => other.into(),
+    }
 }
 
 pub async fn list(
@@ -390,33 +389,32 @@ pub async fn list(
     let items = state
         .store
         .call(move |conn| {
-            let mut statement = conn.prepare(&format!(
+            let sql = format!(
                 "SELECT {COLUMNS}, (SELECT display_name FROM users u WHERE u.id = owner_user_id)
-                 FROM connections WHERE {VISIBLE} ORDER BY name COLLATE NOCASE"
-            ))?;
+                 FROM connections WHERE {VISIBLE} ORDER BY lower(name), name"
+            );
             let mine = shares::saved_by(conn, account.id)?;
-            let rows = statement.query_map([account.id], |row| {
+            conn.query_map::<_, Vec<_>>(&sql, [account.id], |row| {
                 let owner: String = row.get(27)?;
                 let row = read_row(row)?;
                 let saved = mine.get(&row.info.id);
                 Ok(if row.owner_id == account.id { row.info } else { lent(row.info, owner, saved) })
-            })?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()
+            })
         })
         .await?;
     Ok(Json(Items { items }))
 }
 
 /// 自己的全部連線
-pub fn mine(conn: &Connection, user: i64) -> rusqlite::Result<Vec<Row>> {
-    let sql = format!("SELECT {COLUMNS} FROM connections WHERE owner_user_id = ?1 ORDER BY name COLLATE NOCASE");
-    conn.prepare(&sql)?.query_map([user], read_row)?.collect()
+pub fn mine(conn: &Connection, user: i64) -> db::Result<Vec<Row>> {
+    let sql = format!("SELECT {COLUMNS} FROM connections WHERE owner_user_id = ?1 ORDER BY lower(name), name");
+    conn.query_map(&sql, [user], read_row)
 }
 
 /// 看得到的連線的編號與名稱
-pub fn names(conn: &Connection, user: i64) -> rusqlite::Result<Vec<(i64, String)>> {
+pub fn names(conn: &Connection, user: i64) -> db::Result<Vec<(i64, String)>> {
     let sql = format!("SELECT id, name FROM connections WHERE {VISIBLE}");
-    conn.prepare(&sql)?.query_map([user], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+    conn.query_map(&sql, [user], |row| Ok((row.get(0)?, row.get(1)?)))
 }
 
 /// 整理並檢查要新增的連線
@@ -428,12 +426,13 @@ pub fn prepare_new(account: &Account, input: ConnectionInput) -> ApiResult<Conne
 }
 
 /// 寫入一筆檢查過的連線，回傳編號
-pub fn insert(conn: &Connection, key: &Key, owner: i64, input: &ConnectionInput) -> rusqlite::Result<i64> {
-    conn.execute(
+pub fn insert(conn: &Connection, key: &Key, owner: i64, input: &ConnectionInput) -> db::Result<i64> {
+    let id = conn.query_row(
         "INSERT INTO connections (owner_user_id, name, host, port, database, username, password_mode, passfile_path,
             ssl_mode, ssl_root_cert, ssl_client_cert, created_at, updated_at,
             service_file, service_name, connect_timeout, role, params, on_connect_sql, group_id, tags, color)
-         VALUES (?17, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14, ?15, ?16, ?18, ?19, ?20, ?21)",
+         VALUES (?17, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14, ?15, ?16, ?18, ?19, ?20, ?21)
+         RETURNING id",
         params![
             input.name,
             input.host,
@@ -457,8 +456,8 @@ pub fn insert(conn: &Connection, key: &Key, owner: i64, input: &ConnectionInput)
             list_json(&input.meta.tags),
             input.meta.color
         ],
+        |row| row.get(0),
     )?;
-    let id = conn.last_insert_rowid();
     let password_enc = match (input.password_mode.as_str(), &input.password) {
         ("stored", Some(password)) => Some(crypto::seal(key, &aad(id, "password"), password.as_bytes())),
         _ => None,

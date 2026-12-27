@@ -1,9 +1,11 @@
 //! 帳號與角色的資料存取：讀取帳號、算出權限、清除已存密文
 
 use pgmote_shared::{AuthSource, CurrentUser, Permission};
-use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use crate::clock;
+use crate::{
+    clock,
+    db::{self, Connection, Optional, Row, params},
+};
 
 /// 首次設定與 reset-admin 使用的帳號名稱
 pub const ADMIN: &str = "admin";
@@ -34,8 +36,8 @@ pub struct Account {
 }
 
 /// 帳號的來源；資料表的限制已經保證是認得的值
-pub fn read_source(row: &Row<'_>, column: usize) -> rusqlite::Result<AuthSource> {
-    Ok(AuthSource::from_key(&row.get::<_, String>(column)?).unwrap_or(AuthSource::Local))
+pub fn read_source(row: &Row, column: usize) -> db::Result<AuthSource> {
+    Ok(AuthSource::from_key(&row.get::<String>(column)?).unwrap_or(AuthSource::Local))
 }
 
 /// 角色的權限；內建角色由程式決定，自訂角色讀儲存的清單
@@ -53,7 +55,7 @@ const COLUMNS: &str = "u.id, u.username, u.display_name, r.name, r.builtin, r.pe
     EXISTS (SELECT 1 FROM user_mfa m WHERE m.user_id = u.id), u.source, u.external_id, u.last_login_at IS NOT NULL
     FROM users u JOIN roles r ON r.id = u.role_id";
 
-fn read(row: &Row<'_>) -> rusqlite::Result<Account> {
+fn read(row: &Row) -> db::Result<Account> {
     let builtin: Option<String> = row.get(4)?;
     Ok(Account {
         user: CurrentUser {
@@ -61,7 +63,7 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Account> {
             username: row.get(1)?,
             display_name: row.get(2)?,
             role_name: row.get(3)?,
-            permissions: permissions_of(builtin.as_deref(), &row.get::<_, String>(5)?),
+            permissions: permissions_of(builtin.as_deref(), &row.get::<String>(5)?),
             must_change_password: row.get(6)?,
             source: read_source(row, 12)?,
             mfa_setup_required: false,
@@ -76,16 +78,17 @@ fn read(row: &Row<'_>) -> rusqlite::Result<Account> {
     })
 }
 
-pub fn by_name(conn: &Connection, username: &str) -> rusqlite::Result<Option<Account>> {
-    conn.query_row(&format!("SELECT {COLUMNS} WHERE u.username = ?1"), [username], read).optional()
+pub fn by_name(conn: &Connection, username: &str) -> db::Result<Option<Account>> {
+    let sql = format!("SELECT {COLUMNS} WHERE lower(u.username) = ?1");
+    conn.query_row(&sql, [username.to_ascii_lowercase()], read).optional()
 }
 
-pub fn by_id(conn: &Connection, id: i64) -> rusqlite::Result<Option<Account>> {
+pub fn by_id(conn: &Connection, id: i64) -> db::Result<Option<Account>> {
     conn.query_row(&format!("SELECT {COLUMNS} WHERE u.id = ?1"), [id], read).optional()
 }
 
 /// admin 還沒有密碼：剛安裝，或以指令重設過
-pub fn needs_setup(conn: &Connection) -> rusqlite::Result<bool> {
+pub fn needs_setup(conn: &Connection) -> db::Result<bool> {
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM users WHERE username = ?1 AND password_hash IS NULL)",
         [ADMIN],
@@ -94,12 +97,12 @@ pub fn needs_setup(conn: &Connection) -> rusqlite::Result<bool> {
 }
 
 /// 還有沒有帳號能解開資料金鑰
-pub fn vault_exists(conn: &Connection) -> rusqlite::Result<bool> {
+pub fn vault_exists(conn: &Connection) -> db::Result<bool> {
     conn.query_row("SELECT EXISTS (SELECT 1 FROM users WHERE wrapped_dek IS NOT NULL)", [], |row| row.get(0))
 }
 
 /// 資料金鑰已經找不回來時，清掉所有用它加密的內容
-pub fn clear_secrets(conn: &Connection) -> rusqlite::Result<()> {
+pub fn clear_secrets(conn: &Connection) -> db::Result<()> {
     conn.execute(
         "UPDATE connections
          SET password_mode = CASE password_mode WHEN 'stored' THEN 'prompt' ELSE password_mode END,
@@ -110,7 +113,7 @@ pub fn clear_secrets(conn: &Connection) -> rusqlite::Result<()> {
     )?;
     conn.execute("UPDATE shared_credentials SET password_enc = NULL", [])?;
     // 留下 SSH 設定只清憑證；整筆刪掉的話，走通道的連線會改成直接連
-    conn.execute("UPDATE ssh_profiles SET secret_enc = x''", [])?;
+    conn.execute("UPDATE ssh_profiles SET secret_enc = ?1", [Vec::<u8>::new()])?;
     conn.execute("UPDATE ai_settings SET key_enc = NULL", [])?;
     conn.execute("DELETE FROM cloud_accounts", [])?;
     conn.execute("DELETE FROM user_mfa", [])?;
@@ -119,14 +122,14 @@ pub fn clear_secrets(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 /// 清掉這個帳號的兩階段驗證
-pub fn clear_mfa(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+pub fn clear_mfa(conn: &Connection, id: i64) -> db::Result<()> {
     conn.execute("DELETE FROM user_mfa WHERE user_id = ?1", [id])?;
     conn.execute("DELETE FROM recovery_codes WHERE user_id = ?1", [id])?;
     Ok(())
 }
 
 /// 首次設定的管理員；已經改名或刪除時用編號最小的管理員
-pub fn admin_id(conn: &Connection) -> rusqlite::Result<i64> {
+pub fn admin_id(conn: &Connection) -> db::Result<i64> {
     conn.query_row(
         "SELECT u.id FROM users u JOIN roles r ON r.id = u.role_id WHERE u.username = ?1 OR r.builtin = 'admin'
          ORDER BY u.username = ?1 DESC, u.id LIMIT 1",
@@ -135,19 +138,19 @@ pub fn admin_id(conn: &Connection) -> rusqlite::Result<i64> {
     )
 }
 
-pub fn by_external_id(conn: &Connection, source: AuthSource, id: &str) -> rusqlite::Result<Option<Account>> {
+pub fn by_external_id(conn: &Connection, source: AuthSource, id: &str) -> db::Result<Option<Account>> {
     let sql = format!("SELECT {COLUMNS} WHERE u.source = ?1 AND u.external_id = ?2");
     conn.query_row(&sql, [source.key(), id], read).optional()
 }
 
 /// 清掉 admin 的密碼並恢復成啟用中的管理員，帳號不在就重建；回傳是否一併清除了已存密文
 /// 有金鑰檔時密文還解得開，全部保留
-pub fn reset_admin(conn: &Connection, key_file: bool) -> rusqlite::Result<bool> {
+pub fn reset_admin(conn: &Connection, key_file: bool) -> db::Result<bool> {
     let now = clock::now();
     conn.execute(
         "INSERT INTO users (username, display_name, role_id, created_at, password_changed_at)
          SELECT ?1, ?1, id, ?2, ?2 FROM roles WHERE builtin = 'admin'
-         ON CONFLICT (username) DO NOTHING",
+         ON CONFLICT DO NOTHING",
         params![ADMIN, now],
     )?;
     conn.execute(

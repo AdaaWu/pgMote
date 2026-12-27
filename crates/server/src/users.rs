@@ -6,10 +6,10 @@ use axum::{
     http::StatusCode,
 };
 use pgmote_shared::{AuthSource, IdResponse, Items, UserCreate, UserDelete, UserInfo, UserPassword, UserUpdate};
-use rusqlite::{Connection, OptionalExtension, params};
 use zeroize::Zeroizing;
 
 use crate::{
+    db::{self, Connection, Optional, params},
     accounts, audit,
     auth::{self, Account, Actor},
     clock,
@@ -26,7 +26,7 @@ const COLUMNS: &str = "u.id, u.username, u.display_name, u.role_id, r.name, u.di
     EXISTS (SELECT 1 FROM user_mfa m WHERE m.user_id = u.id), u.source
     FROM users u JOIN roles r ON r.id = u.role_id";
 
-fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserInfo> {
+fn read(row: &db::Row) -> db::Result<UserInfo> {
     Ok(UserInfo {
         id: row.get(0)?,
         username: row.get(1)?,
@@ -44,16 +44,16 @@ fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserInfo> {
     })
 }
 
-fn find(conn: &Connection, id: i64) -> rusqlite::Result<Option<UserInfo>> {
+fn find(conn: &Connection, id: i64) -> db::Result<Option<UserInfo>> {
     conn.query_row(&format!("SELECT {COLUMNS} WHERE u.id = ?1"), [id], read).optional()
 }
 
-fn role_exists(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
+fn role_exists(conn: &Connection, id: i64) -> db::Result<bool> {
     conn.query_row("SELECT EXISTS (SELECT 1 FROM roles WHERE id = ?1)", [id], |row| row.get(0))
 }
 
 /// 至少要留一個啟用中的管理員，否則沒有人能再管理帳號
-fn admin_remains(conn: &Connection) -> rusqlite::Result<bool> {
+fn admin_remains(conn: &Connection) -> db::Result<bool> {
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM users u JOIN roles r ON r.id = u.role_id
          WHERE r.builtin = 'admin' AND u.disabled = 0 AND u.password_hash IS NOT NULL)",
@@ -100,8 +100,7 @@ pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Items<UserInf
     let items = state
         .store
         .call(|conn| {
-            let mut statement = conn.prepare(&format!("SELECT {COLUMNS} ORDER BY u.username"))?;
-            statement.query_map([], read)?.collect::<rusqlite::Result<Vec<_>>>()
+            conn.query_map::<_, Vec<_>>(&format!("SELECT {COLUMNS} ORDER BY lower(u.username)"), [], read)
         })
         .await?;
     let marked = |user: UserInfo| UserInfo { role_locked: state.config.login.role_locked(user.source), ..user };
@@ -133,16 +132,15 @@ pub async fn create(
                 return Ok(Err(unknown_role()));
             }
             let now = clock::now();
-            let added = tx.execute(
+            let id = tx.query_row(
                 "INSERT INTO users (username, display_name, role_id, must_change_password, password_hash, kdf_salt,
                     wrapped_dek, created_at, password_changed_at)
-                 VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?7) ON CONFLICT (username) DO NOTHING",
+                 VALUES (?1, ?2, ?3, 1, ?4, ?5, ?6, ?7, ?7) ON CONFLICT DO NOTHING RETURNING id",
                 params![name, display_name, role_id, new.hash, new.salt, new.wrapped_dek, now],
-            )?;
-            if added == 0 {
-                return Ok(Err(ApiErr::conflict("已經有同名的帳號")));
-            }
-            let info = find(&tx, tx.last_insert_rowid())?.expect("剛寫入的列一定存在");
+                |row| row.get(0),
+            );
+            let Some(id) = id.optional()? else { return Ok(Err(ApiErr::conflict("已經有同名的帳號"))) };
+            let info = find(&tx, id)?.expect("剛寫入的列一定存在");
             tx.commit()?;
             Ok(Ok(info))
         })
@@ -255,12 +253,14 @@ pub async fn reset_password(
 }
 
 /// 轉給別人時避開同名：加上原擁有者，還是重複就加編號
-pub fn free_name(conn: &Connection, owner: i64, name: &str, from: &str) -> rusqlite::Result<String> {
-    let mut statement =
-        conn.prepare("SELECT EXISTS (SELECT 1 FROM connections WHERE owner_user_id = ?1 AND name = ?2)")?;
+pub fn free_name(conn: &Connection, owner: i64, name: &str, from: &str) -> db::Result<String> {
+    let taken = |name: &str| {
+        let sql = "SELECT EXISTS (SELECT 1 FROM connections WHERE owner_user_id = ?1 AND name = ?2)";
+        conn.query_row(sql, params![owner, name], |row| row.get::<bool>(0))
+    };
     let mut candidate = name.to_owned();
     let mut number = 1;
-    while statement.query_row(params![owner, candidate], |row| row.get::<_, bool>(0))? {
+    while taken(&candidate)? {
         let suffix = if number == 1 { format!(" ({from})") } else { format!(" ({from} {number})") };
         let keep = NAME_LIMIT.saturating_sub(suffix.chars().count());
         candidate = name.chars().take(keep).collect::<String>() + &suffix;
@@ -269,12 +269,12 @@ pub fn free_name(conn: &Connection, owner: i64, name: &str, from: &str) -> rusql
     Ok(candidate)
 }
 
-fn owned(conn: &Connection, user: i64) -> rusqlite::Result<Vec<(i64, String)>> {
-    let mut statement = conn.prepare("SELECT id, name FROM connections WHERE owner_user_id = ?1 ORDER BY id")?;
-    statement.query_map([user], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+fn owned(conn: &Connection, user: i64) -> db::Result<Vec<(i64, String)>> {
+    let sql = "SELECT id, name FROM connections WHERE owner_user_id = ?1 ORDER BY id";
+    conn.query_map(sql, [user], |row| Ok((row.get(0)?, row.get(1)?)))
 }
 
-fn transfer(conn: &Connection, from: &UserInfo, to: i64) -> rusqlite::Result<()> {
+fn transfer(conn: &Connection, from: &UserInfo, to: i64) -> db::Result<()> {
     for (id, name) in owned(conn, from.id)? {
         let name = free_name(conn, to, &name, &from.username)?;
         conn.execute(

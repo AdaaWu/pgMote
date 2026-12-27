@@ -7,10 +7,10 @@ use axum::{
     extract::{Path, State},
 };
 use pgmote_shared::{IdResponse, MyCredentials, OwnerChange, Permission, ShareKind, ShareList, ShareTarget};
-use rusqlite::{Connection, OptionalExtension, params};
 use zeroize::Zeroizing;
 
 use crate::{
+    db::{self, Connection, Optional, params},
     accounts, audit,
     auth::{Account, Actor},
     clock, connections,
@@ -47,18 +47,17 @@ impl Saved {
     }
 }
 
-fn read_saved(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, Saved)> {
+fn read_saved(row: &db::Row) -> db::Result<(i64, Saved)> {
     Ok((row.get(0)?, Saved { username: row.get(1)?, password_enc: row.get(2)? }))
 }
 
 /// 這個帳號在各條共用連線上記住的帳密
-pub fn saved_by(conn: &Connection, user: i64) -> rusqlite::Result<HashMap<i64, Saved>> {
-    let mut statement =
-        conn.prepare("SELECT connection_id, username, password_enc FROM shared_credentials WHERE user_id = ?1")?;
-    statement.query_map([user], read_saved)?.collect()
+pub fn saved_by(conn: &Connection, user: i64) -> db::Result<HashMap<i64, Saved>> {
+    let sql = "SELECT connection_id, username, password_enc FROM shared_credentials WHERE user_id = ?1";
+    conn.query_map(sql, [user], read_saved)
 }
 
-pub fn saved(conn: &Connection, connection: i64, user: i64) -> rusqlite::Result<Option<Saved>> {
+pub fn saved(conn: &Connection, connection: i64, user: i64) -> db::Result<Option<Saved>> {
     conn.query_row(
         "SELECT connection_id, username, password_enc FROM shared_credentials WHERE connection_id = ?1 AND user_id = ?2",
         [connection, user],
@@ -68,19 +67,19 @@ pub fn saved(conn: &Connection, connection: i64, user: i64) -> rusqlite::Result<
     .map(|found| found.map(|(_, saved)| saved))
 }
 
-pub fn is_shared(conn: &Connection, connection: i64) -> rusqlite::Result<bool> {
+pub fn is_shared(conn: &Connection, connection: i64) -> db::Result<bool> {
     conn.query_row("SELECT EXISTS (SELECT 1 FROM connection_shares WHERE connection_id = ?1)", [connection], |row| {
         row.get(0)
     })
 }
 
 /// 連線的位置或加密方式改變後，不可以把別人記住的密碼送過去
-pub fn forget_passwords(conn: &Connection, connection: i64) -> rusqlite::Result<usize> {
+pub fn forget_passwords(conn: &Connection, connection: i64) -> db::Result<usize> {
     conn.execute("UPDATE shared_credentials SET password_enc = NULL WHERE connection_id = ?1", [connection])
 }
 
 /// 連線換了擁有者：新擁有者不再是被共用的人
-pub fn moved(conn: &Connection, connection: i64, owner: i64) -> rusqlite::Result<()> {
+pub fn moved(conn: &Connection, connection: i64, owner: i64) -> db::Result<()> {
     for table in ["connection_shares", "shared_credentials"] {
         conn.execute(&format!("DELETE FROM {table} WHERE connection_id = ?1 AND user_id = ?2"), [connection, owner])?;
     }
@@ -95,8 +94,9 @@ pub fn keep(
     user: i64,
     username: &str,
     password: Option<&Zeroizing<String>>,
-) -> rusqlite::Result<()> {
-    conn.execute("INSERT OR IGNORE INTO connection_shares (connection_id, user_id) VALUES (?1, ?2)", [connection, user])?;
+) -> db::Result<()> {
+    let sql = "INSERT INTO connection_shares (connection_id, user_id) VALUES (?1, ?2) ON CONFLICT DO NOTHING";
+    conn.execute(sql, [connection, user])?;
     save(conn, key, connection, user, username, password)
 }
 
@@ -107,7 +107,7 @@ fn save(
     user: i64,
     username: &str,
     password: Option<&Zeroizing<String>>,
-) -> rusqlite::Result<()> {
+) -> db::Result<()> {
     let sealed = password.map(|text| crypto::seal(key, &aad(connection, user), text.as_bytes()));
     conn.execute(
         "INSERT INTO shared_credentials (connection_id, user_id, username, password_enc, updated_at)
@@ -119,39 +119,37 @@ fn save(
 }
 
 /// 可以用這條連線的帳號，包含擁有者
-fn users_allowed(conn: &Connection, connection: i64) -> rusqlite::Result<HashSet<i64>> {
-    let mut statement = conn.prepare(
+fn users_allowed(conn: &Connection, connection: i64) -> db::Result<HashSet<i64>> {
+    conn.query_map(
         "SELECT owner_user_id FROM connections WHERE id = ?1
          UNION SELECT user_id FROM connection_shares WHERE connection_id = ?1 AND user_id IS NOT NULL
          UNION SELECT u.id FROM connection_shares s JOIN users u ON u.role_id = s.role_id WHERE s.connection_id = ?1",
-    )?;
-    statement.query_map([connection], |row| row.get(0))?.collect()
+        [connection],
+        |row| row.get(0),
+    )
 }
 
-fn targets(conn: &Connection, sql: &str, kind: ShareKind, id: i64) -> rusqlite::Result<Vec<ShareTarget>> {
-    let mut statement = conn.prepare(sql)?;
-    statement.query_map([id], |row| Ok(ShareTarget { kind, id: row.get(0)?, name: row.get(1)? }))?.collect()
+fn targets(conn: &Connection, sql: &str, kind: ShareKind, id: i64) -> db::Result<Vec<ShareTarget>> {
+    conn.query_map(sql, [id], |row| Ok(ShareTarget { kind, id: row.get(0)?, name: row.get(1)? }))
 }
 
 /// 可以接手的帳號：用得到這條連線、沒停用、能管理連線
-fn heirs(conn: &Connection, connection: i64, owner: i64) -> rusqlite::Result<Vec<ShareTarget>> {
+fn heirs(conn: &Connection, connection: i64, owner: i64) -> db::Result<Vec<ShareTarget>> {
     let allowed = users_allowed(conn, connection)?;
-    let mut statement = conn.prepare(&format!(
+    let sql = format!(
         "SELECT u.id, {USER_LABEL}, r.builtin, r.permissions FROM users u JOIN roles r ON r.id = u.role_id
          WHERE u.id <> ?1 AND u.disabled = 0 ORDER BY 2"
-    ))?;
-    let found = statement
-        .query_map([owner], |row| {
-            let builtin: Option<String> = row.get(2)?;
-            let permissions = accounts::permissions_of(builtin.as_deref(), &row.get::<_, String>(3)?);
-            let target = ShareTarget { kind: ShareKind::User, id: row.get(0)?, name: row.get(1)? };
-            Ok((allowed.contains(&target.id) && permissions.contains(&Permission::ConnectionsManage)).then_some(target))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    );
+    let found: Vec<_> = conn.query_map(&sql, [owner], |row| {
+        let builtin: Option<String> = row.get(2)?;
+        let permissions = accounts::permissions_of(builtin.as_deref(), &row.get::<String>(3)?);
+        let target = ShareTarget { kind: ShareKind::User, id: row.get(0)?, name: row.get(1)? };
+        Ok((allowed.contains(&target.id) && permissions.contains(&Permission::ConnectionsManage)).then_some(target))
+    })?;
     Ok(found.into_iter().flatten().collect())
 }
 
-fn read_list(conn: &Connection, connection: i64, owner: i64) -> rusqlite::Result<ShareList> {
+fn read_list(conn: &Connection, connection: i64, owner: i64) -> db::Result<ShareList> {
     let shared_users = format!(
         "SELECT u.id, {USER_LABEL} FROM connection_shares s JOIN users u ON u.id = s.user_id
          WHERE s.connection_id = ?1 ORDER BY 2"
@@ -208,22 +206,20 @@ pub async fn put(
                 let known = tx.query_row(
                     &format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE id = ?1)"),
                     [target.id],
-                    |row| row.get::<_, bool>(0),
+                    |row| row.get::<bool>(0),
                 )?;
                 if !known || (target.kind == ShareKind::User && target.id == owner) {
                     return Ok(Err(ApiErr::field("items", "共用的對象不存在，或是你自己")));
                 }
                 tx.execute(
-                    &format!("INSERT OR IGNORE INTO connection_shares (connection_id, {column}) VALUES (?1, ?2)"),
+                    &format!("INSERT INTO connection_shares (connection_id, {column}) VALUES (?1, ?2) ON CONFLICT DO NOTHING"),
                     [id, target.id],
                 )?;
             }
             let allowed = users_allowed(&tx, id)?;
             // 失去使用權的人，記住的帳密也一起清掉
-            let holders = tx
-                .prepare("SELECT user_id FROM shared_credentials WHERE connection_id = ?1")?
-                .query_map([id], |row| row.get::<_, i64>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let holders = "SELECT user_id FROM shared_credentials WHERE connection_id = ?1";
+            let holders = tx.query_map::<i64, Vec<_>>(holders, [id], |row| row.get(0))?;
             for user in holders.into_iter().filter(|user| !allowed.contains(user)) {
                 tx.execute("DELETE FROM shared_credentials WHERE connection_id = ?1 AND user_id = ?2", [id, user])?;
             }

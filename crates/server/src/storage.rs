@@ -6,9 +6,12 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use rusqlite::Connection;
+use rusqlite::Connection as Sqlite;
 
-use crate::clock;
+use crate::{
+    clock,
+    db::{self, Connection},
+};
 
 /// 依序套用的結構遷移，序號即 `user_version`
 const MIGRATIONS: &[&str] = &[
@@ -352,7 +355,7 @@ impl Store {
         if !path.exists() {
             write_private(&path, b"")?;
         }
-        let mut conn = Connection::open(&path).map_err(|e| format!("無法開啟 {}：{e}", path.display()))?;
+        let mut conn = Sqlite::open(&path).map_err(|e| format!("無法開啟 {}：{e}", path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
         conn.busy_timeout(std::time::Duration::from_millis(5000)).map_err(|e| e.to_string())?;
 
@@ -368,10 +371,10 @@ impl Store {
             }
         }
 
-        Ok(Self { conn: Arc::new(Mutex::new(conn)) })
+        Ok(Self { conn: Arc::new(Mutex::new(Connection::sqlite(conn))) })
     }
 
-    fn migrate(conn: &mut Connection, data_dir: &Path) -> Result<(), String> {
+    fn migrate(conn: &mut Sqlite, data_dir: &Path) -> Result<(), String> {
         let sql_error = |e: rusqlite::Error| e.to_string();
         let version =
             conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).map_err(sql_error)? as usize;
@@ -396,7 +399,7 @@ impl Store {
     }
 
     /// 升級前先存一份完整的副本
-    fn back_up(conn: &Connection, data_dir: &Path, version: usize) -> Result<(), String> {
+    fn back_up(conn: &Sqlite, data_dir: &Path, version: usize) -> Result<(), String> {
         let stamp = clock::now().chars().filter(char::is_ascii_digit).collect::<String>();
         let path = data_dir.join(format!("pgmote.db.bak-{version}-{stamp}"));
         write_private(&path, b"")?;
@@ -407,10 +410,10 @@ impl Store {
     }
 
     /// 在阻塞執行緒池上執行一段存取
-    pub async fn call<T, F>(&self, work: F) -> rusqlite::Result<T>
+    pub async fn call<T, F>(&self, work: F) -> db::Result<T>
     where
         T: Send + 'static,
-        F: FnOnce(&mut Connection) -> rusqlite::Result<T> + Send + 'static,
+        F: FnOnce(&mut Connection) -> db::Result<T> + Send + 'static,
     {
         let conn = self.conn.clone();
         tokio::task::spawn_blocking(move || {
@@ -422,7 +425,7 @@ impl Store {
     }
 
     /// 同步執行一段存取，只給啟動階段與指令使用
-    pub fn call_blocking<T>(&self, work: impl FnOnce(&mut Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+    pub fn call_blocking<T>(&self, work: impl FnOnce(&mut Connection) -> db::Result<T>) -> db::Result<T> {
         let mut guard = self.conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         work(&mut guard)
     }

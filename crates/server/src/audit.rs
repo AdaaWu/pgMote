@@ -7,10 +7,10 @@ use axum::{
     extract::{Query, State},
 };
 use pgmote_shared::{AuditEntry, AuditPage};
-use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 
 use crate::{
+    db::{self, Optional, params},
     auth::Actor,
     clock,
     error::{ApiErr, ApiResult},
@@ -47,14 +47,14 @@ pub async fn record(
 }
 
 pub fn insert(
-    conn: &rusqlite::Connection,
+    conn: &db::Connection,
     event: &str,
     ok: bool,
     client_ip: &str,
     username: Option<&str>,
     connection_name: Option<&str>,
     target: Option<&str>,
-) -> rusqlite::Result<()> {
+) -> db::Result<()> {
     conn.execute(
         "INSERT INTO audit_log (occurred_at, event, outcome, client_ip, username, connection_name, target)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -94,31 +94,31 @@ pub async fn list(State(state): State<AppState>, Query(query): Query<AuditQuery>
         Some(text) => text.parse::<i64>().map_err(|_| ApiErr::field("before_id", "必須是整數"))?,
     };
     let event = query.event.filter(|e| !e.is_empty());
-    let username = query.username.filter(|name| !name.is_empty());
+    let username = query.username.filter(|name| !name.is_empty()).map(|name| name.to_ascii_lowercase());
 
     let mut items = state
         .store
         .call(move |conn| {
-            let mut statement = conn.prepare(
+            conn.query_map::<_, Vec<_>>(
                 "SELECT id, occurred_at, event, outcome, client_ip, username, connection_name, target
                  FROM audit_log
-                 WHERE id < ?1 AND (?2 IS NULL OR event = ?2) AND (?4 IS NULL OR username = ?4 COLLATE NOCASE)
+                 WHERE id < ?1 AND (?2 IS NULL OR event = ?2) AND (?4 IS NULL OR lower(username) = ?4)
                  ORDER BY id DESC
                  LIMIT ?3",
-            )?;
-            let rows = statement.query_map(params![before_id, event, limit + 1, username], |row| {
-                Ok(AuditEntry {
-                    id: row.get(0)?,
-                    occurred_at: row.get(1)?,
-                    event: row.get(2)?,
-                    outcome: row.get(3)?,
-                    client_ip: row.get(4)?,
-                    username: row.get(5)?,
-                    connection_name: row.get(6)?,
-                    target: row.get(7)?,
-                })
-            })?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()
+                params![before_id, event, limit + 1, username],
+                |row| {
+                    Ok(AuditEntry {
+                        id: row.get(0)?,
+                        occurred_at: row.get(1)?,
+                        event: row.get(2)?,
+                        outcome: row.get(3)?,
+                        client_ip: row.get(4)?,
+                        username: row.get(5)?,
+                        connection_name: row.get(6)?,
+                        target: row.get(7)?,
+                    })
+                },
+            )
         })
         .await?;
 

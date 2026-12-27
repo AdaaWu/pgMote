@@ -11,12 +11,12 @@ use axum::{
 };
 use hmac::{Hmac, KeyInit, Mac};
 use pgmote_shared::{Empty, MfaCode, MfaMethod, MfaPassword, MfaStatus, RecoveryCodes, TotpSecret};
-use rusqlite::{Connection, OptionalExtension, params};
 use sha1::Sha1;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 use crate::{
+    db::{self, Connection, Optional, params},
     accounts, audit,
     auth::{self, Account, Actor},
     clock,
@@ -63,16 +63,16 @@ fn recovery_hash(code: &str) -> [u8; 32] {
     crypto::sha256(code.as_bytes())
 }
 
-fn enabled(conn: &Connection, user: i64, method: MfaMethod) -> rusqlite::Result<bool> {
+fn enabled(conn: &Connection, user: i64, method: MfaMethod) -> db::Result<bool> {
     let sql = "SELECT EXISTS (SELECT 1 FROM user_mfa WHERE user_id = ?1 AND method = ?2)";
     conn.query_row(sql, params![user, name(method)], |row| row.get(0))
 }
 
-fn any_enabled(conn: &Connection, user: i64) -> rusqlite::Result<bool> {
+fn any_enabled(conn: &Connection, user: i64) -> db::Result<bool> {
     conn.query_row("SELECT EXISTS (SELECT 1 FROM user_mfa WHERE user_id = ?1)", [user], |row| row.get(0))
 }
 
-fn recovery_left(conn: &Connection, user: i64) -> rusqlite::Result<i64> {
+fn recovery_left(conn: &Connection, user: i64) -> db::Result<i64> {
     conn.query_row("SELECT count(*) FROM recovery_codes WHERE user_id = ?1", [user], |row| row.get(0))
 }
 
@@ -108,7 +108,7 @@ pub async fn check(state: &AppState, user: i64, dek: Option<Key>, method: MfaMet
         .store
         .call(move |conn| {
             let sql = "SELECT secret_enc FROM user_mfa WHERE user_id = ?1 AND method = 'totp'";
-            conn.query_row(sql, [user], |row| row.get::<_, Vec<u8>>(0)).optional()
+            conn.query_row(sql, [user], |row| row.get::<Vec<u8>>(0)).optional()
         })
         .await?;
     let Some(sealed) = sealed else { return Ok(false) };

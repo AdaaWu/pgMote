@@ -6,10 +6,10 @@ use axum::{
     http::StatusCode,
 };
 use pgmote_shared::{HistoryItem, IdResponse, Items, Snippet, SnippetInput};
-use rusqlite::{OptionalExtension, params};
 use serde::Deserialize;
 
 use crate::{
+    db::{self, Optional, params},
     auth::Account,
     clock,
     error::{ApiErr, ApiJson, ApiResult, Fields},
@@ -80,17 +80,16 @@ pub async fn list(
             _ => return Err(ApiErr::field("limit", "必須是 1 到 500 的整數")),
         },
     };
-    let pattern =
-        format!("%{}%", query.q.unwrap_or_default().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+    let text = query.q.unwrap_or_default().to_ascii_lowercase();
+    let pattern = format!("%{}%", text.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
     let items = state
         .store
         .call(move |conn| {
-            let mut statement = conn.prepare(
+            conn.query_map::<_, Vec<_>>(
                 "SELECT id, connection_name, database, sql, ok, elapsed_ms, executed_at FROM query_history
-                 WHERE user_id = ?3 AND sql LIKE ?1 ESCAPE '\\' ORDER BY id DESC LIMIT ?2",
-            )?;
-            statement
-                .query_map(params![pattern, limit, account.id], |row| {
+                 WHERE user_id = ?3 AND lower(sql) LIKE ?1 ESCAPE '\\' ORDER BY id DESC LIMIT ?2",
+                params![pattern, limit, account.id],
+                |row| {
                     Ok(HistoryItem {
                         id: row.get(0)?,
                         connection_name: row.get(1)?,
@@ -100,8 +99,8 @@ pub async fn list(
                         elapsed_ms: row.get(5)?,
                         executed_at: row.get(6)?,
                     })
-                })?
-                .collect::<rusqlite::Result<Vec<_>>>()
+                },
+            )
         })
         .await?;
     Ok(Json(Items { items }))
@@ -131,7 +130,7 @@ fn shortcut_taken() -> ApiErr {
     ApiErr::new(StatusCode::CONFLICT, "shortcut_taken", "這個快捷鍵已經綁給其他常用語句")
 }
 
-fn snippet_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Snippet> {
+fn snippet_of(row: &db::Row) -> db::Result<Snippet> {
     Ok(Snippet { id: row.get(0)?, name: row.get(1)?, sql: row.get(2)?, shortcut: row.get(3)? })
 }
 
@@ -142,19 +141,18 @@ pub async fn snippets(
     let items = state
         .store
         .call(move |conn| {
-            let mut statement =
-                conn.prepare("SELECT id, name, sql, shortcut FROM snippets WHERE user_id = ?1 ORDER BY name, id")?;
-            statement.query_map([account.id], snippet_of)?.collect::<rusqlite::Result<Vec<_>>>()
+            let sql = "SELECT id, name, sql, shortcut FROM snippets WHERE user_id = ?1 ORDER BY name, id";
+            conn.query_map::<_, Vec<_>>(sql, [account.id], snippet_of)
         })
         .await?;
     Ok(Json(Items { items }))
 }
 
 /// 唯一限制衝突代表快捷鍵重複
-fn conflict_or(error: rusqlite::Error) -> ApiErr {
+fn conflict_or(error: db::Error) -> ApiErr {
     match error {
-        rusqlite::Error::SqliteFailure(e, _) if e.code == rusqlite::ErrorCode::ConstraintViolation => shortcut_taken(),
-        other => ApiErr::internal(other),
+        db::Error::Constraint(_) => shortcut_taken(),
+        other => other.into(),
     }
 }
 
@@ -168,13 +166,10 @@ pub async fn create_snippet(
         .store
         .call(move |conn| {
             let now = clock::now();
-            conn.execute(
-                "INSERT INTO snippets (user_id, name, sql, shortcut, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-                params![account.id, input.name.trim(), input.sql, input.shortcut, now],
-            )?;
             conn.query_row(
-                "SELECT id, name, sql, shortcut FROM snippets WHERE id = ?1",
-                [conn.last_insert_rowid()],
+                "INSERT INTO snippets (user_id, name, sql, shortcut, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?5) RETURNING id, name, sql, shortcut",
+                params![account.id, input.name.trim(), input.sql, input.shortcut, now],
                 snippet_of,
             )
         })

@@ -8,9 +8,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use pgmote_shared::{AuthSource, LoginProblem};
-use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
+    db::{self, Connection, Optional, params},
     accounts, audit,
     auth::{self, Actor, Verified},
     clock,
@@ -50,9 +50,10 @@ pub fn role_name<'a>(login: &'a Login, source: AuthSource, groups: &[String]) ->
 }
 
 /// 內建角色填代號，自訂角色填名稱；回傳編號與名稱
-pub fn find_role(conn: &Connection, role: &str) -> rusqlite::Result<Option<(i64, String)>> {
-    let sql = "SELECT id, name FROM roles WHERE builtin = ?1 OR (builtin IS NULL AND name = ?1) ORDER BY builtin IS NULL";
-    conn.query_row(sql, [role.trim()], |row| Ok((row.get(0)?, row.get(1)?))).optional()
+pub fn find_role(conn: &Connection, role: &str) -> db::Result<Option<(i64, String)>> {
+    let sql = "SELECT id, name FROM roles WHERE builtin = ?1 OR (builtin IS NULL AND lower(name) = ?2)
+         ORDER BY builtin IS NULL";
+    conn.query_row(sql, [role.trim(), &role.trim().to_ascii_lowercase()], |row| Ok((row.get(0)?, row.get(1)?))).optional()
 }
 
 /// 啟動時提醒設定檔裡不存在的角色；用到它的人會登不進來
@@ -86,13 +87,10 @@ fn clean_display(name: &str, username: &str) -> String {
 }
 
 /// 名稱被別人用掉就加上來源；`admin` 留給首次設定的管理員
-fn free_username(conn: &Connection, name: &str, source: AuthSource) -> rusqlite::Result<String> {
-    let mut statement = conn.prepare("SELECT EXISTS (SELECT 1 FROM users WHERE username = ?1)")?;
+fn free_username(conn: &Connection, name: &str, source: AuthSource) -> db::Result<String> {
     let mut candidate = name.to_owned();
     let mut number = 1;
-    while candidate.eq_ignore_ascii_case(accounts::ADMIN)
-        || statement.query_row([&candidate], |row| row.get::<_, bool>(0))?
-    {
+    while candidate.eq_ignore_ascii_case(accounts::ADMIN) || accounts::by_name(conn, &candidate)?.is_some() {
         candidate = match number {
             1 => format!("{name}-{}", source.key()),
             n => format!("{name}-{}-{n}", source.key()),
@@ -114,7 +112,7 @@ fn resolve(
     identity: &Identity,
     role: &str,
     login: &Login,
-) -> rusqlite::Result<Result<(accounts::Account, Change), LoginProblem>> {
+) -> db::Result<Result<(accounts::Account, Change), LoginProblem>> {
     let tx = conn.transaction()?;
     let Some((role_id, role_name)) = find_role(&tx, role)? else { return Ok(Err(LoginProblem::NotAllowed)) };
     let change = match accounts::by_external_id(&tx, identity.source, &identity.id)? {
