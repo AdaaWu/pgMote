@@ -101,7 +101,7 @@ flowchart TD
 | 內容類型 | 寫入請求必須是 `application/json`；資料匯入端點另接受 `text/csv`、`text/plain`、`application/octet-stream`（來源檢查照常） |
 | 主機名稱 | 只比對主機名稱、不比對埠號。允許清單 = `localhost`、`127.0.0.1`、`::1`、監聽位址（非萬用位址時）、設定值 `allowed_hosts` |
 | 來源檢查 | `Origin` 存在時：主機名稱在允許清單，且主機與埠號等於 `Host`。`Origin` 不存在時：`Sec-Fetch-Site` 必須是 `same-origin`。兩者都不存在就拒絕 |
-| 公開清單 | 靜態檔、`GET /api/health`、`GET /api/auth/state`、`POST /api/auth/setup`、`POST /api/auth/login`、`POST /api/auth/mfa`、端點 122 到 126 |
+| 公開清單 | 靜態檔、`GET /api/health`、`GET /api/auth/state`、`POST /api/auth/setup`、`POST /api/auth/login`、`POST /api/auth/mfa`、`POST /api/auth/mfa/send`、端點 122 到 126 |
 | 用戶端位址 | 只取 TCP 對端位址，不採信任何轉送標頭 |
 
 所有回應都加的標頭：
@@ -487,9 +487,9 @@ flowchart TD
 | **欄位** | **型別** | **說明** |
 | --- | --- | --- |
 | user_id | INTEGER | 帳號；和 `method` 一起是主鍵，刪除帳號時一起刪除 |
-| method | TEXT | 目前只有 `totp` |
-| secret_enc | BLOB | 可空；驗證器密鑰，用 DEK 加密，關聯資料含帳號編號 |
-| last_step | INTEGER | 最後用掉的時間窗，同一組驗證碼不能用第二次 |
+| method | TEXT | `totp`、`email` |
+| secret_enc | BLOB | 可空；驗證器密鑰或信箱地址，用 DEK 加密，關聯資料含帳號編號與方式 |
+| last_step | INTEGER | 驗證器最後用掉的時間窗，同一組驗證碼不能用第二次 |
 | created_at | TEXT | 啟用時間 |
 
 ### recovery_codes
@@ -827,7 +827,10 @@ flowchart TD
 | 114 | GET | `/api/me/mfa` | 自己的兩階段驗證狀態（P5） | 38.1 |
 | 115 | POST | `/api/me/mfa/totp` | 開始設定驗證器，回傳密鑰（P5） | 38.1 |
 | 116 | POST | `/api/me/mfa/totp/verify` | 用驗證碼確認並啟用（P5） | 38.1 |
-| 119 | DELETE | `/api/me/mfa/totp` | 移除驗證器（P5） | 38.10 |
+| 117 | POST | `/api/me/mfa/email` | 開始設定信箱，寄出驗證碼（P5） | 38.5 |
+| 118 | POST | `/api/me/mfa/email/verify` | 用信裡的驗證碼確認並啟用（P5） | 38.5 |
+| 119 | DELETE | `/api/me/mfa/totp`、`/api/me/mfa/email` | 移除一種方式（P5） | 38.10 |
+| 120 | POST | `/api/auth/mfa/send` | 登入的第二步：把驗證碼寄到信箱（P5） | 38.5 |
 | 121 | POST | `/api/auth/mfa` | 登入的第二步：送出驗證碼（P5） | 38.1–38.6 |
 | 122 | GET | `/api/auth/providers` | 登入頁要顯示的登入方式（P5） | 39.1 |
 | 123 | GET | `/api/auth/oidc/start` | 轉到身分提供者（P5） | 39.3 |
@@ -3026,33 +3029,44 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 
 #### 114–121 兩階段驗證（P5）
 
-**用途**：密碼之外再驗一次。驗證器 App 的一次性密碼，外加 10 組備用碼；信箱驗證碼（117、118、120）與 QR 碼等套件核准後補上。
+**用途**：密碼之外再驗一次。驗證器 App 的一次性密碼、寄到信箱的驗證碼，外加 10 組備用碼。
 
 **114 Response (200)**：
 
 ```json
-{ "totp": true, "recovery_left": 9, "required": false }
+{ "totp": true, "email": "dev@example.com", "recovery_left": 9, "required": false, "mail_ready": true }
 ```
 
-**115 Request**：`{ "password": "…" }`；**Response (200)**：密鑰 10 分鐘內要確認，還沒確認前不影響登入。
+`email` 是啟用中的信箱，沒啟用時為 `null`；`mail_ready` 表示設定檔填了 `[smtp]`。
+
+**115 Request**：`{ "password": "…" }`；**Response (200)**：密鑰 10 分鐘內要確認，還沒確認前不影響登入。QR 碼由前端用 `uri` 畫成 SVG。
 
 ```json
 { "secret": "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP", "uri": "otpauth://totp/pgMote:dev?secret=…&issuer=pgMote" }
 ```
 
-**116 Request**：`{ "code": "123456" }`；**Response (200)**：第一個啟用的方式才有備用碼，只會出現這一次。
+**116、118 Request**：`{ "code": "123456" }`；**Response (200)**：第一個啟用的方式才有備用碼，只會出現這一次；已經有另一種方式時是空陣列。
 
 ```json
 { "recovery_codes": ["ABCD-EFGH-IJKL-MNOP"] }
 ```
 
-**119 Request**：`{ "password": "…" }`；**Response (200)**：`{}`。備用碼一起刪除。
+**117 Request**：`{ "email": "dev@example.com", "password": "…" }`；**120 Request**：`{}`。兩者的 **Response (200)**：
 
-**121 Request**：`{ "method": "totp", "code": "123456" }`，`method` 為 `totp`、`recovery`；**Response (200)**：內容同端點 2，設登入 cookie 並清掉待驗證 cookie。
+```json
+{ "sent_to": "d•••@example.com" }
+```
+
+**119 Request**：`{ "password": "…" }`；**Response (200)**：`{}`。移除最後一種方式時，備用碼一起刪除。
+
+**121 Request**：`{ "method": "totp", "code": "123456" }`，`method` 為 `totp`、`email`、`recovery`；**Response (200)**：內容同端點 2，設登入 cookie 並清掉待驗證 cookie。
 
 **業務邏輯**
 
 - 驗證碼照 RFC 6238：SHA-1、30 秒、6 位數，前後各容許一個時間窗；用過的時間窗記在資料庫，同一組碼不能再用。
+- 信箱驗證碼 6 位數，10 分鐘有效，只留在記憶體；綁定這一次登入，重寄後舊的失效，最多試 5 次。
+- 同一個帳號 60 秒內只寄一封。信件同時寫中文與英文，內容只有驗證碼與期限。
+- 信箱地址用 DEK 加密存放；密文救不回來時，和驗證器密鑰一起清掉。
 - 備用碼 10 組，每組 80 位元亂數，只存 sha256；用一組刪一組。
 - 密碼正確時不清失敗次數，驗證碼也通過才清，避免拿到密碼的人藉由重新登入無限猜碼。
 - 待驗證期間帳號被停用、改密碼、換角色、重設兩階段驗證，這次登入作廢。
@@ -3068,9 +3082,11 @@ status 不是 paused 時，除了 stop 都回 409。**Response (200)**：`{}`。
 | --- | --- |
 | 401 | `invalid_code` 驗證碼不對；`invalid_credentials` 密碼不對；`unauthenticated` 待驗證已過期或試滿 5 次 |
 | 404 | 沒有啟用卻要移除 |
-| 409 | 已經啟用；還沒開始設定或超過 10 分鐘；管理員重設自己的 |
+| 409 | 已經啟用；還沒開始設定或超過 10 分鐘；管理員重設自己的；設定檔沒有 `[smtp]` |
+| 422 | 信箱格式不對 |
 | 423 | 記憶體中沒有 DEK，解不開驗證器密鑰；改用備用碼 |
-| 429 | 失敗節流 |
+| 429 | 失敗節流；60 秒內已經寄過一封，附 `retry_after_secs` |
+| 502 | `mail_failed` 信寄不出去；原因只寫在伺服器日誌 |
 
 #### 122–127 外部登入（P5）
 
@@ -3715,6 +3731,19 @@ name_header = ""
 # 群組用逗號分隔
 groups_header = ""
 
+[smtp]
+# 寄兩階段驗證的驗證碼；host 空白表示不提供信箱驗證碼
+host = ""
+port = 587
+# starttls、tls、none；none 只接受本機位址
+security = "starttls"
+# 帳號空白表示不用登入
+username = ""
+password_file = ""
+from = "pgmote@example.com"
+# 郵件伺服器用私有憑證時填根憑證，填了就只信任它
+ca_file = ""
+
 [ai]
 # AI 功能，預設關閉；開啟後會把結構資訊送到下面的位址
 enabled = false
@@ -4324,13 +4353,16 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 38.2 | 只通過密碼時呼叫其他端點 | 401 |
 | 38.3 | 同一組驗證碼用第二次 | 401 |
 | 38.4 | 用備用碼登入，再用同一組 | 第一次成功且剩餘數減 1；第二次 401 |
-| 38.5 | 用信箱驗證碼啟用與登入（待套件） | 都成功；超過 10 分鐘的碼 401 |
+| 38.5 | 用信箱驗證碼啟用與登入；用過期、舊的、別次登入的碼；60 秒內重寄 | 都成功；401；429 |
 | 38.6 | 連錯 5 次；中間重新輸入密碼 | 進入節流；重新輸入密碼不會讓次數歸零 |
 | 38.7 | 規定要啟用，沒設定的帳號登入 | 只能設定、改密碼、登出；設定完可以使用 |
 | 38.8 | 管理員重設 dev 的兩階段驗證 | dev 被登出，下次登入只要密碼 |
 | 38.9 | 搜尋資料庫檔 | 找不到驗證器密鑰與備用碼的明文 |
 | 38.10 | 移除時密碼錯誤；密碼正確 | 401 且仍啟用；移除成功，下次登入只要密碼 |
 | 38.11 | 待驗證期間密碼被管理員重設 | 送出正確驗證碼也登不進去 |
+| 38.12 | 用掃描工具讀畫面上的 QR 碼 | 內容和 `uri` 相同；中文與很長的帳號名稱也掃得到 |
+| 38.13 | 郵件伺服器連不上、憑證不受信任、帳密錯誤 | 502，畫面沒有細節，日誌有原因；密碼不出現在日誌 |
+| 38.14 | 兩種方式都啟用，移除其中一種 | 備用碼保留，下次登入仍要驗證碼 |
 
 ### 39 外部登入（P5）
 
@@ -4518,6 +4550,11 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-27 · Claude（46）（1 則）
+
+- 兩階段驗證（P5）：信箱驗證碼端點 117、118、120、`[smtp]` 設定、畫面上的 QR 碼、驗收 38.12 到 38.14。
+  📍 [兩階段驗證](#114121-兩階段驗證p5)
 
 ### 2026-12-27 · Claude（45）（1 則）
 
