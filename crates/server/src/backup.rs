@@ -19,7 +19,7 @@ use pgmote_shared::{BackupFile, BackupRequest, Empty, Items, JobInfo, RestoreReq
 use serde::Deserialize;
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader, BufWriter},
-    process::{ChildStdin, Command},
+    process::{Child, ChildStdin, Command},
     sync::Notify,
     task::JoinHandle,
 };
@@ -341,8 +341,26 @@ async fn send_script(job: &Arc<Job>, script: Script, stdin: &mut ChildStdin) -> 
     }
 }
 
-/// 執行工具：stderr 與 stdout 逐行寫進輸出，收到終止通知就結束子程序；有 SQL 內容就從標準輸入送
-async fn run_tool(job: &Arc<Job>, notify: &Notify, mut command: Command, script: Option<Script>) -> Result<(), String> {
+/// 先請工具自己停，它會連子程序一起結束並取消資料庫端的語句；不理會就強制結束
+async fn stop(child: &mut Child) {
+    let Some(pid) = child.id() else { return };
+    // SAFETY: 還沒回收，pid 不會被重用；負號表示整個程序群組
+    let signal = |signal| unsafe { libc::kill(-(pid as libc::pid_t), signal) };
+    signal(libc::SIGTERM);
+    if tokio::time::timeout(Duration::from_secs(5), child.wait()).await.is_err() {
+        signal(libc::SIGKILL);
+        let _ = child.wait().await;
+    }
+}
+
+async fn cancelled(notify: &Notify) -> String {
+    notify.notified().await;
+    "已終止".into()
+}
+
+/// 執行工具：stderr 與 stdout 逐行寫進輸出，`halt` 有結果就中止；有 SQL 內容就從標準輸入送
+async fn run_tool(job: &Arc<Job>, halt: impl Future<Output = String>, mut command: Command, script: Option<Script>) -> Result<(), String> {
+    command.process_group(0);
     command.stdin(if script.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     let mut child = command.spawn().map_err(|e| format!("無法啟動工具：{e}"))?;
     let out = pump(job, child.stdout.take());
@@ -365,10 +383,10 @@ async fn run_tool(job: &Arc<Job>, notify: &Notify, mut command: Command, script:
             let _ = (out.await, err.await);
             return Err(error);
         }
-        _ = notify.notified() => {
-            let _ = child.kill().await;
+        reason = halt => {
+            stop(&mut child).await;
             let _ = (out.await, err.await);
-            return Err("已終止".into());
+            return Err(reason);
         }
     };
     let _ = (out.await, err.await);
@@ -638,10 +656,13 @@ pub async fn backup(
     let info = job.info();
     let link_name = link.info.name.clone();
     tokio::spawn(async move {
-        let written = tokio::select! {
-            result = run_tool(&job, &notify, command, None) => result,
-            error = space.overflow() => Err(error.body.message),
+        let halt = async {
+            tokio::select! {
+                reason = cancelled(&notify) => reason,
+                error = space.overflow() => error.body.message,
+            }
         };
+        let written = run_tool(&job, halt, command, None).await;
         drop(forward);
         for temp in temps {
             let _ = std::fs::remove_file(temp);
@@ -782,7 +803,7 @@ pub async fn restore(
     let info = job.info();
     let link_name = link.info.name.clone();
     tokio::spawn(async move {
-        let result = run_tool(&job, &notify, command, script).await;
+        let result = run_tool(&job, cancelled(&notify), command, script).await;
         drop(forward);
         for temp in temps {
             let _ = std::fs::remove_file(temp);
