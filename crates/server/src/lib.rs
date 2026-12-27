@@ -291,7 +291,7 @@ fn spawn_background(state: AppState) {
 /// 啟動伺服器
 pub async fn run(config: Config) -> Result<(), String> {
     config::refuse_root()?;
-    let store = Store::open(&config.data_dir)?;
+    let store = Store::open(&config)?;
     let file_dek = keyfile::load(&config, &store)?;
     external::warn_unknown_roles(&config, &store)?;
     let auth = Auth::new(needs_setup(&store)?, file_dek);
@@ -328,7 +328,7 @@ pub use keyfile::export as export_key;
 /// 清掉 admin 的密碼；沒有別人解得開資料金鑰時，一併清除已存密文
 pub fn reset_admin(config: &Config) -> Result<(), String> {
     config::refuse_root()?;
-    let store = Store::open(&config.data_dir)?;
+    let store = Store::open(config)?;
     let key_file = config.key_file && keyfile::exists(&config.data_dir);
 
     println!("這個動作會：");

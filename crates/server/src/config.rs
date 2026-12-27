@@ -11,9 +11,11 @@ use serde::Deserialize;
 
 pub mod login;
 pub mod smtp;
+pub mod storage;
 
 use login::{Login, RawLogin};
 use smtp::{RawSmtp, Smtp};
+use storage::{RawStorage, Storage};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -49,6 +51,8 @@ pub struct Config {
     pub login: Login,
     /// 沒設定就不能寄驗證碼
     pub smtp: Option<Smtp>,
+    /// 沒設定就用資料目錄裡的 SQLite
+    pub storage: Option<Storage>,
     /// AI 功能開關，預設關閉
     pub ai_enabled: bool,
     /// AI 服務的位址，結尾沒有斜線
@@ -76,6 +80,7 @@ struct RawConfig {
     security: RawSecurity,
     auth: RawLogin,
     smtp: RawSmtp,
+    storage: RawStorage,
     ai: RawAi,
     cloud: RawCloud,
 }
@@ -164,6 +169,7 @@ impl Default for RawConfig {
             security: RawSecurity::default(),
             auth: RawLogin::default(),
             smtp: RawSmtp::default(),
+            storage: RawStorage::default(),
             ai: RawAi::default(),
             cloud: RawCloud::default(),
         }
@@ -314,6 +320,7 @@ impl Config {
             key_file,
             login,
             smtp: raw.smtp.check()?,
+            storage: raw.storage.check()?,
             ai_enabled: raw.ai.enabled,
             ai_base_url: service_url("ai.base_url", &raw.ai.base_url)?,
             cloud_test_url: local_url("cloud.test_url", &raw.cloud.test_url)?,

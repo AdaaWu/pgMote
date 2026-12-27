@@ -1,6 +1,8 @@
-//! 存取本地儲存的介面
+//! 存取本地儲存的介面；同一套語句可以在 SQLite 與 PostgreSQL 執行
 
 use std::{fmt, ops::Deref};
+
+pub mod postgres;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -9,6 +11,8 @@ pub enum Error {
     NoRows,
     /// 違反唯一、外鍵或檢查限制
     Constraint(String),
+    /// 連不到存放設定的 PostgreSQL
+    Unavailable(String),
     Other(String),
 }
 
@@ -16,6 +20,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoRows => f.write_str("查不到資料"),
+            Self::Unavailable(message) => write!(f, "連不到設定資料庫：{message}"),
             Self::Constraint(message) | Self::Other(message) => f.write_str(message),
         }
     }
@@ -214,27 +219,41 @@ impl<T> Optional<T> for Result<T> {
     }
 }
 
-pub struct Connection(rusqlite::Connection);
+enum Backend {
+    Sqlite(rusqlite::Connection),
+    Postgres(Box<postgres::Postgres>),
+}
+
+pub struct Connection(Backend);
 
 impl Connection {
     pub fn sqlite(conn: rusqlite::Connection) -> Self {
-        Self(conn)
+        Self(Backend::Sqlite(conn))
+    }
+
+    /// 使用前確認連線可用，斷線時重連
+    pub fn ready(&mut self) -> Result<()> {
+        match &mut self.0 {
+            Backend::Sqlite(_) => Ok(()),
+            Backend::Postgres(conn) => conn.ready(),
+        }
     }
 
     /// 回傳異動的列數
     pub fn execute(&self, sql: &str, params: impl Params) -> Result<usize> {
-        Ok(self.0.execute(sql, rusqlite::params_from_iter(params.values()))?)
+        let values = params.values();
+        match &self.0 {
+            Backend::Sqlite(conn) => Ok(conn.execute(sql, rusqlite::params_from_iter(values))?),
+            Backend::Postgres(conn) => conn.execute(sql, &values),
+        }
     }
 
     pub fn query(&self, sql: &str, params: impl Params) -> Result<Vec<Row>> {
-        let mut statement = self.0.prepare(sql)?;
-        let width = statement.column_count();
-        let mut rows = statement.query(rusqlite::params_from_iter(params.values()))?;
-        let mut found = Vec::new();
-        while let Some(row) = rows.next()? {
-            found.push(Row((0..width).map(|at| read_sqlite(row, at)).collect::<Result<_>>()?));
+        let values = params.values();
+        match &self.0 {
+            Backend::Sqlite(conn) => query_sqlite(conn, sql, values),
+            Backend::Postgres(conn) => conn.query(sql, &values),
         }
-        Ok(found)
     }
 
     /// 每一列交給 `read` 轉換
@@ -253,13 +272,27 @@ impl Connection {
     }
 
     fn batch(&self, sql: &str) -> Result<()> {
-        Ok(self.0.execute_batch(sql)?)
+        match &self.0 {
+            Backend::Sqlite(conn) => Ok(conn.execute_batch(sql)?),
+            Backend::Postgres(conn) => conn.batch(sql),
+        }
     }
 
     pub fn transaction(&mut self) -> Result<Transaction<'_>> {
         self.batch("BEGIN")?;
         Ok(Transaction { conn: self, open: true })
     }
+}
+
+fn query_sqlite(conn: &rusqlite::Connection, sql: &str, values: Vec<Value>) -> Result<Vec<Row>> {
+    let mut statement = conn.prepare(sql)?;
+    let width = statement.column_count();
+    let mut rows = statement.query(rusqlite::params_from_iter(values))?;
+    let mut found = Vec::new();
+    while let Some(row) = rows.next()? {
+        found.push(Row((0..width).map(|at| read_sqlite(row, at)).collect::<Result<_>>()?));
+    }
+    Ok(found)
 }
 
 fn read_sqlite(row: &rusqlite::Row<'_>, at: usize) -> Result<Value> {

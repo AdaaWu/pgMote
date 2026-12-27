@@ -123,7 +123,14 @@ impl IntoResponse for ApiErr {
 
 impl From<crate::db::Error> for ApiErr {
     fn from(error: crate::db::Error) -> Self {
-        Self::internal(error)
+        match error {
+            crate::db::Error::Unavailable(_) => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "store_unavailable",
+                "連不到存放設定的資料庫，請稍後再試；一直沒有恢復時請通知管理員",
+            ),
+            other => Self::internal(other),
+        }
     }
 }
 

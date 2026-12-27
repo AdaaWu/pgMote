@@ -1,4 +1,4 @@
-//! SQLite 本地儲存：開檔、權限、遷移
+//! 本地儲存：SQLite 的開檔、權限、遷移，或改用設定檔指定的 PostgreSQL
 
 use std::{
     fs,
@@ -9,9 +9,12 @@ use std::{
 use rusqlite::Connection as Sqlite;
 
 use crate::{
-    clock,
-    db::{self, Connection},
+    accounts, clock,
+    config::{Config, storage::Storage},
+    db::{self, Connection, postgres},
 };
+
+const FILE: &str = "pgmote.db";
 
 /// 依序套用的結構遷移，序號即 `user_version`
 const MIGRATIONS: &[&str] = &[
@@ -345,68 +348,103 @@ pub fn write_private(path: &Path, content: &[u8]) -> Result<(), String> {
     tighten(path, 0o600)
 }
 
-impl Store {
-    /// 開啟資料目錄下的本地儲存檔，並套用尚未執行的遷移
-    pub fn open(data_dir: &Path) -> Result<Self, String> {
-        fs::create_dir_all(data_dir).map_err(|e| format!("無法建立資料目錄 {}：{e}", data_dir.display()))?;
-        tighten(data_dir, 0o700)?;
+fn prepare_dir(data_dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(data_dir).map_err(|e| format!("無法建立資料目錄 {}：{e}", data_dir.display()))?;
+    tighten(data_dir, 0o700)
+}
 
-        let path = data_dir.join("pgmote.db");
-        if !path.exists() {
-            write_private(&path, b"")?;
-        }
-        let mut conn = Sqlite::open(&path).map_err(|e| format!("無法開啟 {}：{e}", path.display()))?;
-        conn.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
-        conn.busy_timeout(std::time::Duration::from_millis(5000)).map_err(|e| e.to_string())?;
+/// 建好之後還沒有人用過
+fn is_unused(conn: &Connection) -> db::Result<bool> {
+    let logged = conn.query_row("SELECT EXISTS (SELECT 1 FROM audit_log)", [], |row| row.get::<bool>(0))?;
+    Ok(!logged && accounts::needs_setup(conn)?)
+}
 
-        // 升級會重建被參照的表，外鍵開著時會連帶刪掉子表的資料；交易裡不能切換，要先關
-        conn.pragma_update(None, "foreign_keys", "OFF").map_err(|e| e.to_string())?;
-        Self::migrate(&mut conn, data_dir).map_err(|e| format!("本地儲存的結構升級失敗：{e}"))?;
-        conn.pragma_update(None, "foreign_keys", "ON").map_err(|e| e.to_string())?;
-
-        for name in ["pgmote.db", "pgmote.db-wal", "pgmote.db-shm"] {
-            let file = data_dir.join(name);
-            if file.exists() {
-                tighten(&file, 0o600)?;
-            }
-        }
-
-        Ok(Self { conn: Arc::new(Mutex::new(Connection::sqlite(conn))) })
-    }
-
-    fn migrate(conn: &mut Sqlite, data_dir: &Path) -> Result<(), String> {
-        let sql_error = |e: rusqlite::Error| e.to_string();
-        let version =
-            conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).map_err(sql_error)? as usize;
-        if version >= MIGRATIONS.len() {
-            return Ok(());
-        }
-        if version > 0 {
-            Self::back_up(conn, data_dir, version)?;
-        }
-        let tx = conn.transaction().map_err(sql_error)?;
-        for sql in &MIGRATIONS[version..] {
-            tx.execute_batch(sql).map_err(sql_error)?;
-        }
-        let broken = tx
-            .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row.get::<_, i64>(0))
-            .map_err(sql_error)?;
-        if broken > 0 {
-            return Err(format!("有 {broken} 筆資料的參照不完整，已放棄升級，原本的資料沒有變動"));
-        }
-        tx.pragma_update(None, "user_version", MIGRATIONS.len() as i64).map_err(sql_error)?;
-        tx.commit().map_err(sql_error)
-    }
-
-    /// 升級前先存一份完整的副本
-    fn back_up(conn: &Sqlite, data_dir: &Path, version: usize) -> Result<(), String> {
-        let stamp = clock::now().chars().filter(char::is_ascii_digit).collect::<String>();
-        let path = data_dir.join(format!("pgmote.db.bak-{version}-{stamp}"));
+/// 開啟資料目錄下的 SQLite 檔，並套用尚未執行的遷移
+fn open_file(data_dir: &Path) -> Result<Connection, String> {
+    prepare_dir(data_dir)?;
+    let path = data_dir.join(FILE);
+    if !path.exists() {
         write_private(&path, b"")?;
-        let target = path.to_str().ok_or("資料目錄的路徑不是 UTF-8，無法備份")?;
-        conn.execute("VACUUM INTO ?1", [target]).map_err(|e| format!("無法備份到 {}：{e}", path.display()))?;
-        println!("本地儲存升級前已備份到 {}", path.display());
-        Ok(())
+    }
+    let mut conn = Sqlite::open(&path).map_err(|e| format!("無法開啟 {}：{e}", path.display()))?;
+    conn.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
+    conn.busy_timeout(std::time::Duration::from_millis(5000)).map_err(|e| e.to_string())?;
+
+    // 升級會重建被參照的表，外鍵開著時會連帶刪掉子表的資料；交易裡不能切換，要先關
+    conn.pragma_update(None, "foreign_keys", "OFF").map_err(|e| e.to_string())?;
+    migrate(&mut conn, data_dir).map_err(|e| format!("本地儲存的結構升級失敗：{e}"))?;
+    conn.pragma_update(None, "foreign_keys", "ON").map_err(|e| e.to_string())?;
+
+    for name in [FILE, "pgmote.db-wal", "pgmote.db-shm"] {
+        let file = data_dir.join(name);
+        if file.exists() {
+            tighten(&file, 0o600)?;
+        }
+    }
+
+    Ok(Connection::sqlite(conn))
+}
+
+fn migrate(conn: &mut Sqlite, data_dir: &Path) -> Result<(), String> {
+    let sql_error = |e: rusqlite::Error| e.to_string();
+    let version =
+        conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0)).map_err(sql_error)? as usize;
+    if version >= MIGRATIONS.len() {
+        return Ok(());
+    }
+    if version > 0 {
+        back_up(conn, data_dir, version)?;
+    }
+    let tx = conn.transaction().map_err(sql_error)?;
+    for sql in &MIGRATIONS[version..] {
+        tx.execute_batch(sql).map_err(sql_error)?;
+    }
+    let broken = tx
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |row| row.get::<_, i64>(0))
+        .map_err(sql_error)?;
+    if broken > 0 {
+        return Err(format!("有 {broken} 筆資料的參照不完整，已放棄升級，原本的資料沒有變動"));
+    }
+    tx.pragma_update(None, "user_version", MIGRATIONS.len() as i64).map_err(sql_error)?;
+    tx.commit().map_err(sql_error)
+}
+
+/// 升級前先存一份完整的副本
+fn back_up(conn: &Sqlite, data_dir: &Path, version: usize) -> Result<(), String> {
+    let stamp = clock::now().chars().filter(char::is_ascii_digit).collect::<String>();
+    let path = data_dir.join(format!("pgmote.db.bak-{version}-{stamp}"));
+    write_private(&path, b"")?;
+    let target = path.to_str().ok_or("資料目錄的路徑不是 UTF-8，無法備份")?;
+    conn.execute("VACUUM INTO ?1", [target]).map_err(|e| format!("無法備份到 {}：{e}", path.display()))?;
+    println!("本地儲存升級前已備份到 {}", path.display());
+    Ok(())
+}
+
+/// 另開執行緒等待結果；非同步的執行環境裡不能直接等
+fn wait<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| scope.spawn(work).join().expect("本地儲存的工作不應中止"))
+}
+
+fn open_postgres(storage: &Storage, data_dir: &Path) -> Result<Connection, String> {
+    prepare_dir(data_dir)?;
+    let conn = postgres::open(storage).map_err(|e| format!("無法使用 [storage] 指定的資料庫：{e}"))?;
+    let old = data_dir.join(FILE);
+    if old.exists() && is_unused(&conn).map_err(|e| e.to_string())? {
+        return Err(format!(
+            "資料目錄裡有舊的資料，[storage] 指定的資料庫還是空的。要重新開始請把 {} 移到別的地方",
+            old.display()
+        ));
+    }
+    Ok(conn)
+}
+
+impl Store {
+    pub fn open(config: &Config) -> Result<Self, String> {
+        let conn = match &config.storage {
+            None => open_file(&config.data_dir)?,
+            Some(storage) => wait(|| open_postgres(storage, &config.data_dir))?,
+        };
+        Ok(Self { conn: Arc::new(Mutex::new(conn)) })
     }
 
     /// 在阻塞執行緒池上執行一段存取
@@ -418,6 +456,7 @@ impl Store {
         let conn = self.conn.clone();
         tokio::task::spawn_blocking(move || {
             let mut guard = conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.ready()?;
             work(&mut guard)
         })
         .await
@@ -425,8 +464,11 @@ impl Store {
     }
 
     /// 同步執行一段存取，只給啟動階段與指令使用
-    pub fn call_blocking<T>(&self, work: impl FnOnce(&mut Connection) -> db::Result<T>) -> db::Result<T> {
-        let mut guard = self.conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        work(&mut guard)
+    pub fn call_blocking<T: Send>(&self, work: impl FnOnce(&mut Connection) -> db::Result<T> + Send) -> db::Result<T> {
+        wait(|| {
+            let mut guard = self.conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.ready()?;
+            work(&mut guard)
+        })
     }
 }

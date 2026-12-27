@@ -93,8 +93,9 @@ pub async fn list(State(state): State<AppState>, Query(query): Query<AuditQuery>
         None => i64::MAX,
         Some(text) => text.parse::<i64>().map_err(|_| ApiErr::field("before_id", "必須是整數"))?,
     };
-    let event = query.event.filter(|e| !e.is_empty());
-    let username = query.username.filter(|name| !name.is_empty()).map(|name| name.to_ascii_lowercase());
+    // 空字串代表不篩選
+    let event = query.event.unwrap_or_default();
+    let username = query.username.unwrap_or_default().to_ascii_lowercase();
 
     let mut items = state
         .store
@@ -102,7 +103,7 @@ pub async fn list(State(state): State<AppState>, Query(query): Query<AuditQuery>
             conn.query_map::<_, Vec<_>>(
                 "SELECT id, occurred_at, event, outcome, client_ip, username, connection_name, target
                  FROM audit_log
-                 WHERE id < ?1 AND (?2 IS NULL OR event = ?2) AND (?4 IS NULL OR lower(username) = ?4)
+                 WHERE id < ?1 AND (?2 = '' OR event = ?2) AND (?4 = '' OR lower(username) = ?4)
                  ORDER BY id DESC
                  LIMIT ?3",
                 params![before_id, event, limit + 1, username],

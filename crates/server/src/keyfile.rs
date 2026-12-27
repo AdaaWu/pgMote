@@ -108,7 +108,7 @@ fn ask_password(prompt: &str) -> Result<Zeroizing<String>, String> {
 /// 用本地帳號的密碼解開資料金鑰，寫成金鑰檔
 pub fn export(config: &Config) -> Result<(), String> {
     config::refuse_root()?;
-    let store = Store::open(&config.data_dir)?;
+    let store = Store::open(config)?;
     println!("這個動作會把解開已存密碼用的金鑰寫進資料目錄。之後拿到資料目錄的人就能解開那些密碼。");
     let name = ask("本地帳號（直接按 Enter 用 admin）：")?;
     let name = if name.trim().is_empty() { accounts::ADMIN.to_owned() } else { name.trim().to_owned() };
