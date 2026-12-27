@@ -33,6 +33,7 @@ const EVENTS: &[(&str, &str)] = &[
     ("connection.updated", "修改連線設定"),
     ("connection.deleted", "刪除連線設定"),
     ("connection.shared", "變更連線的共用對象"),
+    ("connection.transferred", "轉移連線的擁有權"),
     ("connection.exported", "匯出連線清單"),
     ("connection.imported", "匯入連線清單"),
     ("batch.run", "批次測試或查詢"),

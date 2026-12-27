@@ -3,8 +3,8 @@
 use crate::i18n::{server_text, t, tf};
 use leptos::{ev, prelude::*, task::spawn_local};
 use pgmote_shared::{
-    ApiError, ConnectionInfo, GroupInfo, GroupWrite, IdResponse, ImportNote, ImportReport, ShareKind, ShareList,
-    ShareTarget,
+    ApiError, ConnectionInfo, GroupInfo, GroupWrite, IdResponse, ImportNote, ImportReport, OwnerChange,
+    ShareKind, ShareList, ShareTarget,
 };
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
@@ -25,7 +25,9 @@ fn target_label(target: &ShareTarget) -> String {
 pub fn ShareDialog(connection: ConnectionInfo, #[prop(into)] on_close: Callback<()>) -> impl IntoView {
     let ws = expect_context::<Ws>();
     let url = format!("/api/connections/{}/shares", connection.id);
+    let id = connection.id;
     let choices = RwSignal::new(None::<Vec<ShareTarget>>);
+    let heirs = RwSignal::new(Vec::<ShareTarget>::new());
     let chosen = RwSignal::new(Vec::<(ShareKind, i64)>::new());
     let error = RwSignal::new(None::<ApiError>);
     let busy = RwSignal::new(false);
@@ -34,6 +36,7 @@ pub fn ShareDialog(connection: ConnectionInfo, #[prop(into)] on_close: Callback<
         match api::get::<ShareList>(&load).await {
             Ok(list) => {
                 let _ = chosen.try_set(list.items.iter().map(|item| (item.kind, item.id)).collect());
+                let _ = heirs.try_set(list.heirs);
                 let _ = choices.try_set(Some(list.choices));
             }
             Err(e) => _ = error.try_set(Some(e)),
@@ -48,7 +51,7 @@ pub fn ShareDialog(connection: ConnectionInfo, #[prop(into)] on_close: Callback<
         });
         let url = url.clone();
         spawn_local(async move {
-            match api::put::<_, ShareList>(&url, &ShareList { items, choices: Vec::new() }).await {
+            match api::put::<_, ShareList>(&url, &ShareList { items, ..ShareList::default() }).await {
                 Ok(_) => {
                     ws.reload_connections();
                     let _ = on_close.try_run(());
@@ -114,7 +117,83 @@ pub fn ShareDialog(connection: ConnectionInfo, #[prop(into)] on_close: Callback<
                     </button>
                 </div>
             </form>
+            <Show when=move || choices.with(Option::is_some)>
+                <OwnerForm id=id heirs=heirs on_close=on_close />
+            </Show>
         </Modal>
+    }
+}
+
+/// 把擁有權交給已經共用的人；選好對象後再確認一次才送出
+#[component]
+fn OwnerForm(id: i64, heirs: RwSignal<Vec<ShareTarget>>, on_close: Callback<()>) -> impl IntoView {
+    let ws = expect_context::<Ws>();
+    let picked = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<ApiError>);
+    let busy = RwSignal::new(false);
+    let heir = move || picked.get().parse::<i64>().ok().and_then(|id| heirs.with(|heirs| heirs.iter().find(|heir| heir.id == id).cloned()));
+    let submit = move |ev: ev::SubmitEvent| {
+        ev.prevent_default();
+        let Some(heir) = untrack(heir) else { return };
+        busy.set(true);
+        error.set(None);
+        spawn_local(async move {
+            let body = OwnerChange { user_id: heir.id };
+            match api::put::<_, IdResponse<i64>>(&format!("/api/connections/{id}/owner"), &body).await {
+                Ok(_) => {
+                    ws.reload_groups();
+                    ws.reload_connections();
+                    ws.reload_links();
+                    let _ = on_close.try_run(());
+                }
+                Err(e) => {
+                    let _ = error.try_set(Some(e));
+                    let _ = busy.try_set(false);
+                }
+            }
+        });
+    };
+    view! {
+        <form class="dialog-part" on:submit=submit>
+            <h3>{t("轉移擁有權")}</h3>
+            {move || {
+                if heirs.with(Vec::is_empty) {
+                    return view! { <p class="muted">{t("先共用給能管理連線的帳號並儲存，就能把這條連線交給對方。")}</p> }.into_any();
+                }
+                view! {
+                    <label>
+                        {t("新的擁有者")}
+                        <select prop:value=picked on:change=move |ev| picked.set(event_target_value(&ev))>
+                            <option value="">{t("請選擇")}</option>
+                            {heirs.get().into_iter().map(|heir| view! { <option value=heir.id.to_string()>{heir.name}</option> }).collect_view()}
+                        </select>
+                    </label>
+                }
+                    .into_any()
+            }}
+            {move || {
+                heir()
+                    .map(|heir| {
+                        view! {
+                            <div class="notice warn">
+                                <p>{tf("交給 {0} 之後，只有對方能修改、刪除與共用這條連線；想拿回來，要請對方轉回來。", &[&heir.name])}</p>
+                                <ul>
+                                    <li>{t("你會變成被共用的人，保留自己的資料庫帳號與密碼。")}</li>
+                                    <li>{t("你的密碼不會給對方；對方沒記住自己的帳密時，會看到你的資料庫帳號名稱。")}</li>
+                                    <li>{t("用戶端憑證、切換角色、參數、連入後執行的語句與 SSH 憑證會清掉。")}</li>
+                                    <li>{t("你從這條連線開著的分頁、終端機與背景程序會關閉。")}</li>
+                                </ul>
+                            </div>
+                            <div class="actions">
+                                <button class="btn danger" type="submit" disabled=move || busy.get()>
+                                    {tf("轉移給 {0}", &[&heir.name])}
+                                </button>
+                            </div>
+                        }
+                    })
+            }}
+            <ErrorBox error=error />
+        </form>
     }
 }
 
