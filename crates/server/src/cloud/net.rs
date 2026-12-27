@@ -10,6 +10,7 @@ use http_body_util::Full;
 use serde_json::Value;
 use zeroize::Zeroizing;
 
+pub use crate::https::{encode, form_body};
 use crate::{
     error::ApiErr,
     https::{self, Failure},
@@ -211,23 +212,6 @@ pub fn json_reason(body: &[u8]) -> Option<(String, String)> {
     let message = error["message"].as_str().or(body["error_description"].as_str()).or(body["message"].as_str())?;
     let code = error["code"].as_str().or(error.as_str()).unwrap_or_default();
     Some((code.to_owned(), message.to_owned()))
-}
-
-/// 照 RFC 3986 編碼，斜線也編
-pub fn encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
-
-pub fn form_body(fields: &[(&str, &str)]) -> String {
-    fields.iter().map(|(name, value)| format!("{}={}", encode(name), encode(value))).collect::<Vec<_>>().join("&")
 }
 
 /// 識別碼的一段，編碼後放進路徑
