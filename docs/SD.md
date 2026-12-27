@@ -647,6 +647,7 @@ flowchart TD
 | `theme` | `system`、`light`、`dark` | `system` |
 | `row_limit` | 100 到 100000 的整數 | 1000 |
 | `language` | `system` 或有翻譯檔的語系代碼（`zh-TW`、`en`、`zh-CN`） | `system` |
+| `tree/{連線編號}`、`tree/{連線編號}/{資料庫}` | 物件樹要顯示的資料庫或 schema，JSON 字串陣列（端點 187） | 沒有這一列，全部顯示 |
 
 ### query_history、snippets
 
@@ -905,6 +906,7 @@ flowchart TD
 | 173 | GET | `/api/links/{lid}/pgd/replication` | 複寫延遲與 Raft 狀態（P6） | 47.2、47.3 |
 | 185 | POST | `/api/links/{lid}/db/{db}/tables/{oid}/export` | 匯出資料表到檔案空間（P5） | 43.10 |
 | 186 | PUT | `/api/connections/{id}/owner` | 把共用的連線交給另一個帳號（P5） | 40.13–40.15 |
+| 187 | PUT | `/api/links/{lid}/shown` | 物件樹只顯示指定的資料庫或 schema（P1） | 49.30、49.31 |
 
 路徑中的 `{db}` 是資料庫名稱，需做 URL 編碼。`{kind}` 為 `database`、`schema`、`table`、`view`、`index`、`function`、`role` 之一；P2 起另有 `sequence`、`type`、`domain`、`extension`、`matview`、`constraint`、`rule`、`tablespace`、`collation`、`cast`、`statistics`、`trigger`、`event_trigger`、`language`、`policy`、`publication`、`subscription`、`fdw`、`foreign_server`、`foreign_table`、`user_mapping`、`ts_config`、`ts_dictionary`、`ts_parser`、`ts_template`、`aggregate`、`operator`；連到 EPAS 時另有 `package`、`synonym`、`compound_trigger`、`resource_group`。
 
@@ -1418,7 +1420,7 @@ GET /api/links/{lid}/roles
 GET /api/links/{lid}/db/{db}/schemas
 ```
 
-**Response (200)**：系統 schema 的 `is_system` 為 `true`，前端預設收合。
+**Response (200)**：系統 schema 的 `is_system` 為 `true`，前端預設收合。`hidden` 為 `true` 代表這個帳號選擇不在物件樹顯示（端點 187），資料庫清單也有同一欄。
 
 ```json
 {
@@ -1430,6 +1432,19 @@ GET /api/links/{lid}/db/{db}/schemas
 ```
 
 **狀態碼**：`200`／`401`／`404`／`502 pg_connect_failed`／`502 pg_error`
+
+#### 187 物件樹只顯示指定的資料庫或 schema（P1）
+
+```json
+{ "database": "shop", "names": ["public", "sales"] }
+```
+
+- `database` 給名稱時設定那個資料庫的 schema，`null` 時設定這條連線的資料庫。
+- `names` 是要顯示的名稱；空陣列代表全部顯示。設定後新建的資料庫或 schema 不會自動出現，物件樹會列出隱藏了幾個。
+- 只影響物件樹，每個帳號對每條連線各記一份；搜尋、關聯圖、備份等其他地方照樣看得到。系統 schema 不受影響。
+- 存在 `preferences`，鍵是 `tree/{連線編號}` 與 `tree/{連線編號}/{資料庫}`；刪除連線時一起清掉。
+
+**Response (200)**：`{}`。**狀態碼**：`200`／`401`／`404`／`422`（名稱空白或太長、臨時連線）
 
 #### 18 列出 schema 內的物件
 
@@ -2377,7 +2392,7 @@ POST /api/links/{lid}/db/{db}/ddl/job
 
 #### 59 偵測備份還原工具（P3）
 
-**Response (200)**：`{ "items": [ { "name": "pg_dump", "path": "/usr/bin/pg_dump", "version": "pg_dump (PostgreSQL) 18.1" } ] }`；找不到的工具 `path` 為 `null`。
+**Response (200)**：`{ "items": [ { "name": "pg_dump", "path": "/usr/bin/pg_dump", "version": "pg_dump (PostgreSQL) 18.1", "outdated": false } ] }`；找不到的工具 `path` 為 `null`。`outdated` 為 `true` 代表這一版有安全漏洞，還原時不使用。
 
 路徑來源依序：設定檔 `[tools]` 的 `bin_dir`、系統 PATH、常見安裝位置（各版本的 PostgreSQL 安裝目錄、Postgres.app、Homebrew）。API 不接受任何路徑參數。
 
@@ -2389,15 +2404,18 @@ POST /api/links/{lid}/db/{db}/ddl/job
 ```
 
 - `scope`：`database`（pg_dump）、`globals`（pg_dumpall 只輸出角色與表空間）、`roles`、`tablespaces`、`server`（pg_dumpall 整台）。
-- `format`：`custom`、`plain`、`tar`；`database` 以外只能 `plain`。
+- `format`：`custom`、`plain`、`tar`、`directory`；`database` 以外只能 `plain`。
+- `jobs`（選填，1 到 64，只有 `directory`）：同時備份幾張資料表，會多開同樣數量的資料庫連線。
 - `section`：`all`、`schema`、`data`、`statistics`（工具 18 起），或以逗號組合 `pre-data`（索引與約束之前的結構）、`data`、`post-data`（索引、約束、觸發器）；分段與 `statistics` 只有 `database` 可用。
 - 範圍（選填）：`schemas`、`tables`、`exclude_schemas`、`exclude_tables`、`exclude_table_data`（只留結構）、`with_children`（連同分割區與子表）；`server` 可用 `exclude_databases`。
 - `flags`：固定清單內的開關，名稱同官方工具的長選項，例如 `no-comments`、`inserts`、`clean`；清單外的回 `422`。
-- 其他（選填）：`role`、`encoding`、`compress`（0 到 9，自訂格式）、`rows_per_insert`、`lock_wait`（秒）、`extra_float_digits`。
+- 其他（選填）：`role`、`encoding`、`compress`（0 到 9，自訂與目錄格式）、`rows_per_insert`、`lock_wait`（秒）、`extra_float_digits`。
 - 檔名由伺服器產生：`連線-資料庫-時間.副檔名`，寫進自己檔案空間的 `folder`（選填，預設 `backups`），只有擁有者可讀寫；`backups` 以外的資料夾要有 `files` 權限（P5）。
 - 先寫在暫存位置，成功才搬到目的地，清單上不會出現寫到一半的檔案。寫入期間超過容量上限就中止。
 - 工具以參數陣列執行、不經過 shell；密碼以環境變數交給工具；連線的憑證內容寫成暫存檔（只有擁有者可讀寫），結束後刪除。
-- 工具的 `--verbose` 訊息成為背景程序輸出；終止時結束工具程序並刪除未完成的檔案。
+- 工具的 `--verbose` 訊息成為背景程序輸出；終止時結束工具與它開的子程序，並刪除未完成的檔案。
+- 目錄格式產生一個 `.pgdir` 結尾的資料夾，各端點都把它當成一個檔案：大小是合計、下載時打包成 `.pgdir.tar`、改名要保留結尾、刪除就整個刪掉（D95）。
+- `.pgdir` 這個結尾只給備份工具用：上傳、建立資料夾、改名、匯出到這種名稱或放進裡面都回 `422`。
 
 **Response (202)**：背景程序資訊，`kind` 為 `backup`。**狀態碼**：`202`／`401`／`403`／`404`／`413 quota_exceeded`／`422`（含找不到工具）／`429`
 
@@ -2415,9 +2433,10 @@ POST /api/links/{lid}/db/{db}/ddl/job
 ```
 
 - `file` 是檔案空間裡的路徑；`backups` 以外的檔案要有 `files` 權限（P5）。
-- 自訂與 tar 格式用 pg_restore；純文字 SQL 用 psql，加上遇錯即停。
+- 自訂、tar 與目錄格式用 pg_restore；純文字 SQL 用 psql，加上遇錯即停。
 - `clean` 會先刪除同名物件（危險操作，畫面要確認）。
 - 純文字 SQL 從標準輸入送進受限模式的 psql，檔案裡的反斜線指令一律拒絕；只有官方工具寫法的切換資料庫會放行（D88）。psql 要 13.22、14.19、15.14、16.10、17.6 以上或 18，太舊回 `422`。
+- 自訂、tar 與目錄格式要 pg_restore 14.25、15.20、16.16、17.12、18.7 以上或 19；更舊的有安全漏洞，回 `422`（D97）。
 - 還原工具是 17 以上、伺服器比 17 舊時，封存檔先轉成 SQL 再由 psql 執行，並拿掉舊伺服器不認得的 `transaction_timeout` 設定；這時一次一個工作，遇到第一個錯誤就停止。
 - `section` 同備份的分段寫法，純文字不支援。
 - 範圍（選填，純文字不支援）：`schemas`、`exclude_schemas`、`tables`、`indexes`、`functions`（要寫參數型別）、`triggers`。
@@ -4281,6 +4300,12 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 26.13 | 上傳含主機指令、讀寫檔案、管線、反引號、切換到別台主機的 SQL 檔並還原 | 還原失敗，pgMote 主機沒有多出檔案 |
 | 26.14 | 用 18 以上的工具還原到 PostgreSQL 14，純文字與自訂格式各一次 | 成功，內容相同 |
 | 26.15 | 自訂格式同時 2 個工作還原前段與資料，再只還原主鍵 | 前者沒有主鍵；後者補上 |
+| 26.16 | 目錄格式用 4 個工作備份，再用 4 個工作還原到空資料庫 | 兩邊筆數相同；清單顯示一個項目與合計大小 |
+| 26.17 | 下載目錄格式的備份，解開後用官方工具列內容 | tar 解得開，官方工具讀得到 |
+| 26.18 | 上傳、建資料夾、改名、匯出成 `.pgdir` 結尾，或存取裡面的檔案 | 皆 422，備份內容沒有變 |
+| 26.19 | 目錄格式備份或還原做到一半終止 | 工具與它開的子程序都結束，資料庫端的語句停止，沒有留下檔案 |
+| 26.20 | 其他格式填 `jobs`、工作數 0 或 65 | 皆 422 |
+| 26.21 | pg_restore 是有漏洞的版本時還原自訂、tar、目錄格式 | 422 並說明要更新到哪一版；純文字還原與備份不受影響；備份頁標出這個工具 |
 
 ### 27 伺服器參數管理（P3）
 
@@ -4651,6 +4676,9 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 49.27 | 結果表格選取一塊儲存格後複製，再用含欄名複製 | 貼到試算表時列與欄對齊；含欄名時第一列是欄名 |
 | 49.28 | 選取 SQL 文字按轉大寫、轉小寫、切換註解 | 只改選取的文字，可以復原 |
 | 49.25 | 新增欄位、角色、檢視等名稱含引號與分號 | 語句正確跳脫，只執行一個語句 |
+| 49.29 | 重新開啟瀏覽器後看物件樹 | 上次選的顯示範圍還在；別的帳號看到的不受影響 |
+| 49.30 | 選擇只顯示兩個 schema，再新建一個 schema | 樹上只有那兩個，另外一列寫出隱藏了幾個；點那一列可以改回全部顯示 |
+| 49.31 | 選擇只顯示一個資料庫；臨時連線；名稱空白 | 樹上只剩那個資料庫；臨時連線沒有這個按鈕，直接呼叫回 422；空白回 422 |
 
 ### 50 設定改存外部資料庫（P5）
 
@@ -4725,6 +4753,13 @@ P0 新增的相依套件，原因記在決策紀錄 D24。
 | 2 | P0 操作步數驗收的 5 個任務與 pgAdmin 基準步數 | 已定案（2026-12-10），見 `UX-BASELINE.md`；基準為推算，驗收時實機重數 |
 
 ## 📝 異動紀錄
+
+### 2026-12-28 · Claude（50）（2 則）
+
+- 物件樹可以只顯示指定的資料庫與 schema（P1）：端點 187、驗收 49.29 到 49.31。
+  📍 [列出 schema](#17-列出-schema)
+- 目錄格式與多工備份（P3）：`directory`、`jobs`、驗收 26.16 到 26.20；有漏洞的 pg_restore 不使用，驗收 26.21。
+  📍 [以背景程序備份](#60-以背景程序備份p3)
 
 ### 2026-12-28 · Claude（49）（1 則）
 
