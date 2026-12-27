@@ -1057,6 +1057,11 @@ fn Chains(place: Place, info: TimetableInfo) -> impl IntoView {
 fn chain_row(place: Place, dialog: RwSignal<Option<ChainDialog>>, chain: TimetableChain) -> impl IntoView {
     let TimetableChain { id, name, schedule, live, running, last_run, last_code, tasks, client_name, .. } = chain;
     let names = StoredValue::new(name.clone());
+    let interval = schedule.as_ref().is_some_and(|text| text.starts_with("@every") || text.starts_with("@after"));
+    let paused = move || {
+        let name = names.get_value();
+        if interval { tf("已停用「{0}」。固定間隔的工作最慢一分鐘後停下。", &[&name]) } else { tf("已停用「{0}」。", &[&name]) }
+    };
     let control = move |action: &'static str, message: String| {
         let url = place.url(&format!("timetable/chains/{id}/{action}"));
         place.run(async move { api::post(&url, &Empty {}).await }, message);
@@ -1093,7 +1098,7 @@ fn chain_row(place: Place, dialog: RwSignal<Option<ChainDialog>>, chain: Timetab
                 <Show when=manage>
                     <button class="btn tiny ghost" on:click=move |_| control("run", tf("已通知 pg_timetable 執行：{0}。結果請看紀錄。", &[&names.get_value()]))>{t("立即執行")}</button>
                     {if live {
-                        view! { <button class="btn tiny ghost" on:click=move |_| control("pause", tf("已停用「{0}」。", &[&names.get_value()]))>{t("停用")}</button> }.into_any()
+                        view! { <button class="btn tiny ghost" on:click=move |_| control("pause", paused())>{t("停用")}</button> }.into_any()
                     } else {
                         view! { <button class="btn tiny ghost" on:click=move |_| control("resume", tf("已啟用「{0}」。", &[&names.get_value()]))>{t("啟用")}</button> }.into_any()
                     }}

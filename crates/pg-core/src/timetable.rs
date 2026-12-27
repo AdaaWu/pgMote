@@ -140,11 +140,26 @@ pub async fn start(client: &Client, id: i64, worker: &str) -> Result<(), Error> 
     client.execute("SELECT timetable.notify_chain_start($1, $2)", &[&id, &worker]).await.map(|_| ())
 }
 
+/// 失敗原因只寫在日誌表；舊版沒有這個欄位，帳號也不一定能讀
+const ERRORS: &str = "SELECT g.message_data ->> 'vxid' AS run, g.message_data -> 'task' ->> 'TaskID' AS task,
+                             pg_catalog.max(g.message_data ->> 'error') AS error
+                      FROM timetable.log g
+                      WHERE g.log_level = 'ERROR' AND g.message_data ? 'error' AND g.ts >= (SELECT pg_catalog.min(last_run) FROM l)
+                      GROUP BY 1, 2";
+const NO_ERRORS: &str = "SELECT NULL::text AS run, NULL::text AS task, NULL::text AS error WHERE false";
+
 pub async fn runs(client: &Client, id: i64, limit: i64) -> Result<Vec<TimetableRun>, Error> {
+    let readable = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
+                                   WHERE a.attrelid = pg_catalog.to_regclass('timetable.log') AND a.attname = 'message_data'
+                                     AND pg_catalog.has_table_privilege(a.attrelid, 'SELECT'))";
+    let errors = if client.query_one(readable, &[]).await?.get(0) { ERRORS } else { NO_ERRORS };
     let sql = format!(
-        "SELECT t.task_name, l.command, {}, {}, l.returncode, pg_catalog.\"left\"(l.output, $3)
-         FROM timetable.execution_log l LEFT JOIN timetable.task t ON t.task_id = l.task_id
-         WHERE l.chain_id = $1 ORDER BY l.last_run DESC, l.txid DESC LIMIT $2",
+        "WITH l AS MATERIALIZED (SELECT * FROM timetable.execution_log WHERE chain_id = $1 ORDER BY last_run DESC, txid DESC LIMIT $2),
+              e AS MATERIALIZED ({errors})
+         SELECT t.task_name, l.command, {}, {}, l.returncode, pg_catalog.\"left\"(COALESCE(NULLIF(l.output, ''), e.error), $3)
+         FROM l LEFT JOIN timetable.task t ON t.task_id = l.task_id
+                LEFT JOIN e ON l.returncode <> 0 AND e.run = l.txid::text AND e.task = l.task_id::text
+         ORDER BY l.last_run DESC, l.txid DESC",
         ts("l.last_run"),
         millis("(l.finished - l.last_run)")
     );
