@@ -12,6 +12,7 @@ import { sql, PostgreSQL } from "@codemirror/lang-sql";
 import { searchKeymap, highlightSelectionMatches, openSearchPanel } from "@codemirror/search";
 import { autocompletion, completionKeymap, closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { tags as t } from "@lezer/highlight";
+import { statements } from "./statements.js";
 
 const views = new Map();
 let nextId = 1;
@@ -143,10 +144,7 @@ export function getStatement(id) {
   const tree = ensureSyntaxTree(state, state.doc.length, 500) || syntaxTree(state);
   const pos = range.head;
   let chosen = null;
-  for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
-    if (node.name !== "Statement") continue;
-    const text = state.sliceDoc(node.from, node.to);
-    if (!text.replace(/;/g, "").trim()) continue;
+  for (const node of statements(state, tree)) {
     if (node.from <= pos && pos <= node.to) { chosen = node; break; }
     if (node.to <= pos) chosen = node;
     else if (!chosen) { chosen = node; break; }
