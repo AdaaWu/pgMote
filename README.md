@@ -19,6 +19,47 @@
 - **只用模擬服務測過**：AI 助手、OIDC 與 LDAP 登入、信箱驗證碼。
 - **Windows 版**：自動建置並確認能啟動，沒有在實機上操作過。
 
+## 安裝
+
+四種方式擇一，裝完都執行同一個設定精靈。
+
+1. **安裝腳本**（macOS Apple Silicon、Linux）：不用裝 Rust，會核對雜湊值，裝到 `~/.local/bin`。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/AdaaWu/pgMote/main/scripts/install.sh | sh
+```
+
+2. **cargo**：需要最新的 Rust stable 與 C 編譯器，會在你的電腦上編譯。
+
+```sh
+cargo install pgmote
+```
+
+3. **直接下載執行檔**：見[下載](#下載)。
+4. **Docker**：見 [Docker](#docker)。
+
+## 設定精靈
+
+```sh
+pgmote setup
+```
+
+依序設定三件事，直接按 Enter 就用預設值：
+
+1. 管理員密碼（12 字元以上）。
+2. 第一條 PostgreSQL 連線，當場測試，連不上會說明原因。
+3. 開機自動執行（macOS、Linux），同意後立刻在背景啟動。
+
+完成後瀏覽器開 `http://127.0.0.1:8432`，用帳號 `admin` 登入。之後再執行一次可以加連線，不會動到已設定的管理員。
+
+- 開關自動執行：`pgmote autostart on`、`off`、`status`。關閉只停止程式，資料不動。
+- 更新版本後，或移動執行檔後，先 `off` 再 `on` 才會換成新的。
+- Windows 不支援開機自動執行，精靈會跳過這一步。
+- macOS 不讓背景程式讀取「文件」「桌面」「下載項目」，執行檔要放在其他資料夾。
+- 不用精靈也可以：直接執行 `pgmote`，在瀏覽器輸入終端機顯示的設定碼。
+
+全部指令看 `pgmote --help`。
+
 ## 下載
 
 到 GitHub Releases 下載對應平台的檔案，並用同頁的 `SHA256SUMS` 核對：
@@ -30,8 +71,9 @@
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
-chmod +x pgmote-linux-x86_64
-./pgmote-linux-x86_64
+mkdir -p ~/.local/bin
+install -m 755 pgmote-linux-x86_64 ~/.local/bin/pgmote
+~/.local/bin/pgmote setup
 ```
 
 macOS 版沒有經過 Apple 公證，從瀏覽器下載的檔案核對雜湊值後，先解除隔離標記才能執行：
@@ -40,21 +82,19 @@ macOS 版沒有經過 Apple 公證，從瀏覽器下載的檔案核對雜湊值�
 xattr -d com.apple.quarantine pgmote-macos-arm64
 ```
 
-## 第一次啟動
-
-1. 執行後終端機顯示網址與設定碼。
-2. 瀏覽器開 `http://127.0.0.1:8432`，輸入設定碼並設定 12 字元以上的管理員密碼；之後用帳號 `admin` 登入，其他人的帳號在「帳號與角色」頁建立。
-3. 在左側新增連線，開始使用。
-
 ## Docker
 
+先跑一次精靈，再啟動；開機自動執行由 Docker 的重啟設定負責：
+
 ```sh
-docker run -d --name pgmote -p 127.0.0.1:8432:8432 \
+docker run -it --rm -v pgmote-data:/home/nonroot ghcr.io/adaawu/pgmote:<版本> setup
+docker run -d --name pgmote --restart unless-stopped -p 127.0.0.1:8432:8432 \
   -v pgmote-data:/home/nonroot ghcr.io/adaawu/pgmote:<版本>
-docker logs pgmote   # 看設定碼
 ```
 
 容器內對外監聽，因此預設啟用自簽憑證的 HTTPS，網址改用 `https://`。
+
+資料庫在同一台電腦上時，精靈的「主機」不能填 `localhost`，Docker Desktop 填 `host.docker.internal`。
 
 映像檔已附 PostgreSQL 19 的 `pg_dump`、`pg_dumpall`、`pg_restore`、`psql`，備份、還原與終端機不用另外裝工具。
 
@@ -245,7 +285,9 @@ cd crates/frontend && trunk build --release && cd ../..
 cargo build --release -p pgmote
 ```
 
-需要 Rust stable、`wasm32-unknown-unknown` 目標與 trunk。
+需要 Rust stable、`wasm32-unknown-unknown` 目標與 trunk。前端要先建，正式版後端沒有前端時會停止建置。
+
+發布到 crates.io：`scripts/publish.sh` 只檢查，加 `--upload` 才上傳。
 
 ## 授權
 
