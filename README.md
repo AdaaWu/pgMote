@@ -29,7 +29,7 @@
 curl -fsSL https://raw.githubusercontent.com/AdaaWu/pgMote/main/scripts/install.sh | sh
 ```
 
-2. **cargo**：需要最新的 Rust stable 與 C 編譯器，會在你的電腦上編譯。
+2. **cargo**：需要最新的 Rust stable 與 C 編譯器，會在你的電腦上編譯，約 4 到 6 分鐘；裝好的執行檔約 35 到 40 MB，發行頁的是 14 到 18 MB。
 
 ```sh
 cargo install pgmote
