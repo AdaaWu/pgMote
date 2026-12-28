@@ -227,7 +227,7 @@ jobs:
           done
       - name: 驗證映像檔裡的設定精靈
         run: |
-          python3 scripts/setup-check.py --host db --wizard-only \
+          DB_PASSWORD="$(docker exec db printenv POSTGRES_PASSWORD)" python3 scripts/setup-check.py --host db --wizard-only \
             docker run -it --rm --network check -v wizard:/home/nonroot pgmote:check
           docker run -d --name wizard -v wizard:/home/nonroot pgmote:check
           sleep 3
