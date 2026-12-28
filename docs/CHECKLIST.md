@@ -186,6 +186,15 @@
 - [x] P6 資安驗收（2026-12-27，用模擬的 EDB 目錄）
 - [x] P6 發行（2026-12-28）
 
+## 十、P7：安裝體驗
+
+- [ ] 設定精靈與開機自動執行（macOS、Linux）
+  - `pgmote setup`：語言、管理員密碼、PostgreSQL 連線測試、開機自動執行
+  - `pgmote autostart on|off|status`
+- [ ] 安裝方式：crates.io 套件、安裝腳本、執行檔、Docker 都接到同一個精靈
+- [ ] 全新環境驗收：兩道指令完成安裝與初始化（SD 51）
+- [ ] P7 發行（v0.2.0，上傳 crates.io 由 Sunny 執行）
+
 ---
 
 ## 目前進度
