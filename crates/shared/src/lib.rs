@@ -1,5 +1,6 @@
 //! 前後端共用的資料結構與 API 契約
 
+pub mod i18n;
 pub mod sqlformat;
 
 use std::collections::BTreeMap;
