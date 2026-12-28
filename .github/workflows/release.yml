@@ -110,6 +110,67 @@ jobs:
           path: out/${{ matrix.name }}
           if-no-files-found: error
 
+  install:
+    needs: frontend
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: crates/server/web
+      - uses: actions/download-artifact@v4
+        with:
+          name: pgmote-notices
+          path: notices
+      - name: 打包成 crates.io 的格式
+        run: |
+          mv notices/pgmote-third-party-notices.txt crates/server/THIRD-PARTY-NOTICES.txt
+          cargo package -p pgmote-shared -p pgmote-core -p pgmote-ops -p pgmote --locked --allow-dirty --no-verify
+          ls -l target/package/*.crate
+          mkdir "$RUNNER_TEMP/crates"
+          for file in target/package/*.crate; do tar -xzf "$file" -C "$RUNNER_TEMP/crates"; done
+      - name: 從套件安裝
+        # 還沒上架的版本：另外三個套件用同一批打包好的內容代替
+        run: |
+          cd "$RUNNER_TEMP"
+          version=$(ls crates | sed -n 's/^pgmote-\([0-9]\)/\1/p')
+          cargo install --path "crates/pgmote-$version" \
+            --config "patch.crates-io.pgmote-shared.path='$RUNNER_TEMP/crates/pgmote-shared-$version'" \
+            --config "patch.crates-io.pgmote-core.path='$RUNNER_TEMP/crates/pgmote-core-$version'" \
+            --config "patch.crates-io.pgmote-ops.path='$RUNNER_TEMP/crates/pgmote-ops-$version'"
+          ls -l "$(command -v pgmote)"
+      - name: 準備 Linux
+        if: runner.os == 'Linux'
+        run: |
+          echo "DB_PASSWORD=$(openssl rand -hex 16)" >> "$GITHUB_ENV"
+          # 執行環境沒有登入的工作階段，先開使用者的 systemd
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+      - name: 準備 macOS
+        if: runner.os == 'macOS'
+        run: |
+          echo "DB_PASSWORD=$(openssl rand -hex 16)" >> "$GITHUB_ENV"
+          brew install postgresql@18
+          echo "$(brew --prefix postgresql@18)/bin" >> "$GITHUB_PATH"
+      - name: 建立資料庫
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            docker run -d --name db -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD="$DB_PASSWORD" postgres:18
+            for _ in $(seq 60); do docker exec db pg_isready -qh 127.0.0.1 && break; sleep 1; done
+          else
+            printf '%s' "$DB_PASSWORD" > pw
+            initdb -D "$RUNNER_TEMP/db" -U postgres --auth=scram-sha-256 --pwfile=pw && rm pw
+            pg_ctl -D "$RUNNER_TEMP/db" -o "-p 55432 -c listen_addresses=127.0.0.1" -l db.log -w start
+          fi
+      - name: 照精靈設定並檢查
+        run: python3 scripts/setup-check.py --port 55432 pgmote
+
   docker:
     needs: build
     runs-on: ubuntu-22.04
@@ -164,6 +225,14 @@ jobs:
           for name in shop_custom shop_directory shop_plain; do
             [ "$(docker exec db psql -U postgres -d "$name" -Atc 'SELECT count(*) FROM a')" = 1000 ]
           done
+      - name: 驗證映像檔裡的設定精靈
+        run: |
+          python3 scripts/setup-check.py --host db --wizard-only \
+            docker run -it --rm --network check -v wizard:/home/nonroot pgmote:check
+          docker run -d --name wizard -v wizard:/home/nonroot pgmote:check
+          sleep 3
+          docker logs wizard
+          ! docker logs wizard 2>&1 | grep -q 設定碼
       - name: 登入 GitHub 容器庫
         if: startsWith(github.ref, 'refs/tags/v')
         uses: docker/login-action@v3
@@ -180,7 +249,7 @@ jobs:
           tags: ${{ env.IMAGE }}:${{ github.ref_name }}
 
   release:
-    needs: [build, docker]
+    needs: [build, docker, install]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     permissions:
