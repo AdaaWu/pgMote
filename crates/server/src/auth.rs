@@ -708,6 +708,33 @@ pub async fn state_handler(
     Json(AuthState { state: stage, user: None, methods: Vec::new() }).into_response()
 }
 
+/// 設定管理員密碼
+pub async fn create_admin(state: &AppState, password: Zeroizing<String>) -> ApiResult<Verified> {
+    validate_password("password", &password)?;
+
+    // 還有其他帳號時資料金鑰在他們手上，這裡不能另外產生一把
+    let file = state.auth().file_dek.clone();
+    let dek = match state.store.call(|conn| accounts::vault_exists(conn)).await? {
+        _ if file.is_some() => file,
+        true => None,
+        false => Some(Zeroizing::new(crypto::random_bytes::<32>())),
+    };
+    let new = hash_new_password(state, password, dek.clone()).await?;
+    let account = state
+        .store
+        .call(move |conn| {
+            let set = conn.execute(
+                "UPDATE users SET password_hash = ?1, kdf_salt = ?2, wrapped_dek = ?3, password_changed_at = ?4
+                 WHERE username = ?5 AND password_hash IS NULL",
+                params![new.hash, new.salt, new.wrapped_dek, clock::now(), accounts::ADMIN],
+            )?;
+            if set == 0 { Ok(None) } else { accounts::by_name(conn, accounts::ADMIN) }
+        })
+        .await?
+        .ok_or_else(|| ApiErr::conflict("管理員已經設定過"))?;
+    Ok(Verified { account, dek, proxy_user: None })
+}
+
 pub async fn setup(
     State(state): State<AppState>,
     Extension(who): Extension<Actor>,
@@ -731,28 +758,7 @@ pub async fn setup(
         audit::record(&state, "auth.setup", false, who, None, None).await;
         return Err(ApiErr::new(StatusCode::UNAUTHORIZED, "invalid_setup_code", "設定碼不正確"));
     }
-    validate_password("password", &password)?;
-
-    // 還有其他帳號時資料金鑰在他們手上，這裡不能另外產生一把
-    let file = state.auth().file_dek.clone();
-    let dek = match state.store.call(|conn| accounts::vault_exists(conn)).await? {
-        _ if file.is_some() => file,
-        true => None,
-        false => Some(Zeroizing::new(crypto::random_bytes::<32>())),
-    };
-    let new = hash_new_password(&state, password, dek.clone()).await?;
-    let account = state
-        .store
-        .call(move |conn| {
-            let set = conn.execute(
-                "UPDATE users SET password_hash = ?1, kdf_salt = ?2, wrapped_dek = ?3, password_changed_at = ?4
-                 WHERE username = ?5 AND password_hash IS NULL",
-                params![new.hash, new.salt, new.wrapped_dek, clock::now(), accounts::ADMIN],
-            )?;
-            if set == 0 { Ok(None) } else { accounts::by_name(conn, accounts::ADMIN) }
-        })
-        .await?
-        .ok_or_else(|| ApiErr::conflict("管理員已經設定過"))?;
+    let verified = create_admin(&state, password).await?;
 
     {
         let mut auth = state.auth();
@@ -760,8 +766,7 @@ pub async fn setup(
         auth.setup_code = None;
         auth.throttle.success(&subject);
     }
-    let (token, user) =
-        start_session(&state, Verified { account, dek, proxy_user: None }).await?.ok_or_else(ApiErr::unauthenticated)?;
+    let (token, user) = start_session(&state, verified).await?.ok_or_else(ApiErr::unauthenticated)?;
     audit::record(&state, "auth.setup", true, Actor { user: Some(user.id), ..who }, None, None).await;
 
     Ok(respond(StatusCode::CREATED, Some(user), session_cookie(&state.config, &token, false)))

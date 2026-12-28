@@ -13,6 +13,9 @@ use crate::{
 
 pub const DEFAULT_ROW_LIMIT: i64 = 1000;
 
+const UPSERT: &str = "INSERT INTO preferences (user_id, key, value) VALUES (?1, ?2, ?3)
+    ON CONFLICT (user_id, key) DO UPDATE SET value = excluded.value";
+
 pub fn read(conn: &db::Connection, user: i64) -> db::Result<Preferences> {
     let value = |key: &str| {
         conn.query_row("SELECT value FROM preferences WHERE user_id = ?1 AND key = ?2", params![user, key], |row| row.get::<String>(0))
@@ -50,13 +53,11 @@ pub async fn put(
     let saved = state
         .store
         .call(move |conn| {
-            let upsert = "INSERT INTO preferences (user_id, key, value) VALUES (?1, ?2, ?3)
-                          ON CONFLICT (user_id, key) DO UPDATE SET value = excluded.value";
             // 三項一起成功或一起不寫
             let tx = conn.transaction()?;
-            tx.execute(upsert, params![account.id, "theme", request.theme])?;
-            tx.execute(upsert, params![account.id, "row_limit", request.row_limit.to_string()])?;
-            tx.execute(upsert, params![account.id, "language", request.language])?;
+            tx.execute(UPSERT, params![account.id, "theme", request.theme])?;
+            tx.execute(UPSERT, params![account.id, "row_limit", request.row_limit.to_string()])?;
+            tx.execute(UPSERT, params![account.id, "language", request.language])?;
             let saved = read(&tx, account.id)?;
             tx.commit()?;
             Ok(saved)
@@ -88,9 +89,7 @@ pub async fn set_shown(state: &AppState, user: i64, connection: i64, request: Tr
         if request.names.is_empty() {
             return conn.execute("DELETE FROM preferences WHERE user_id = ?1 AND key = ?2", params![user, key]);
         }
-        let upsert = "INSERT INTO preferences (user_id, key, value) VALUES (?1, ?2, ?3)
-                      ON CONFLICT (user_id, key) DO UPDATE SET value = excluded.value";
-        conn.execute(upsert, params![user, key, value])
+        conn.execute(UPSERT, params![user, key, value])
     };
     state.store.call(save).await?;
     Ok(())
