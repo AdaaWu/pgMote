@@ -1,16 +1,13 @@
 //! 資料金鑰檔：外部登入時資料金鑰的來源
 
-use std::{
-    fs,
-    io::{BufRead, Write},
-    path::Path,
-};
+use std::{fs, path::Path};
 
 use zeroize::Zeroizing;
 
 use crate::{
     accounts, audit, auth,
     config::{self, Config},
+    console::{ask, ask_password},
     crypto::{self, Key},
     storage::{Store, tighten, write_private},
 };
@@ -70,39 +67,6 @@ pub fn load(config: &Config, store: &Store) -> Result<Option<Key>, String> {
     write(dir, &key)?;
     println!("已產生金鑰檔 {}，請和資料一起備份並限制誰能讀取", dir.join(NAME).display());
     Ok(Some(key))
-}
-
-fn ask(prompt: &str) -> Result<Zeroizing<String>, String> {
-    print!("{prompt}");
-    std::io::stdout().flush().map_err(|e| e.to_string())?;
-    let mut line = Zeroizing::new(String::new());
-    std::io::stdin().lock().read_line(&mut line).map_err(|e| e.to_string())?;
-    Ok(Zeroizing::new(line.trim_end_matches(['\r', '\n']).to_owned()))
-}
-
-/// 讀密碼時關掉終端機的回顯
-#[cfg(unix)]
-fn ask_password(prompt: &str) -> Result<Zeroizing<String>, String> {
-    // SAFETY: termios 是純資料；只在 tcgetattr 成功時才使用它填的內容
-    unsafe {
-        let mut old = std::mem::zeroed::<libc::termios>();
-        if libc::tcgetattr(libc::STDIN_FILENO, &mut old) != 0 {
-            return ask(prompt);
-        }
-        let mut hidden = old;
-        hidden.c_lflag &= !libc::ECHO;
-        libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &hidden);
-        let answer = ask(prompt);
-        libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &old);
-        println!();
-        answer
-    }
-}
-
-#[cfg(not(unix))]
-fn ask_password(prompt: &str) -> Result<Zeroizing<String>, String> {
-    println!("輸入的密碼會顯示在畫面上，請確認旁邊沒有人。");
-    ask(prompt)
 }
 
 /// 用本地帳號的密碼解開資料金鑰，寫成金鑰檔

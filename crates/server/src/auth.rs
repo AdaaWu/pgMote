@@ -708,7 +708,7 @@ pub async fn state_handler(
     Json(AuthState { state: stage, user: None, methods: Vec::new() }).into_response()
 }
 
-/// 設定管理員密碼
+/// 設定管理員密碼；網頁的首次設定與設定精靈共用
 pub async fn create_admin(state: &AppState, password: Zeroizing<String>) -> ApiResult<Verified> {
     validate_password("password", &password)?;
 
@@ -733,6 +733,20 @@ pub async fn create_admin(state: &AppState, password: Zeroizing<String>) -> ApiR
         .await?
         .ok_or_else(|| ApiErr::conflict("管理員已經設定過"))?;
     Ok(Verified { account, dek, proxy_user: None })
+}
+
+/// 用本地帳號的密碼登入這個程序，不建立登入狀態；指令使用
+pub async fn unlock(state: &AppState, username: String, password: Zeroizing<String>) -> ApiResult<Option<Verified>> {
+    let account = state.store.call(move |conn| accounts::by_name(conn, &username)).await?;
+    verify(state, account.filter(|account| account.user.source == AuthSource::Local), password).await
+}
+
+/// 指令通過驗證之後的帳號；資料金鑰只留在這個程序
+pub fn adopt(state: &AppState, verified: Verified) -> Account {
+    if let Some(dek) = verified.dek {
+        state.auth().dek = Some(dek);
+    }
+    Account(Arc::new(verified.account.user))
 }
 
 pub async fn setup(

@@ -35,6 +35,11 @@ pub async fn get(
     Ok(Json(state.store.call(move |conn| read(conn, account.id)).await?))
 }
 
+/// 設定精靈選的語系
+pub fn set_language(conn: &db::Connection, user: i64, code: &str) -> db::Result<usize> {
+    conn.execute(UPSERT, params![user, "language", code])
+}
+
 pub async fn put(
     State(state): State<AppState>,
     Extension(account): Extension<Account>,

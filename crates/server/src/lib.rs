@@ -5,6 +5,7 @@ mod ai;
 mod assets;
 mod audit;
 mod auth;
+mod autostart;
 mod backup;
 mod batch;
 mod browser;
@@ -14,6 +15,7 @@ mod compare;
 pub mod config;
 mod conn_transfer;
 mod connections;
+mod console;
 mod create;
 mod crypto;
 mod data;
@@ -47,6 +49,7 @@ mod roles;
 mod scheduler;
 mod server_ops;
 mod settings;
+mod setup;
 mod shares;
 mod ssh;
 mod ssh_remote;
@@ -325,7 +328,10 @@ pub async fn run(config: Config) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+pub use autostart::command as autostart;
+pub use console::{usage, use_system_language};
 pub use keyfile::export as export_key;
+pub use setup::run as setup;
 pub use store_copy::run as copy_store;
 
 /// 清掉 admin 的密碼；沒有別人解得開資料金鑰時，一併清除已存密文

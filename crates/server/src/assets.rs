@@ -16,8 +16,13 @@ use crate::{crypto, guard::StyleNonce};
 #[folder = "web"]
 struct Assets;
 
+/// 內嵌的文字檔
+pub fn text(path: &str) -> Option<String> {
+    Assets::get(path).map(|file| String::from_utf8_lossy(&file.data).into_owned())
+}
+
 fn index_html() -> Option<String> {
-    Assets::get("index.html").map(|file| String::from_utf8_lossy(&file.data).into_owned())
+    text("index.html")
 }
 
 /// 算出首頁每段行內腳本的雜湊，組成內容安全政策的來源清單
