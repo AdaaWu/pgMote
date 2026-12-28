@@ -1,8 +1,13 @@
 use std::{env, fs, path::Path};
 
 fn main() {
-    // 前端尚未建置時先建立空目錄，讓內嵌資源的巨集可以編譯
-    let dist = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("../frontend/dist");
-    fs::create_dir_all(&dist).unwrap();
-    println!("cargo:rerun-if-changed=../frontend/dist");
+    println!("cargo:rerun-if-changed=web");
+    if Path::new("web/index.html").exists() {
+        return;
+    }
+    // 開發時可以先不建前端；發行版沒有前端就不能用
+    if env::var("PROFILE").unwrap() == "release" {
+        panic!("前端還沒建置，請先執行：cd crates/frontend && trunk build --release");
+    }
+    fs::create_dir_all("web").unwrap();
 }

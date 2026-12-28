@@ -41,13 +41,13 @@ step "建置"
 if lsof -nP -iTCP:8432 -sTCP:LISTEN >/dev/null 2>&1; then
   fail "埠 8432 已被占用，請先關掉正在執行的 pgMote"
 fi
-dist="$root/crates/frontend/dist/index.html"
+dist="$root/crates/server/web/index.html"
 if [ ! -f "$dist" ] || [ -n "$(find "$root/crates/frontend" "$root/crates/shared" -newer "$dist" -type f \
-    -not -path '*/dist/*' -print -quit)" ]; then
+    -print -quit)" ]; then
   echo "前端有變更，重新建置（約 2 分鐘）"
   (cd "$root/crates/frontend" && trunk build --release >/dev/null 2>&1) || fail "前端建置失敗，請執行 cd crates/frontend && trunk build --release 看錯誤"
 fi
-cargo build -q -p pgmote-server --manifest-path "$root/Cargo.toml" || fail "伺服器建置失敗"
+cargo build -q -p pgmote --manifest-path "$root/Cargo.toml" || fail "伺服器建置失敗"
 
 step "啟動 pgMote"
 [ "${1:-}" = --login ] || export PGMOTE_DEV_PASSWORD_FILE="$admin_file"

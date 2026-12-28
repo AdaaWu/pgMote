@@ -1,2 +1,3 @@
 /target
-/crates/frontend/dist
+/crates/server/web
+/crates/server/THIRD-PARTY-NOTICES.txt

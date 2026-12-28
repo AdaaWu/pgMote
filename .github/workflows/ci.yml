@@ -32,7 +32,7 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --locked -- -D warnings
       - name: 建置發行檔
-        run: cargo build --release --locked -p pgmote-server
+        run: cargo build --release --locked -p pgmote
       - name: 體積檢查
         run: scripts/check-size.sh target/release/pgmote 30
 

@@ -242,7 +242,7 @@ location / {
 
 ```sh
 cd crates/frontend && trunk build --release && cd ../..
-cargo build --release -p pgmote-server
+cargo build --release -p pgmote
 ```
 
 需要 Rust stable、`wasm32-unknown-unknown` 目標與 trunk。

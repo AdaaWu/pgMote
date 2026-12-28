@@ -54,7 +54,7 @@
 
 - 啟動 Docker Desktop 後，開發用 PostgreSQL 18 在埠 55432、14 在埠 55414。
 - 一鍵啟動：`scripts/dev.sh` 會開資料庫、需要時重建前端、啟動伺服器，第一次自動設好管理員與兩條連線。
-- 啟動伺服器：先 `cd crates/frontend && trunk build --release`，再 `cargo run -p pgmote-server`；重建前端後要重啟伺服器。
+- 啟動伺服器：先 `cd crates/frontend && trunk build --release`，再 `cargo run -p pgmote`；重建前端後要重啟伺服器。
 - 重啟伺服器會清掉登入狀態，API 腳本與瀏覽器都要重新登入。
 - API 驗收：
 

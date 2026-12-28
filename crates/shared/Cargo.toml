@@ -3,7 +3,8 @@ name = "pgmote-shared"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+description = "Shared types for pgMote, a PostgreSQL web admin tool"
 
 [dependencies]
 serde.workspace = true

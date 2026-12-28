@@ -13,7 +13,7 @@ use crate::{crypto, guard::StyleNonce};
 
 /// 內嵌的前端建置產物
 #[derive(RustEmbed)]
-#[folder = "../frontend/dist"]
+#[folder = "web"]
 struct Assets;
 
 fn index_html() -> Option<String> {

@@ -2171,50 +2171,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
-name = "pgmote-core"
-version = "0.1.0"
-dependencies = [
- "futures-util",
- "pgmote-shared",
- "postgres-protocol",
- "rustls",
- "tokio",
- "tokio-postgres",
- "tokio-postgres-rustls",
- "webpki-roots",
- "zeroize",
-]
-
-[[package]]
-name = "pgmote-frontend"
-version = "0.1.0"
-dependencies = [
- "gloo-net",
- "js-sys",
- "leptos",
- "pgmote-shared",
- "serde",
- "serde_json",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
-]
-
-[[package]]
-name = "pgmote-ops"
-version = "0.1.0"
-dependencies = [
- "pgmote-core",
- "pgmote-shared",
- "postgres-protocol",
- "tempfile",
- "tokio",
- "tokio-postgres",
-]
-
-[[package]]
-name = "pgmote-server"
-version = "0.1.0"
+name = "pgmote"
+version = "0.2.0"
 dependencies = [
  "argon2",
  "axum",
@@ -2252,8 +2210,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "pgmote-core"
+version = "0.2.0"
+dependencies = [
+ "futures-util",
+ "pgmote-shared",
+ "postgres-protocol",
+ "rustls",
+ "tokio",
+ "tokio-postgres",
+ "tokio-postgres-rustls",
+ "webpki-roots",
+ "zeroize",
+]
+
+[[package]]
+name = "pgmote-frontend"
+version = "0.2.0"
+dependencies = [
+ "gloo-net",
+ "js-sys",
+ "leptos",
+ "pgmote-shared",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "pgmote-ops"
+version = "0.2.0"
+dependencies = [
+ "pgmote-core",
+ "pgmote-shared",
+ "postgres-protocol",
+ "tempfile",
+ "tokio",
+ "tokio-postgres",
+]
+
+[[package]]
 name = "pgmote-shared"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
 ]

@@ -1,16 +1,25 @@
 [package]
-name = "pgmote-server"
+name = "pgmote"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+description = "Single-binary PostgreSQL web admin tool, an alternative to pgAdmin 4"
+readme = "../../README.md"
+keywords = ["postgresql", "postgres", "pgadmin", "database", "admin"]
+categories = ["database", "web-programming::http-server"]
+# web 是前端的建置輸出，不進版本庫但要跟著套件發布
+include = ["src/**", "web/**", "build.rs", "LICENSE", "THIRD-PARTY-NOTICES.txt"]
+
+[lib]
+name = "pgmote_server"
 
 [[bin]]
 name = "pgmote"
 path = "src/main.rs"
 
 [dependencies]
-pgmote-shared = { path = "../shared" }
+pgmote-shared = { version = "0.2.0", path = "../shared" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query", "matched-path"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util", "fs", "process"] }
 rust-embed = "8"
@@ -32,8 +41,8 @@ serde_json.workspace = true
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 rcgen = "0.14.12"
-pgmote-core = { version = "0.1.0", path = "../pg-core" }
-pgmote-ops = { version = "0.1.0", path = "../pg-ops" }
+pgmote-core = { version = "0.2.0", path = "../pg-core" }
+pgmote-ops = { version = "0.2.0", path = "../pg-ops" }
 futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
 russh = { version = "0.66.1", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption"] }
 russh-sftp = "4.0.0"
